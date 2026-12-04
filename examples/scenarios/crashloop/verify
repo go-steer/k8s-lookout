@@ -21,6 +21,8 @@ echo "▸ verify crashloop"
 # also trips restart_burst, probe_flap and progress_deadline on the same
 # Deployment, and when they land inside one --storm-window the sentinel
 # sends a single kind=storm for the ancestor instead of a bare
-# k8s-event. Both routings carry BackOff and the pod name.
-await_inject crashloop 300 'kind=(k8s-event|storm) ' 'BackOff' 'worker-'
+# k8s-event. If a storm on worker is still open from an earlier run,
+# the new BackOff attaches to it as kind=storm.member. All three
+# routings carry BackOff and the pod name.
+await_inject crashloop 300 'kind=(k8s-event|storm|storm\.member) ' 'BackOff' 'worker-'
 await_finding 240 'worker-.*BackOff|BackOff.*worker-' -- triage events --namespace="$DEMO_NS"
