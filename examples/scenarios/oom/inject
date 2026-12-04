@@ -18,7 +18,14 @@ require_examples_context
 
 stub_mark oom
 echo "▸ deploying leaker (drill-speed memory leak vs a 64Mi limit)"
+# Gzipped, so the ConfigMap carries opaque binaryData the way a real
+# workload carries a compiled image: an agent triaging this
+# (dev/evals/triage) must find the leak from cluster state, not by
+# reading the script's docstring out of `kubectl get cm -o yaml`.
+leaker_gz="$(mktemp)"
+trap 'rm -f "$leaker_gz"' EXIT
+gzip -9 -n -c "$(repo_root)/dev/drills/memory-leaker.py" >"$leaker_gz"
 kubectl -n "$DEMO_NS" create configmap memory-leaker \
-  --from-file=memory-leaker.py="$(repo_root)/dev/drills/memory-leaker.py" \
+  --from-file=memory-leaker.py.gz="$leaker_gz" \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f "$(dirname "$0")/leaker.yaml"

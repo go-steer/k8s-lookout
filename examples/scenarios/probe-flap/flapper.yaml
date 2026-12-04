@@ -19,6 +19,25 @@
 # Deliberately NO liveness probe. A flapping readiness gate never
 # restarts the container and never sustains failure long enough for
 # the reactive Unhealthy path — that silence is the whole point.
+#
+# The app ships as an opaque zlib+base64 blob, as a real workload
+# ships as a compiled image: an agent triaging this (dev/evals/triage)
+# must find the flap from cluster state, not by reading the handler in
+# the pod spec. YAML comments never reach the API server, so the
+# source below stays here. Regenerate the blob after editing it:
+#   python3 -c 'import base64,sys,zlib;print(base64.b64encode(zlib.compress(sys.stdin.buffer.read(),9)).decode())' < app.py
+#
+#   import http.server, time
+#   T0 = time.time()
+#   class H(http.server.BaseHTTPRequestHandler):
+#       def do_GET(self):
+#           ready = int((time.time() - T0) // 20) % 2 == 1
+#           self.send_response(200 if ready else 503)
+#           self.end_headers()
+#           self.wfile.write(b"ready" if ready else b"not ready")
+#       def log_message(self, *a):
+#           pass
+#   http.server.HTTPServer(("", 8080), H).serve_forever()
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,18 +63,10 @@ spec:
           command:
             - python
             - -c
-            - |
-              import http.server, time
-              T0 = time.time()
-              class H(http.server.BaseHTTPRequestHandler):
-                  def do_GET(self):
-                      ready = int((time.time() - T0) // 20) % 2 == 1
-                      self.send_response(200 if ready else 503)
-                      self.end_headers()
-                      self.wfile.write(b"ready" if ready else b"not ready")
-                  def log_message(self, *a):
-                      pass
-              http.server.HTTPServer(("", 8080), H).serve_forever()
+            - >-
+              import base64,zlib;exec(zlib.decompress(base64.b64decode(
+              "eNpdUMFKxDAQvecrhoCQSO3GirAIvQhij6K5l6yZ7gbSpmaii39v0l2WunNIhpn33vCeG+cQExxSmmvC+IOxguRGZFpBu3R1eYRkn94QQSdW0PrZEHZav73j1zdS6sxkPUb5xCCXxQFs6F9ftCD0w3laKqKxv1neTUmI1Q24A60kbDbQ5O8GGmhbuL/Qikq+PNk+Is1hIhSNUuCGsyB6QnhUD/I/oxAOGYCRxNXqODiP9TG6hGLHFxV+pbfjU0inAZcXXz7s+xGJzB4XcxXcmpXBOUfF1kGVkD6WVgjOK9iqrZIVdPIE6IcQsSwl+wMR2nif"
+              )))
           ports:
             - containerPort: 8080
           readinessProbe:

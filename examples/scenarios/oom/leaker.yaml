@@ -14,7 +14,7 @@
 
 # dev/drills/memory-leaker.py at drill speed: +8 MiB every 2s against
 # a 64Mi limit → OOMKilled in ~30s. The ConfigMap is created by inject
-# from the drill script (single source of truth).
+# from the drill script (single source of truth), gzipped.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -37,7 +37,14 @@ spec:
         - name: leaker
           image: python:3.12-alpine
           imagePullPolicy: IfNotPresent
-          command: ["python", "/app/memory-leaker.py", "8", "2"]
+          # inject gzips the script (see the comment there); `python -c`
+          # passes "8" "2" through as sys.argv[1:].
+          command:
+            - python
+            - -c
+            - import gzip; exec(gzip.open("/app/memory-leaker.py.gz").read())
+            - "8"
+            - "2"
           volumeMounts:
             - name: script
               mountPath: /app
