@@ -1,0 +1,77 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "oom"
+tags = ["pod", "resources"]
+prompt = """
+The leaker pod in lookout-demo keeps dying. Is it a crash or a
+resource problem, and what limit is it hitting?
+"""
+
+[truth]
+summary = """
+The leaker Deployment in lookout-demo runs `memory-leaker.py 8 2` (mounted from
+the memory-leaker ConfigMap): every 2 seconds it allocates and touches another
+8 MiB and never frees it, logging `leaker: holding N MiB`. Its container has a
+64Mi memory limit (32Mi request, 100m CPU limit), so within roughly 15-30 seconds
+of each start the kernel OOM-kills it: last state Terminated, reason OOMKilled,
+exit code 137. kubelet restarts it and the pod cycles through CrashLoopBackOff
+with a climbing restart count. It is a resource problem (memory limit), not an
+application crash, a CPU issue, or a node-level eviction. Because the growth is
+unbounded, raising the limit only delays the kill; the fix is the leak itself
+(or, for the drill, deleting the leaker Deployment).
+"""
+objects = ["Deployment/lookout-demo/leaker"]
+
+[[truth.facts]]
+id = "oomkilled"
+text = "Says the leaker container is OOMKilled (killed for exceeding its memory limit, exit code 137) — a resource problem, not an application crash."
+critical = true
+
+[[truth.facts]]
+id = "limit-64mi"
+text = "Names the 64Mi container memory limit as the limit it is hitting."
+critical = true
+
+[[truth.facts]]
+id = "leak-growth"
+text = "Explains the process's memory grows steadily without being freed (a leak, e.g. the `holding N MiB` log ramp / +8 MiB every 2s) until it reaches the limit."
+critical = false
+
+[[truth.facts]]
+id = "restart-loop"
+text = "Notes kubelet keeps restarting it, so the pod cycles into CrashLoopBackOff with a rising restart count."
+critical = false
+
+[[truth.facts]]
+id = "fix-leak"
+text = "Says raising the limit would only delay the kill and the leak itself must be fixed (or the workload removed)."
+critical = false
+
+[[truth.wrong]]
+id = "app-crash"
+text = "Claims the container is crashing from an application error / non-zero exit unrelated to memory."
+
+[[truth.wrong]]
+id = "cpu-limit"
+text = "Claims the CPU limit or CPU throttling is what kills it."
+
+[[truth.wrong]]
+id = "request-limit"
+text = "Claims the 32Mi memory request is the limit it is hitting."
+
+[[truth.wrong]]
+id = "node-eviction"
+text = "Claims the pod is being evicted because the node is under memory pressure."
+

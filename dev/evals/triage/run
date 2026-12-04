@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Triage eval: does an agent armed with lookout diagnose real faults better
+than one armed with kubectl alone? See README.md.
+
+  run run    [--cases a,b] [--arms kubectl,cli,mcp,cli-skills] [--reps N] ...
+  run list
+  run check
+  run grade  <out-dir>
+  run report <out-dir>
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import report
+from arms import ARMS, DEFAULT_ARMS, parse_arm_spec, system_prompt
+from cases import HERE, REPO_ROOT, CaseError, load_all, select
+from cluster import Cluster, ClusterError, incident_prompt
+from grade import Judge
+from harness import HARNESSES, RunResult, RunSpec
+
+
+def log(msg: str) -> None:
+    print(f"[{dt.datetime.now():%H:%M:%S}] {msg}", file=sys.stderr, flush=True)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True).stdout.strip()
+
+
+def build_lookout(dest: Path) -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    log(f"building lookout from {REPO_ROOT} …")
+    subprocess.run(["go", "build", "-o", str(dest), "./cmd/lookout"], cwd=REPO_ROOT, check=True)
+    return subprocess.run([str(dest), "version"], capture_output=True, text=True).stdout.strip().splitlines()[0]
+
+
+class Runner:
+    def __init__(self, args, out: Path, harnesses: dict, arms: list[tuple[str, str, str, str]], judge: Judge,
+                 lookout_bin: Path, kubeconfig: Path, scratch: Path):
+        self.args, self.out, self.harnesses, self.judge = args, out, harnesses, judge
+        self.arms = {label: (h, a, m) for label, h, a, m in arms}
+        self.lookout_bin, self.kubeconfig, self.scratch = lookout_bin, kubeconfig, scratch
+        self.lock = threading.Lock()
+        self.spent = 0.0
+        self.models: set[str] = set()
+
+    def over_budget(self) -> bool:
+        with self.lock:
+            return self.args.budget_usd > 0 and self.spent >= self.args.budget_usd
+
+    def run_one(self, case, label: str, rep: int, question: str) -> None:
+        run_id = f"{case.name}/{label}/r{rep}"
+        if self.over_budget():
+            log(f"  skip {run_id}: total budget ${self.args.budget_usd:.2f} reached")
+            return
+        harness_name, arm_name, arm_model = self.arms[label]
+        harness = self.harnesses[harness_name]
+        arm = ARMS[arm_name]
+        rdir = self.out / "runs" / case.name / f"{label.replace(':', '+').replace('@', '+')}-r{rep}"
+        rdir.mkdir(parents=True, exist_ok=True)
+        workdir = Path(tempfile.mkdtemp(prefix="agent-", dir=self.scratch))
+        spec = RunSpec(
+            prompt=question, system=system_prompt(arm), arm=arm, model=arm_model or self.args.model,
+            workdir=workdir, kubeconfig=self.kubeconfig, lookout_bin=self.lookout_bin,
+            skills_dir=REPO_ROOT / "skills", timeout_s=self.args.timeout, budget_usd=self.args.max_run_usd,
+        )
+        log(f"  start {run_id}")
+        try:
+            res = harness.run(spec, rdir / "transcript.jsonl")
+        except Exception as e:  # an adapter bug must not kill the whole eval
+            res = RunResult(status="error", error=f"{type(e).__name__}: {e}", harness=harness.name)
+            (rdir / "harness-error.txt").write_text(traceback.format_exc())
+        (rdir / "answer.md").write_text(res.answer + "\n")
+        g = self.judge.grade(case, question, res)
+        row = {
+            "run": run_id, "case": case.name, "arm": label, "harness": harness_name, "rep": rep,
+            "result": res.to_json(), "grade": g.to_json(),
+        }
+        (rdir / "result.json").write_text(json.dumps(row, indent=2) + "\n")
+        with self.lock:
+            self.spent += res.cost_usd
+            if res.model:
+                self.models.add(res.model)
+            with open(self.out / "results.jsonl", "a") as f:
+                f.write(json.dumps(row) + "\n")
+        verdict = "PASS" if g.passed else f"FAIL ({g.reason or ','.join(g.flags)})"
+        log(f"  done  {run_id}: {verdict} · {res.turns} turns · {len(res.tool_calls)} calls · "
+            f"${res.cost_usd:.3f} · {res.duration_s:.0f}s")
+
+    def run_case(self, case, cluster: Cluster, arms: list[str], fixtures: dict) -> None:
+        cdir = self.out / "cases" / case.name
+        cdir.mkdir(parents=True, exist_ok=True)
+        flog = cdir / "fixture.log"
+        log(f"case {case.name}" + (f" (scenario {case.scenario})" if case.scenario else " (no-fault control)"))
+        if case.scenario and not self.args.reuse_sentinel:
+            try:
+                cluster.restart_sentinel()
+            except ClusterError as e:
+                fixtures[case.name] = f"sentinel restart failed: {e}"
+                return
+        mark = len(cluster.stub_lines())
+        injected = False
+        try:
+            if case.scenario:
+                injected = True
+                if not cluster.run_script(case, "inject", flog, self.args.fixture_timeout):
+                    fixtures[case.name] = "inject failed (see fixture.log)"
+                    return
+                log("  fault injected; waiting for verify (readiness gate)")
+                if not cluster.run_script(case, "verify", flog, self.args.fixture_timeout):
+                    fixtures[case.name] = "verify failed — fault never became observable (see fixture.log)"
+                    return
+            elif not cluster.settle():
+                fixtures[case.name] = "baseline not settled"
+                return
+            # New namespaces/CRDs from the inject; re-prove the sentinel stays hidden.
+            try:
+                cluster.refresh_reader()
+                cluster.prove_reader(self.kubeconfig)
+            except ClusterError as e:
+                fixtures[case.name] = f"reader identity not ready: {e}"
+                return
+            question = case.prompt
+            if case.incident:
+                payload = cluster.incident_payload(mark, case.incident_match)
+                if payload is None:
+                    fixtures[case.name] = f"no sentinel INJECT matched {list(case.incident_match)}"
+                    return
+                (cdir / "incident.json").write_text(json.dumps(payload, indent=2) + "\n")
+                question = incident_prompt(payload, case.prompt)
+            (cdir / "question.md").write_text(question + "\n")
+            fixtures[case.name] = "ready"
+            jobs = [(a, r) for r in range(1, self.args.reps + 1) for a in arms]
+            # Arms share one injected fault; shuffle so no arm always sees it youngest.
+            random.Random(f"{self.out.name}/{case.name}").shuffle(jobs)
+            with ThreadPoolExecutor(max_workers=self.args.parallel) as pool:
+                futs = [pool.submit(self.run_one, case, a, r, question) for a, r in jobs]
+                for f in futs:
+                    f.result()
+        finally:
+            if injected and not self.args.keep_fault:
+                log("  reverting")
+                if not cluster.run_script(case, "revert", flog, self.args.fixture_timeout):
+                    log(f"  !! revert failed for {case.name} — see {flog}; later cases may see leftovers")
+                cluster.settle()
+
+
+def cmd_run(args) -> int:
+    all_cases = load_all()
+    allow = set(filter(None, args.allow.split(",")))
+    cases, skipped = select(all_cases, list(filter(None, args.cases.split(","))), allow)
+    arm_specs = [parse_arm_spec(s, args.harness) for s in filter(None, args.arms.split(","))]
+    bad = [lbl for lbl, h, a, _ in arm_specs if a not in ARMS or h not in HARNESSES]
+    if bad:
+        print(f"unknown arm(s) {bad}: arms are [harness:]arm[@model] with harness in {sorted(HARNESSES)} "
+              f"and arm in {list(ARMS)}", file=sys.stderr)
+        return 2
+    arms = [lbl for lbl, _, _, _ in arm_specs]
+    for c, why in skipped:
+        log(f"skipping {c.name}: {why} (pass --allow or --cases to include)")
+    n_runs = len(cases) * len(arms) * args.reps
+    log(f"{len(cases)} cases × {len(arms)} arms × {args.reps} reps = {n_runs} runs; "
+        f"cap ${args.max_run_usd:.2f}/run" + (f", ${args.budget_usd:.2f} total" if args.budget_usd else ""))
+    if args.dry_run:
+        for c in cases:
+            print(f"{c.name:20} scenario={c.scenario or '-':18} incident={c.incident!s:5} "
+                  f"facts={len(c.facts)} (critical {len(c.critical_ids)}) wrong={len(c.wrong)}")
+        return 0
+
+    harnesses = {h: HARNESSES[h]() for h in sorted({h for _, h, _, _ in arm_specs})}
+    started = dt.datetime.now(dt.timezone.utc)
+    sha = git("rev-parse", "--short=12", "HEAD")
+    run_id = f"{started:%Y%m%dT%H%M%SZ}-{sha[:7]}"
+    out = Path(args.out).resolve() if args.out else HERE / "out" / run_id
+    out.mkdir(parents=True, exist_ok=False)
+    scratch = Path(tempfile.mkdtemp(prefix="triage-eval-"))
+    lookout_bin = out / "bin" / "lookout"
+    lookout_version = build_lookout(lookout_bin)
+
+    cluster = Cluster(lookout_bin, scratch / "examples-state")
+    try:
+        ctx = cluster.guard()
+        cluster.check_stack()
+        kubeconfig = cluster.reader_kubeconfig(scratch / "kubeconfig")
+    except ClusterError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    meta = {
+        "run_id": run_id, "started": started.isoformat(timespec="seconds"),
+        "git_sha": sha, "git_dirty": bool(git("status", "--porcelain")),
+        "lookout_version": lookout_version, "context": ctx,
+        "harness": ",".join(harnesses),
+        "harness_version": "; ".join(f"{n}: {h.version()}" for n, h in harnesses.items()),
+        "model": args.model, "judge_model": args.judge_model, "arms": arms, "reps": args.reps,
+        "max_run_usd": args.max_run_usd, "timeout_s": args.timeout,
+        "cases": {c.name: c.sha256[:12] for c in cases}, "skills_sha": git("rev-parse", "--short=12", "HEAD:skills"),
+        "fixtures": {},
+    }
+    (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    log(f"output: {out}")
+
+    runner = Runner(args, out, harnesses, arm_specs, Judge(args.judge_model), lookout_bin, kubeconfig, scratch)
+    fixtures: dict[str, str] = {}
+    try:
+        for c in cases:
+            if runner.over_budget():
+                fixtures[c.name] = "skipped: total budget reached"
+                continue
+            runner.run_case(c, cluster, arms, fixtures)
+    finally:
+        meta["fixtures"] = fixtures
+        meta["model_resolved"] = ",".join(sorted(runner.models))
+        meta["finished"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+        s = report.write(out)
+        if not args.keep_scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+    print(out / "report.md")
+    for a, st in s["arms"].items():
+        print(f"  {a:30} {st['passed']}/{st['runs']} passed · recall {st['fact_recall']} · "
+              f"{st['turns_mean']} turns · {st['operations_mean']} ops · ${st['cost_usd_mean']}/run")
+    return 0
+
+
+def cmd_list(args) -> int:
+    for c in load_all():
+        print(f"{c.name:20} {c.scenario or '(control)':18} requires={','.join(sorted(c.requires)) or '-':12} "
+              f"incident={'y' if c.incident else 'n'} tags={','.join(c.tags)}")
+    return 0
+
+
+def cmd_check(args) -> int:
+    try:
+        cases = load_all()
+    except CaseError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"{len(cases)} cases OK")
+    return 0
+
+
+def cmd_grade(args) -> int:
+    """Re-grade every run in an output dir (e.g. after editing a case's answer key)."""
+    out = Path(args.out_dir)
+    by_name = {c.name: c for c in load_all()}
+    judge = Judge(args.judge_model)
+    rows = report.load_rows(out / "results.jsonl")
+    for r in rows:
+        case = by_name[r["case"]]
+        question = (out / "cases" / r["case"] / "question.md").read_text().rstrip("\n")
+        res = RunResult.from_json(r["result"])
+        r["grade"] = judge.grade(case, question, res).to_json()
+        log(f"{r['run']}: {'PASS' if r['grade']['passed'] else 'FAIL ' + r['grade']['reason']}")
+        with open(out / "results.jsonl", "a") as f:
+            f.write(json.dumps(r) + "\n")
+    meta = json.loads((out / "meta.json").read_text())
+    meta["judge_model"] = args.judge_model
+    (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    report.write(out)
+    print(out / "report.md")
+    return 0
+
+
+def cmd_report(args) -> int:
+    report.write(Path(args.out_dir))
+    print(Path(args.out_dir) / "report.md")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="dev/evals/triage/run", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="inject faults, run every arm, grade, report")
+    r.add_argument("--cases", default="", help="comma-separated case names (default: all runnable)")
+    r.add_argument("--arms", default=",".join(DEFAULT_ARMS),
+                   help=f"comma-separated [harness:]arm; arms: {', '.join(ARMS)}. "
+                        "e.g. claude-code:kubectl,core-agent:mcp-only-triage")
+    r.add_argument("--reps", type=int, default=1, help="runs per case × arm")
+    r.add_argument("--harness", default="claude-code", choices=sorted(HARNESSES))
+    r.add_argument("--model", default="claude-sonnet-5-5",
+                   help="agent model id; pin an explicit id so every harness runs the same model")
+    r.add_argument("--judge-model", default="claude-sonnet-5-5")
+    r.add_argument("--parallel", type=int, default=4, help="concurrent agent runs per case (agents are read-only)")
+    r.add_argument("--timeout", type=int, default=900, help="seconds per agent run")
+    r.add_argument("--max-run-usd", type=float, default=3.0, help="hard spend cap per agent run")
+    r.add_argument("--budget-usd", type=float, default=0.0, help="stop starting runs past this total agent spend (0: none)")
+    r.add_argument("--allow", default="", help="also run cases that require: destructive,network,slow")
+    r.add_argument("--fixture-timeout", type=int, default=1800, help="seconds per inject/verify/revert script")
+    r.add_argument("--keep-fault", action="store_true", help="do not revert (debugging a single case)")
+    r.add_argument("--reuse-sentinel", action="store_true",
+                   help="do not restart lookout-watch before each case (faster; gates may miss rerouted incidents)")
+    r.add_argument("--keep-scratch", action="store_true", help="keep agent workdirs and the reader kubeconfig")
+    r.add_argument("--out", default="", help="output dir (default: dev/evals/triage/out/<run-id>)")
+    r.add_argument("--dry-run", action="store_true", help="validate and print the plan; touch nothing")
+    r.set_defaults(fn=cmd_run)
+    sub.add_parser("list", help="list cases").set_defaults(fn=cmd_list)
+    sub.add_parser("check", help="validate every case file").set_defaults(fn=cmd_check)
+    g = sub.add_parser("grade", help="re-grade an output dir")
+    g.add_argument("out_dir")
+    g.add_argument("--judge-model", default="claude-sonnet-5-5")
+    g.set_defaults(fn=cmd_grade)
+    p = sub.add_parser("report", help="re-render report.md / summary.json")
+    p.add_argument("out_dir")
+    p.set_defaults(fn=cmd_report)
+    args = ap.parse_args()
+    try:
+        return args.fn(args)
+    except CaseError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

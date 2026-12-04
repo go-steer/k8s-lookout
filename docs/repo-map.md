@@ -68,6 +68,8 @@ k8s-lookout/
 │   ├── ci/presubmits/    # the exact checks CI runs, individually invokable
 │   ├── drills/           # GKE/kind replay runbooks (node-failure, bad-deploy, memory-leak,
 │   │                     #   quota-exhaustion) + stub-daemon.py capture sink
+│   ├── evals/triage/     # agent triage eval: examples/scenarios faults × tool arms
+│   │                     #   (kubectl / lookout CLI / MCP / skills), LLM-judged answer keys
 │   └── tools/            # ci (runs all presubmits), build, lint-go, test-unit, docs-lint,
 │                         #   gen-skill-refs, gen-site-docs, new-check, verify-helm-parity, …
 ├── scripts/              # verify-internal-links.py (built Starlight HTML + repo Markdown links)
@@ -212,6 +214,7 @@ cannot silently drift from tool output.
 | live-cluster replay drills (human-run, never CI) | `dev/drills/*.md` runbooks + `stub-daemon.py` |
 | Gemini Enterprise token spike (human-run, never CI; standalone Go module for isolated Cloud Build deployment to Cloud Run — pre-#699 spike; `lookout`'s root `go.mod` now requires `steward` and `purser` directly for `lookout mcp` and `internal/axsink`) | `dev/drills/ge-token-spike/` (#698) |
 | live-cluster e2e scenarios (local kind / GKE staging; in CI only non-blocking — post-merge smoke + weekly full via `e2e-kind.yml`) | `examples/e2e` + `examples/scenarios/*` (inject/verify/revert against the wire capture + read-path) |
+| agent usefulness eval (human-run, never CI: live cluster + paid model calls) — does an agent with lookout diagnose the injected fault better than one with kubectl alone | `dev/evals/triage/` (`cases/*.toml` answer keys over `examples/scenarios/*`; hermetic unit tests in `test_eval.py`) |
 
 CI: `dev/tools/ci` runs the same steps as `.github/workflows/ci.yml`
 (format → vet → build → lint → mod-tidy → test → vuln), individually

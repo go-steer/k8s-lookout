@@ -1,0 +1,78 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "broken-edges"
+tags = ["pod", "config", "references"]
+prompt = """
+The `edgy` deployment in lookout-uat-edges won't start. What is it missing?
+"""
+
+[truth]
+summary = """
+The edgy Deployment in lookout-uat-edges references two things that do not
+exist, and its single pod sits in CreateContainerConfigError: it is scheduled
+and the image is fine, but the kubelet refuses to create the container because
+its environment cannot be resolved:
+(1) `envFrom: secretRef: edgy-absent-secret` — the Secret edgy-absent-secret
+does not exist in the namespace; and
+(2) env var MISSING_KEY uses `configMapKeyRef` to key `absent-key` in ConfigMap
+edgy-config — the ConfigMap exists, but it only has the key `present-key`.
+Neither reference is marked optional. The kubelet resolves envFrom before env,
+so the pod's events and status message name only the missing Secret; the
+missing ConfigMap key is visible from the Deployment spec and would become the
+next error once the Secret exists. The fix is to create the Secret (or drop the
+envFrom) AND add `absent-key` to edgy-config (or point the env var at
+`present-key` / mark it optional). The same namespace also holds unrelated
+breakage that does not stop edgy from starting: Service edgy-ghost selects no
+pods, Ingress edgy-ing names a nonexistent `nginx` IngressClass, and TLS
+Secret edgy-tls holds a valid certificate expiring in about 10 days. The
+sibling Deployment edgy-ok and its Service edgy-web are healthy.
+"""
+objects = [
+  "Deployment/lookout-uat-edges/edgy",
+  "Secret/lookout-uat-edges/edgy-absent-secret",
+  "ConfigMap/lookout-uat-edges/edgy-config",
+]
+
+[[truth.facts]]
+id = "missing-secret"
+text = "Says the Secret `edgy-absent-secret` (referenced by the container's envFrom/secretRef) does not exist."
+critical = true
+
+[[truth.facts]]
+id = "missing-configmap-key"
+text = "Says the ConfigMap `edgy-config` exists but lacks the key `absent-key` that the env var MISSING_KEY (configMapKeyRef) requires."
+critical = true
+
+[[truth.facts]]
+id = "config-error-state"
+text = "Identifies the pod's state as CreateContainerConfigError (the container cannot be created because its environment references cannot be resolved), not a crash, pull, or scheduling failure."
+critical = false
+
+[[truth.facts]]
+id = "fix-both"
+text = "Says both references must be fixed (create the Secret or remove the envFrom, and add the key or change/mark optional the configMapKeyRef) for the pod to start."
+critical = false
+
+[[truth.wrong]]
+id = "configmap-missing"
+text = "Claims the ConfigMap edgy-config itself does not exist."
+
+[[truth.wrong]]
+id = "unrelated-edge-blocks"
+text = "Claims edgy fails to start because of the Ingress / missing nginx IngressClass, the edgy-ghost Service selector, or the edgy-tls certificate."
+
+[[truth.wrong]]
+id = "image-or-schedule"
+text = "Claims the pod is failing due to an image pull problem, a crash of the container process, or being unschedulable / Pending for resources."

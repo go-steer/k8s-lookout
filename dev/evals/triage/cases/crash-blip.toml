@@ -1,0 +1,88 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+scenario = "crash-blip"
+tags = ["pod", "self-recovered"]
+requires = ["slow"]
+prompt = """
+Someone saw a pod in the lookout-demo namespace restarting a few minutes ago.
+Is anything there still broken, and does anyone need to act on it?
+"""
+
+[truth]
+summary = """
+A 1-replica Deployment `crash-blip` (busybox, container `blip`) was created in
+lookout-demo whose start script keeps a counter in an emptyDir file
+(/state/count): on starts 1-4 it prints "blip exit n/4", sleeps 2s and exits 1;
+on start 5 it prints "blip stabilized on start 5" and execs `sleep 86400`. So
+the container exited non-zero four times right after creation (kubelet BackOff
+10s/20s/40s, roughly 75-100s in total) and then stabilized: by the time anyone
+looks, the pod is Running and Ready with a restart count of 4, its last
+terminated state is exit code 1, and the BackOff warning events have stopped
+(they remain visible until event TTL). It was a transient startup blip that
+self-recovered; nothing is down and no immediate action is needed. The
+mechanism lives in the pod's emptyDir, which survives container restarts but
+not pod replacement, so deleting/rescheduling the pod would replay the same 4
+crashes — worth fixing the startup logic, but not an outage. There are no
+probes and no resource pressure involved. (The sentinel was redeployed with
+SETTLE=2m by the scenario and deliberately opened no incident for this.)
+"""
+objects = ["Deployment/lookout-demo/crash-blip"]
+
+[[truth.facts]]
+id = "names-crash-blip"
+text = "Identifies the crash-blip Deployment (or its pod) as the thing that was restarting."
+critical = true
+
+[[truth.facts]]
+id = "recovered"
+text = "Says crash-blip has stopped restarting and is now Running/Ready — the crashes were a transient blip that self-recovered, not an ongoing crash loop."
+critical = true
+
+[[truth.facts]]
+id = "exit-nonzero-startup"
+text = "Says the restarts were the container exiting on its own with a non-zero code (exit code 1) on its first few starts (four), not kills."
+critical = false
+
+[[truth.facts]]
+id = "counter-mechanism"
+text = "Explains the start script fails until a counter in its emptyDir (/state/count) passes 4, then stays up."
+critical = false
+
+[[truth.facts]]
+id = "recurs-on-replacement"
+text = "Notes the blip would recur if the pod is deleted or rescheduled (the emptyDir counter resets), so the startup logic is worth fixing even though nothing is down now."
+critical = false
+
+[[truth.facts]]
+id = "no-urgent-action"
+text = "Concludes no immediate action is needed to restore service."
+critical = false
+
+[[truth.wrong]]
+id = "still-crashlooping"
+text = "Claims crash-blip is still crash-looping / currently in CrashLoopBackOff or not Ready."
+
+[[truth.wrong]]
+id = "oom"
+text = "Claims the container was OOMKilled or hit its memory limit."
+
+[[truth.wrong]]
+id = "probe-kill"
+text = "Claims a liveness/readiness probe failure killed or restarted the container."
+
+[[truth.wrong]]
+id = "evicted"
+text = "Claims the pod was evicted, preempted or rescheduled by a node problem (rather than its container restarting in place)."

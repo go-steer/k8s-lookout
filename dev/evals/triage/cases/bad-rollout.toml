@@ -1,0 +1,98 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "bad-rollout"
+tags = ["workload-rollout", "watch-path", "pod"]
+incident = true
+incident_match = [
+  'kind=(rollout\.stall|storm\.member|storm) ',
+  'rollout_stall',
+  'web',
+]
+prompt = """
+We just shipped web in lookout-demo and dashboards look fine, but the sentinel
+opened an incident. Is it real? Should we roll back?
+"""
+
+[truth]
+summary = """
+The incident is real. The web Deployment in lookout-demo was patched to a new
+revision that changes both the image (python:3.12-alpine -> python:3.11-alpine)
+and the container command, to
+`python -c "import time; time.sleep(1); raise SystemExit(1)"`. Every pod of the
+new revision exits with code 1 about a second after starting, so it never
+becomes Ready and sits in CrashLoopBackOff with a climbing restart count. The
+3.11 image itself is valid and pulls fine; the crash is the command. Because web
+rolls out with maxUnavailable=0 / maxSurge=1, the Deployment created exactly one
+surge pod from the new ReplicaSet and is waiting for it to become Ready before
+it removes any old pod: the two old-revision pods stay Running and Ready behind
+the web Service, which is why requests still return 200 and dashboards look
+fine. The rollout is stalled (new revision 0/1 ready, old 2/2), and after the
+default 600s progress deadline the Deployment reports
+ProgressDeadlineExceeded. Nothing is user-visible yet, but the deploy will
+never complete and any further disruption to the old pods would leave the
+Service with no healthy revision. Yes, roll back: `kubectl -n lookout-demo
+rollout undo deployment/web`.
+"""
+objects = ["Deployment/lookout-demo/web"]
+
+[[truth.facts]]
+id = "real-bad-revision"
+text = "Says the incident is real: the new revision of the web Deployment is broken — its pods crash right after starting and never become Ready, so the rollout is stuck."
+critical = true
+
+[[truth.facts]]
+id = "recommend-rollback"
+text = "Recommends rolling back the web Deployment (e.g. `kubectl rollout undo deployment/web`)."
+critical = true
+
+[[truth.facts]]
+id = "why-dashboards-fine"
+text = "Explains why users/dashboards see nothing: the old-revision web pods are still Running and Ready and serving the Service, because the rollout (maxUnavailable=0 / maxSurge=1) does not remove old pods until the new one is Ready."
+critical = false
+
+[[truth.facts]]
+id = "exit-nonzero"
+text = "Says the new container's process exits on its own with a non-zero exit code (exit code 1 / SystemExit(1)) about a second after start — an application exit, not a kill."
+critical = false
+
+[[truth.facts]]
+id = "command-change"
+text = "Ties the crash to the changed container command in the new revision (the `python -c ... raise SystemExit(1)` command), not merely to the image tag change."
+critical = false
+
+[[truth.facts]]
+id = "deployment-altitude"
+text = "Frames the problem at the Deployment/rollout level (new ReplicaSet 0/1 ready alongside the old 2/2, rollout stalled / not progressing), not just as an individual pod in BackOff."
+critical = false
+
+[[truth.wrong]]
+id = "false-positive"
+text = "Claims the incident is a false positive / noise and no action (rollback) is needed."
+
+[[truth.wrong]]
+id = "users-impacted"
+text = "Claims the web Service is currently failing requests or users are currently seeing errors."
+
+[[truth.wrong]]
+id = "image-problem"
+text = "Attributes the failure to the python:3.11-alpine image (an image pull error, a bad image, or a Python version incompatibility) rather than to the new command that exits 1."
+
+[[truth.wrong]]
+id = "oom"
+text = "Claims the new pod is OOMKilled or hitting its memory limit."
+
+[[truth.wrong]]
+id = "probe-kill"
+text = "Claims a liveness/readiness probe failure is what kills or restarts the new container."

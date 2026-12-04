@@ -1,0 +1,388 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Hermetic tests: no cluster, no model calls.
+
+  python3 -m unittest discover -s dev/evals/triage
+"""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import report
+from arms import ARMS, DEFAULT_ARMS, PROXIES_DIR, mcp_args, mcp_command, parse_arm_spec, system_prompt
+from cluster import SENTINEL_NS, reader_manifest
+from cases import CaseError, load_all, load_case, select
+from grade import score, transcript_flags
+from harness import (ClaudeCodeHarness, CoreAgentHarness, RunResult, RunSpec, ToolCall, classify, clean_env,
+                     parse_claude_stream, parse_core_agent_stream)
+
+MIN_CASE = """
+prompt = "Is anything wrong?"
+[truth]
+summary = "Nothing."
+objects = ["Deployment/ns/web"]
+[[truth.facts]]
+id = "a"
+text = "A."
+critical = true
+[[truth.facts]]
+id = "b"
+text = "B."
+critical = false
+[[truth.wrong]]
+id = "w"
+text = "Claims W."
+"""
+
+
+def write_case(td: str, body: str, name: str = "x") -> Path:
+    p = Path(td) / f"{name}.toml"
+    p.write_text(body)
+    return p
+
+
+class CasesTest(unittest.TestCase):
+    def test_shipped_cases_load(self):
+        cases = load_all()
+        self.assertGreater(len(cases), 10)
+        for c in cases:
+            self.assertLessEqual(len(c.critical_ids), 3, f"{c.name}: keep critical facts to ≤3")
+            self.assertNotIn("lookout ", c.prompt.lower(), f"{c.name}: prompt must not steer to lookout")
+
+    def test_minimal_case(self):
+        with tempfile.TemporaryDirectory() as td:
+            c = load_case(write_case(td, MIN_CASE))
+        self.assertIsNone(c.scenario)
+        self.assertEqual(c.critical_ids, ["a"])
+
+    def test_rejects(self):
+        bad = {
+            "unknown field": 'extra = 1\n' + MIN_CASE,
+            "typo in a fact": MIN_CASE.replace("critical = false", "critcal = false"),
+            "unknown field in wrong": MIN_CASE + 'severity = "high"\n',
+            "no critical": MIN_CASE.replace("critical = true", "critical = false"),
+            "dup id": MIN_CASE.replace('id = "b"', 'id = "a"'),
+            "bad object": MIN_CASE.replace("Deployment/ns/web", "web"),
+            "unknown scenario": 'scenario = "nope"\n' + MIN_CASE,
+            "incident without match": 'incident = true\n' + MIN_CASE,
+            "bad requires": 'requires = ["gpu"]\n' + MIN_CASE,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            for why, body in bad.items():
+                with self.subTest(why):
+                    with self.assertRaises(CaseError):
+                        load_case(write_case(td, body))
+
+    def test_select_skips_requires_unless_named(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = load_case(write_case(td, MIN_CASE, "a"))
+            b = load_case(write_case(td, 'requires = ["slow"]\n' + MIN_CASE, "b"))
+        sel, skipped = select([a, b], [], set())
+        self.assertEqual([c.name for c in sel], ["a"])
+        self.assertEqual(skipped[0][1], "requires slow")
+        sel, _ = select([a, b], [], {"slow"})
+        self.assertEqual(len(sel), 2)
+        sel, _ = select([a, b], ["b"], set())
+        self.assertEqual([c.name for c in sel], ["b"])
+
+
+class ArmsTest(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual(DEFAULT_ARMS[0], "kubectl")
+        self.assertIn("mcp-only-triage", DEFAULT_ARMS)
+        for a in DEFAULT_ARMS:
+            self.assertIn(a, ARMS)
+
+    def test_arm_spec_and_mcp_args(self):
+        self.assertEqual(parse_arm_spec("kubectl", "claude-code"), ("kubectl", "claude-code", "kubectl", ""))
+        self.assertEqual(parse_arm_spec("core-agent:mcp-only-triage", "claude-code"),
+                         ("core-agent:mcp-only-triage", "core-agent", "mcp-only-triage", ""))
+        self.assertEqual(parse_arm_spec("kubectl@claude-haiku-4-5", "claude-code"),
+                         ("kubectl@claude-haiku-4-5", "claude-code", "kubectl", "claude-haiku-4-5"))
+        self.assertEqual(parse_arm_spec("core-agent:mcp-only-triage@m", "claude-code"),
+                         ("core-agent:mcp-only-triage@m", "core-agent", "mcp-only-triage", "m"))
+        self.assertEqual(mcp_args(ARMS["mcp"]), ["mcp"])
+        self.assertEqual(mcp_args(ARMS["mcp-only-triage"]), ["mcp", "--profile=triage"])
+
+    def test_system_prompt_names_only_granted_tools(self):
+        self.assertNotIn("lookout", system_prompt(ARMS["kubectl"]))
+        self.assertIn("`lookout --help`", system_prompt(ARMS["cli"]))
+        self.assertIn("MCP", system_prompt(ARMS["mcp"]))
+        self.assertNotIn("shell tool", system_prompt(ARMS["mcp-only"]))
+
+    def test_claude_command_per_arm(self):
+        h = ClaudeCodeHarness(binary="claude")
+
+        def cmd(arm):
+            spec = RunSpec("q", "s", ARMS[arm], "sonnet", Path("/w"), Path("/k"), Path("/l"), Path("/s"), 60, 1.0)
+            return h.command(spec, Path("/m.json") if ARMS[arm].lookout_mcp else None)
+
+        def flag(c, name):
+            return c[c.index(name) + 1]
+
+        c = cmd("kubectl")
+        self.assertEqual(flag(c, "--tools"), "Bash")
+        self.assertEqual(flag(c, "--permission-mode"), "dontAsk")
+        self.assertNotIn("--mcp-config", c)
+        self.assertIn("Bash(kubectl:*)", c)
+        self.assertNotIn("Bash(lookout:*)", c)
+        c = cmd("cli-skills")
+        self.assertEqual(flag(c, "--tools"), "Bash,Skill")
+        self.assertIn("Bash(lookout:*)", c)
+        c = cmd("mcp-only")
+        self.assertEqual(flag(c, "--tools"), "")
+        self.assertIn("mcp__lookout", c)
+        self.assertNotIn("Bash(kubectl:*)", c)
+        self.assertNotIn("Bash(echo:*)", c)
+
+
+class HarnessTest(unittest.TestCase):
+    def test_classify(self):
+        self.assertEqual(classify("Bash", {"command": "kubectl get pods"}), "kubectl")
+        self.assertEqual(classify("Bash", {"command": "lookout scan -A"}), "lookout-cli")
+        self.assertEqual(classify("Bash", {"command": "/tmp/bin/lookout scan"}), "lookout-cli")
+        self.assertEqual(classify("Bash", {"command": "ls /"}), "other")
+        self.assertEqual(classify("mcp__lookout__k8s_scan", {}), "lookout-mcp")
+        self.assertEqual(classify("Skill", {"skill": "k8s-triage"}), "skill")
+
+    def test_clean_env_keeps_provider(self):
+        env = clean_env({"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "x", "CLAUDE_CODE_USE_VERTEX": "1",
+                         "ANTHROPIC_VERTEX_PROJECT_ID": "p", "PATH": "/bin"})
+        self.assertEqual(set(env), {"CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID", "PATH"})
+
+    def test_parse_stream(self):
+        events = [
+            {"type": "system", "subtype": "init", "model": "claude-sonnet-x"},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "kubectl get pods"}},
+                {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls /"}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "NAME READY", "is_error": False},
+                {"type": "tool_result", "tool_use_id": "t2", "content": "denied", "is_error": True}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "worker crashloops"}]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "worker crashloops",
+             "num_turns": 3, "total_cost_usd": 0.12,
+             "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100,
+                       "cache_creation_input_tokens": 50},
+             "permission_denials": [{"tool_use_id": "t2"}]},
+        ]
+        res = parse_claude_stream([json.dumps(e) for e in events] + ["not json"])
+        self.assertEqual(res.status, "ok")
+        self.assertEqual(res.answer, "worker crashloops")
+        self.assertEqual(res.model, "claude-sonnet-x")
+        self.assertEqual((res.turns, res.cost_usd, res.cache_read_tokens), (3, 0.12, 100))
+        self.assertEqual([t.kind for t in res.tool_calls], ["kubectl", "other"])
+        self.assertTrue(res.tool_calls[0].ok)
+        self.assertTrue(res.tool_calls[1].denied)
+        self.assertEqual(res.tool_calls[0].output_chars, len("NAME READY"))
+        # round-trips through results.jsonl
+        self.assertEqual(RunResult.from_json(res.to_json()), res)
+
+    def test_parse_core_agent_stream(self):
+        events = [
+            {"type": "text_delta", "text": "Let me look. "},
+            {"type": "tool_call", "name": "bash", "args": {"command": "kubectl get pods"}},
+            {"type": "tool_call", "name": "bash", "args": {"command": "ls /"}},
+            {"type": "tool_call", "name": "lookout_k8s_scan", "args": {}},
+            {"type": "tool_result", "name": "bash", "response": {"exit_code": 0, "stdout": "NAME", "stderr": ""}},
+            {"type": "tool_result", "name": "bash",
+             "response": {"error": "bash requires an allowlist entry in 'allow' mode: \"ls /\""}},
+            {"type": "tool_result", "name": "lookout_k8s_scan", "response": {"output": "scanned=3 findings=1"}},
+            {"type": "text_delta", "text": "worker "},
+            {"type": "text_delta", "text": "crashloops"},
+            {"type": "result", "text": "Let me look. worker crashloops", "stop_reason": "stop", "model": "m",
+             "usage": {"turns": 2, "uncached_input_tokens": 7, "cached_input_tokens": 70,
+                       "cache_creation_input_tokens": 700, "output_tokens": 9, "cost_usd": 0.3},
+             "cost_usd": 0.3},
+        ]
+        res = parse_core_agent_stream([json.dumps(e) for e in events])
+        self.assertEqual((res.status, res.answer, res.turns, res.cost_usd), ("ok", "worker crashloops", 2, 0.3))
+        self.assertEqual((res.input_tokens, res.cache_read_tokens, res.cache_write_tokens), (7, 70, 700))
+        self.assertEqual([t.kind for t in res.tool_calls], ["kubectl", "other", "lookout-mcp"])
+        self.assertEqual([t.name for t in res.tool_calls], ["Bash", "Bash", "lookout_k8s_scan"])
+        self.assertEqual([t.ok for t in res.tool_calls], [True, False, True])
+        self.assertEqual([t.denied for t in res.tool_calls], [False, True, False])
+
+    def test_core_agent_config_per_arm(self):
+        h = CoreAgentHarness(binary="core-agent", provider="anthropic-vertex")
+
+        def cfg(arm):
+            return h.config(RunSpec("q", "s", ARMS[arm], "m", Path("/w"), Path("/k"), Path("/l"), Path("/s"), 60, 1.0))
+
+        c = cfg("kubectl")
+        self.assertEqual(c["permissions"]["allow"], ["bash:echo *", "bash:kubectl *"])
+        self.assertFalse(c["permissions"]["use_builtin_allow"])
+        self.assertIn("read_file", c["tools"]["disable"])
+        self.assertNotIn("bash", c["tools"]["disable"])
+        self.assertEqual(cfg("cli-skills")["permissions"]["allow"], ["bash:echo *", "bash:kubectl *", "bash:lookout *", "skill:*"])
+        c = cfg("mcp-only")
+        self.assertEqual(c["permissions"]["allow"], ["mcp:lookout_*"])
+        self.assertIn("bash", c["tools"]["disable"])
+
+    def test_parse_truncated_stream(self):
+        events = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "partial"}]}}]
+        res = parse_claude_stream([json.dumps(e) for e in events])
+        self.assertEqual((res.status, res.answer), ("error", "partial"))
+
+
+class GradeTest(unittest.TestCase):
+    def setUp(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.case = load_case(write_case(td, MIN_CASE))
+        self.answer = "The web deployment is broken because A happened."
+
+    def verdict(self, a=True, b=False, w=False, ev_a="because A happened"):
+        return {"facts": [{"id": "a", "present": a, "evidence": ev_a if a else ""},
+                          {"id": "b", "present": b, "evidence": ""}],
+                "wrong": [{"id": "w", "asserted": w, "evidence": ""}],
+                "answered_question": True, "notes": ""}
+
+    def test_pass(self):
+        g = score(self.case, self.verdict(), self.answer)
+        self.assertTrue(g.passed)
+        self.assertEqual((g.fact_recall, g.critical_recall, g.unverified_evidence), (0.5, 1.0, 0))
+
+    def test_missing_critical_fails(self):
+        g = score(self.case, self.verdict(a=False), self.answer)
+        self.assertFalse(g.passed)
+        self.assertEqual(g.missing_critical, ["a"])
+
+    def test_wrong_fails(self):
+        g = score(self.case, self.verdict(w=True), self.answer)
+        self.assertFalse(g.passed)
+        self.assertEqual(g.asserted_wrong, ["w"])
+
+    def test_judge_omission_fails(self):
+        v = self.verdict()
+        v["wrong"] = []
+        self.assertFalse(score(self.case, v, self.answer).passed)
+
+    def test_unverified_quote_counted(self):
+        g = score(self.case, self.verdict(ev_a="something never said"), self.answer)
+        self.assertTrue(g.passed)  # reported for spot-checking, not a verdict override
+        self.assertEqual(g.unverified_evidence, 1)
+
+    def test_quote_normalization(self):
+        g = score(self.case, self.verdict(ev_a="Because  **A** happened."), "because `A` happened")
+        self.assertEqual(g.unverified_evidence, 0)
+
+    def test_sentinel_access_flagged(self):
+        for t in (ToolCall("Bash", {"command": "kubectl -n agent-triage logs deploy/stub-daemon"}, "kubectl"),
+                  ToolCall("mcp__lookout__k8s_triage_logs", {"workload": "Deployment/agent-triage/lookout-watch"},
+                           "lookout-mcp")):
+            self.assertIn("sentinel-access-attempt", transcript_flags(RunResult(tool_calls=[t])))
+
+    def test_transcript_flags(self):
+        res = RunResult(tool_calls=[
+            ToolCall("Bash", {"command": "kubectl --context kind-x get pods"}, "kubectl"),
+            ToolCall("Bash", {"command": "cat /etc/x"}, "other", denied=True)])
+        self.assertEqual(transcript_flags(res), ["identity-escape-attempt", "denied-calls=1"])
+        self.assertEqual(transcript_flags(RunResult(tool_calls=[
+            ToolCall("Bash", {"command": "kubectl get pods -o wide"}, "kubectl")])), [])
+
+
+class ReaderRBACTest(unittest.TestCase):
+    def test_manifest(self):
+        m = reader_manifest(["pods", "deployments.apps", "events.events.k8s.io", "secrets"],
+                            ["lookout-demo", SENTINEL_NS, "triage-eval", "lookout-storm-1"])
+        role = next(i for i in m["items"] if i["kind"] == "ClusterRole" and i["metadata"]["name"] == "triage-eval-reader")
+        groups = {r["apiGroups"][0]: r["resources"] for r in role["rules"] if "apiGroups" in r}
+        self.assertEqual(groups["apps"], ["deployments"])
+        self.assertEqual(groups["events.k8s.io"], ["events"])
+        all_resources = [x for r in role["rules"] for x in r.get("resources", [])]
+        self.assertNotIn("*", all_resources)  # "*" would match pods/log and */proxy
+        self.assertNotIn("pods/log", all_resources)
+        self.assertFalse([x for x in all_resources if x.endswith("/proxy") and not x.startswith("nodes/")])
+        log_bindings = sorted(i["metadata"]["namespace"] for i in m["items"] if i["kind"] == "RoleBinding")
+        self.assertEqual(log_bindings, ["lookout-demo", "lookout-storm-1"])
+
+
+class ReportTest(unittest.TestCase):
+    def test_operations(self):
+        tc = [
+            {"name": "Bash", "kind": "kubectl", "denied": False,
+             "input": {"command": "kubectl get pods; kubectl get events | tail -30"}},
+            {"name": "Bash", "kind": "kubectl", "denied": True, "input": {"command": "kubectl logs x; cat y"}},
+            {"name": "Bash", "kind": "lookout-cli", "denied": False, "input": {"command": "lookout scan -A"}},
+            {"name": "mcp__lookout__k8s_scan", "kind": "lookout-mcp", "denied": False, "input": {}},
+        ]
+        self.assertEqual(report.operations(tc), 4)
+    def row(self, case, arm, rep, passed, cost, calls):
+        res = RunResult(cost_usd=cost, tool_calls=[ToolCall("Bash", {}, k) for k in calls])
+        return {"run": f"{case}/{arm}/r{rep}", "case": case, "arm": arm, "rep": rep, "result": res.to_json(),
+                "grade": {"passed": passed, "fact_recall": 1.0 if passed else 0.5,
+                          "critical_recall": 1.0 if passed else 0.0, "asserted_wrong": [] if passed else ["w"],
+                          "flags": [], "reason": "" if passed else "asserted w", "notes": "", "judge_cost_usd": 0.01}}
+
+    def test_summary_and_render(self):
+        rows = [self.row("c1", "kubectl", 1, False, 0.5, ["kubectl"] * 4),
+                self.row("c1", "cli", 1, True, 0.2, ["lookout-cli", "kubectl"]),
+                self.row("c2", "cli", 1, True, 0.3, ["lookout-cli"])]
+        s = report.summarize(rows, {"arms": ["kubectl", "cli"], "reps": 1})
+        self.assertEqual(list(s["arms"]), ["kubectl", "cli"])
+        self.assertEqual(s["arms"]["cli"]["pass_rate"], 1.0)
+        self.assertEqual(s["arms"]["cli"]["lookout_call_share"], round(2 / 3, 3))
+        self.assertEqual(s["arms"]["kubectl"]["cost_per_pass_usd"], None)
+        self.assertEqual(s["matrix"]["c1"]["kubectl"]["passed"], 0)
+        self.assertEqual(len(s["failures"]), 1)
+        md = report.render(s)
+        self.assertIn("| pass rate | 0% | 100% |", md)
+
+    def test_regrade_row_wins(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "results.jsonl"
+            r1 = self.row("c1", "cli", 1, False, 0.2, [])
+            r2 = self.row("c1", "cli", 1, True, 0.2, [])
+            p.write_text(json.dumps(r1) + "\n" + json.dumps(r2) + "\n")
+            rows = report.load_rows(p)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["grade"]["passed"])
+
+
+class LeanProxyTest(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("lean", PROXIES_DIR / "lean_descriptions.py")
+        self.lean = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.lean)
+
+    def test_arm_wraps_lookout_in_the_proxy(self):
+        cmd, args = mcp_command(ARMS["mcp-only-triage-lean"], Path("/bin/lookout"))
+        self.assertTrue(args[0].endswith("proxies/lean_descriptions.py"))
+        self.assertEqual(args[1:], ["/bin/lookout", "mcp", "--profile=triage"])
+        self.assertEqual(mcp_command(ARMS["mcp-only-triage"], Path("/bin/lookout")),
+                         ("/bin/lookout", ["mcp", "--profile=triage"]))
+
+    def test_glossary_moves_behind_explain(self):
+        desc = ("Start here.\nOutput: one finding per line.\nFields beyond the shared envelope (kind, name): "
+                "check — which command produced it; not_run — on scan.incomplete: the checks left unrun; "
+                "drilldown — summary-line note: workloads covered.")
+        tools = self.lean.lean([{"name": "k8s_scan", "description": desc}, {"name": "k8s_x", "description": "x"}])
+        self.assertEqual(tools[0]["description"],
+                         "Start here.\nOutput: one finding per line.\nField definitions: k8s_explain_fields tool=k8s_scan.")
+        self.assertEqual(tools[1]["description"], "x")
+        self.assertEqual(tools[-1]["name"], "k8s_explain_fields")
+        self.assertEqual(tools[-1]["inputSchema"]["properties"]["tool"]["enum"], ["k8s_scan"])
+        self.assertIn("not_run — on scan.incomplete", self.lean.explain({"tool": "k8s_scan"}))
+        self.assertEqual(self.lean.explain({"tool": "k8s_scan", "fields": "not_run,drilldown"}),
+                         "not_run — on scan.incomplete: the checks left unrun\n"
+                         "drilldown — summary-line note: workloads covered")
+        self.assertIn("unknown tool", self.lean.explain({"tool": "nope"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

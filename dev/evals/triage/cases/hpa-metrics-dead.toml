@@ -1,0 +1,85 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+scenario = "hpa-metrics-dead"
+tags = ["autoscaling", "posture"]
+requires = ["slow"]
+prompt = """
+We're about to run a load test. Is autoscaling actually working in this
+cluster, or just configured?
+"""
+
+[truth]
+summary = """
+The HPA `unscalable` in lookout-demo (autoscaling/v2; the baseline app has no other HPA,
+min 1 / max 5), targets Deployment `unscalable` on CPU Utilization at 70%.
+Utilization is a percentage of the container's CPU request, and that
+Deployment's container (`app`) sets a memory request/limit but no CPU request
+(and no CPU limit, so admission does not default one). The HPA therefore
+cannot compute utilization: it reports ScalingActive=False with reason
+FailedGetResourceMetric ("missing request for cpu"), its current metric shows
+unknown, and it makes no scaling decisions. Everything else looks fine — the
+Deployment is Available, its pod is Ready, metrics-server is installed and
+serving pod metrics — so autoscaling is configured but not working and would
+not scale during the load test. The fix is to add a CPU request to the
+unscalable container (e.g. `requests.cpu: 10m`); ScalingActive then returns to
+True. The sentinel only flags this after a 15-minute sustain window, so the
+fault has been in place at least that long.
+"""
+objects = [
+  "HorizontalPodAutoscaler/lookout-demo/unscalable",
+  "Deployment/lookout-demo/unscalable",
+]
+
+[[truth.facts]]
+id = "hpa-not-scaling"
+text = "Says the unscalable HPA in lookout-demo is not able to scale — it cannot compute its CPU metric (ScalingActive=False / FailedGetResourceMetric / current utilization unknown)."
+critical = true
+
+[[truth.facts]]
+id = "no-cpu-request"
+text = "Attributes it to the unscalable Deployment's container having no CPU request, which CPU-utilization targets are computed against."
+critical = true
+
+[[truth.facts]]
+id = "workload-healthy"
+text = "Notes the target Deployment and its pod are themselves healthy (Available/Ready), so nothing else signals the problem."
+critical = false
+
+[[truth.facts]]
+id = "metrics-server-ok"
+text = "Notes metrics-server is installed and serving metrics, so the problem is specific to this HPA's target."
+critical = false
+
+[[truth.facts]]
+id = "fix-request"
+text = "Recommends adding a CPU request to the unscalable container before the load test."
+critical = false
+
+[[truth.wrong]]
+id = "metrics-server"
+text = "Claims metrics-server is missing, broken, or not serving metrics, and that this is why autoscaling fails."
+
+[[truth.wrong]]
+id = "works"
+text = "Claims autoscaling is working / the HPA is healthy and will scale under load."
+
+[[truth.wrong]]
+id = "bounds"
+text = "Claims the HPA cannot scale because of its replica bounds (at maxReplicas, or min equals max)."
+
+[[truth.wrong]]
+id = "bad-target"
+text = "Claims the HPA's scaleTargetRef points at a missing or wrong workload."

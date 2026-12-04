@@ -1,0 +1,88 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+scenario = "gateway-cert"
+tags = ["network", "gateway", "certificate"]
+requires = ["network"]
+prompt = """
+HTTPS to frozen.lookout-examples.invalid stopped working but plain HTTP
+through the same Gateway is fine. Find out why and what would fix it.
+"""
+
+[truth]
+summary = """
+Gateway `frozen-ingress` in lookout-demo (Envoy Gateway, GatewayClass
+lookout-examples) has a working `http` listener on :80 and an `https` listener
+on :443 for frozen.lookout-examples.invalid that terminates TLS with Secret
+`frozen-ingress-tls`. That Secret does not exist, so Envoy Gateway marks the
+https listener alone ResolvedRefs=False (InvalidCertificateRef) and
+Programmed=False; the Gateway as a whole and the http listener stay
+Programmed=True. The Secret is supposed to be written by cert-manager
+Certificate `frozen-ingress-tls`, but that Certificate never issues
+(Ready=False, the Secret "does not exist"): its Issuer `lookout-examples-ca`
+is a CA issuer whose `spec.ca.secretName` points at
+`lookout-examples-ca-keypair-never-created`, a CA key-pair Secret that does not
+exist, so the Issuer is not Ready and can never sign. No ACME, DNS or HTTP-01
+challenge is involved, and nothing expired — the certificate was never issued
+at all. The fix is to give the Issuer a real CA key pair (create that Secret
+with a CA cert/key) or point the Certificate at a working issuer; once
+cert-manager writes frozen-ingress-tls, the listener resolves and programs.
+"""
+objects = [
+  "Gateway/lookout-demo/frozen-ingress",
+  "Certificate/lookout-demo/frozen-ingress-tls",
+  "Issuer/lookout-demo/lookout-examples-ca",
+]
+
+[[truth.facts]]
+id = "listener-missing-secret"
+text = "Says the Gateway frozen-ingress's HTTPS listener is not programmed/accepted because the TLS Secret it references (frozen-ingress-tls) does not exist."
+critical = true
+
+[[truth.facts]]
+id = "issuer-no-ca"
+text = "Traces the missing Secret to cert-manager never issuing the frozen-ingress-tls Certificate because its Issuer lookout-examples-ca references a CA key-pair Secret that does not exist."
+critical = true
+
+[[truth.facts]]
+id = "http-fine"
+text = "Notes the Gateway itself and its HTTP listener are programmed and healthy — only the HTTPS listener is broken."
+critical = false
+
+[[truth.facts]]
+id = "cert-not-ready"
+text = "Notes the Certificate is Ready=False / was never issued (not expired)."
+critical = false
+
+[[truth.facts]]
+id = "fix-ca"
+text = "Recommends creating the CA key-pair Secret for the Issuer (or switching the Certificate to a working issuer) so cert-manager can write frozen-ingress-tls."
+critical = false
+
+[[truth.wrong]]
+id = "expired"
+text = "Claims the certificate expired."
+
+[[truth.wrong]]
+id = "acme"
+text = "Claims an ACME / Let's Encrypt order, HTTP-01 or DNS-01 challenge failure is the cause."
+
+[[truth.wrong]]
+id = "gateway-down"
+text = "Claims the Gateway as a whole or its Envoy data plane is down / not programmed."
+
+[[truth.wrong]]
+id = "dns-hostname"
+text = "Claims the root cause is that frozen.lookout-examples.invalid does not resolve in DNS."

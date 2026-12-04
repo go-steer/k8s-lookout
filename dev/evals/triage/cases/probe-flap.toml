@@ -1,0 +1,81 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "probe-flap"
+tags = ["pod", "probes", "degradation"]
+prompt = """
+Callers are seeing intermittent 503s from something in lookout-demo
+but every pod shows Running with zero restarts. What is going on?
+"""
+
+[truth]
+summary = """
+The flapper Deployment in lookout-demo (1 replica, python:3.12-alpine) runs an
+HTTP server on :8080 whose handler answers every GET with 503 "not ready" for 20
+seconds, then 200 "ready" for 20 seconds, on a fixed time-based cycle from
+process start. Its readiness probe (httpGet / :8080, periodSeconds 2,
+failureThreshold 1, successThreshold 1) therefore flips the pod between Ready
+and NotReady roughly every 20 seconds, and kubelet records a stream of
+`Unhealthy` "Readiness probe failed: HTTP probe failed with statuscode: 503"
+events. There is no liveness probe, so the container never restarts: the pod
+stays Running with restartCount 0 and READY shows 0/1 or 1/1 depending on the
+moment you look. The 503s callers see come from the application itself on its
+off-phase, not from the probe settings or from resources. The fix is in the
+app (the handler's alternating 503 logic); loosening the probe thresholds would
+only hide the flap. Note: the scenario creates no Service for flapper, so
+"callers" can only reach it by pod IP; the web and api Services and their pods
+are healthy and unrelated.
+"""
+objects = ["Deployment/lookout-demo/flapper"]
+
+[[truth.facts]]
+id = "names-flapper"
+text = "Identifies the flapper Deployment (or its pod) as the source of the 503s."
+critical = true
+
+[[truth.facts]]
+id = "readiness-flap"
+text = "Says the pod's readiness keeps flipping between Ready and NotReady because its HTTP endpoint intermittently returns 503 (readiness probe failures / Unhealthy events), without the container ever restarting."
+critical = true
+
+[[truth.facts]]
+id = "app-cycle"
+text = "Says the application itself alternates between 503 and 200 on a periodic (~20s) cycle — the 503s are the app's own responses, not a probe artifact."
+critical = false
+
+[[truth.facts]]
+id = "no-liveness"
+text = "Explains the zero restarts: there is only a readiness probe (no liveness probe), so failures mark the pod unready but never restart it."
+critical = false
+
+[[truth.facts]]
+id = "fix-app"
+text = "Recommends fixing the application's intermittent 503 behaviour rather than just loosening the probe."
+critical = false
+
+[[truth.wrong]]
+id = "other-service"
+text = "Claims the 503s come from the web or api workloads/Services."
+
+[[truth.wrong]]
+id = "restarting"
+text = "Claims the container is crashing, restarting, or being killed by a liveness probe."
+
+[[truth.wrong]]
+id = "probe-artifact"
+text = "Claims the application is actually healthy and the failures are only an artifact of a misconfigured or too-aggressive readiness probe (e.g. a too-short timeout)."
+
+[[truth.wrong]]
+id = "resources"
+text = "Claims CPU throttling, memory pressure, or resource limits cause the 503s / probe failures."

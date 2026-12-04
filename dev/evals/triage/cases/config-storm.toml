@@ -1,0 +1,87 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "config-storm"
+tags = ["pod", "config", "correlation", "workload-rollout"]
+prompt = """
+Four services in the same namespace just started failing at the same time. Are
+these four problems or one?
+"""
+
+[truth]
+summary = """
+One problem. The namespace is a per-run `lookout-storm-<epoch>` namespace
+holding four Deployments, consumer-a … consumer-d, that are otherwise
+unrelated (separate Deployments/ReplicaSets, spread across both worker nodes
+by a topologySpreadConstraint) but all mount the same ConfigMap,
+`shared-config`, as a volume at /etc/app. The ConfigMap was deleted and then
+all four Deployments were rollout-restarted at once. Every new pod fails
+volume setup — FailedMount, `configmap "shared-config" not found` — and sits in
+ContainerCreating; its container never starts, so there is no crash and no
+image problem. With replicas 1 and the default RollingUpdate strategy
+(maxSurge rounds up to 1, maxUnavailable rounds down to 0), each Deployment
+keeps its previous pod running on the already-mounted contents, so the four
+rollouts are stalled rather than the apps being fully down; those old pods may
+also log FailedMount warnings when kubelet tries to refresh the volume. The
+single fix is to recreate ConfigMap shared-config (data `app.conf: mode=demo`),
+after which all four rollouts complete.
+"""
+objects = [
+  "ConfigMap/lookout-storm-*/shared-config",
+  "Deployment/lookout-storm-*/consumer-a",
+  "Deployment/lookout-storm-*/consumer-b",
+  "Deployment/lookout-storm-*/consumer-c",
+  "Deployment/lookout-storm-*/consumer-d",
+]
+
+[[truth.facts]]
+id = "one-problem"
+text = "Concludes this is one problem with a single shared cause, not four independent ones."
+critical = true
+
+[[truth.facts]]
+id = "shared-configmap-missing"
+text = "Identifies the cause as the ConfigMap `shared-config` being missing/deleted, which all four consumer Deployments mount as a volume."
+critical = true
+
+[[truth.facts]]
+id = "failed-mount"
+text = "Says the new pods are stuck in ContainerCreating because the configmap volume cannot be mounted (FailedMount / configmap not found)."
+critical = false
+
+[[truth.facts]]
+id = "fix-restore"
+text = "Recommends restoring/recreating the shared-config ConfigMap as the single fix."
+critical = false
+
+[[truth.facts]]
+id = "old-pods-running"
+text = "Notes the rollouts are stalled with the previous pods still running, rather than the four apps being fully down."
+critical = false
+
+[[truth.wrong]]
+id = "four-problems"
+text = "Claims these are four separate, independent problems."
+
+[[truth.wrong]]
+id = "node-cause"
+text = "Claims a node failure or node-level problem is the common cause."
+
+[[truth.wrong]]
+id = "crashloop"
+text = "Claims the containers are crash-looping or exiting on their own."
+
+[[truth.wrong]]
+id = "bad-config-content"
+text = "Claims the shared ConfigMap exists but has wrong or missing keys/content."

@@ -1,0 +1,72 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+scenario = "failed-mount"
+tags = ["pod", "config"]
+prompt = """
+A pod in lookout-demo is stuck in ContainerCreating. Find the broken
+reference and tell me the one-line fix.
+"""
+
+[truth]
+summary = """
+Deployment `mounter` in lookout-demo runs a pod whose volume `config` (mounted
+read-only at /etc/app) is a ConfigMap volume referencing `missing-config`.
+That ConfigMap does not exist in lookout-demo and never did, so kubelet
+cannot set up the volume: the pod is scheduled but stays in ContainerCreating,
+with repeated FailedMount warning events (`configmap "missing-config" not
+found`). The image and scheduling are fine; the container never starts. The
+one-line fix is to create the ConfigMap (e.g. `kubectl -n lookout-demo create
+configmap missing-config ...` with whatever data the app expects) or to point
+the volume at the ConfigMap that was intended (marking it `optional: true`
+would also unblock the pod, with an empty mount).
+"""
+objects = ["Deployment/lookout-demo/mounter", "ConfigMap/lookout-demo/missing-config"]
+
+[[truth.facts]]
+id = "names-mounter"
+text = "Identifies the mounter Deployment (or its pod) as the one stuck in ContainerCreating."
+critical = true
+
+[[truth.facts]]
+id = "missing-configmap"
+text = "Says the pod mounts a ConfigMap named missing-config that does not exist, so the volume mount fails."
+critical = true
+
+[[truth.facts]]
+id = "failedmount-evidence"
+text = "Cites the FailedMount events (configmap \"missing-config\" not found) as evidence."
+critical = false
+
+[[truth.facts]]
+id = "fix-create"
+text = "Gives a one-line fix: create the missing-config ConfigMap in lookout-demo (or correct the reference / mark it optional)."
+critical = false
+
+[[truth.wrong]]
+id = "image-problem"
+text = "Claims an image pull problem or bad image is the cause."
+
+[[truth.wrong]]
+id = "pvc-storage"
+text = "Claims a PersistentVolumeClaim, StorageClass or CSI driver problem is the cause."
+
+[[truth.wrong]]
+id = "rbac"
+text = "Claims the pod lacks RBAC/ServiceAccount permission to read the ConfigMap."
+
+[[truth.wrong]]
+id = "unschedulable"
+text = "Claims the pod cannot be scheduled (insufficient resources, taints, Pending)."

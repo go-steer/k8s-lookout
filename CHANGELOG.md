@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Agent triage eval (`dev/evals/triage/`): measures whether lookout makes an LLM agent better at diagnosing real faults, not just whether lookout's output is correct.**
+  - Each case pairs an `examples/scenarios/*` fault with an operator question and an answer key (`cases/*.toml`: reference diagnosis, critical and supporting facts, plausible wrong conclusions). The 23 cases are written from each scenario's `inject` script and must not reward reading fixture source.
+  - Per case, the runner injects the fault, gates on the scenario's `verify`, and asks the same question under each tool arm: `kubectl` only (the control), `kubectl` + lookout CLI, `kubectl` + `lookout mcp --profile=triage`, the triage profile with no shell (the shell-less agent shape), plus opt-in full-surface MCP and CLI + `skills/` arms. Arms can name their harness and pin a model (`claude-code:kubectl@claude-haiku-4-5,core-agent:mcp-only-triage`) to compare agents and models against one injected fault. Proxy arms wrap `lookout mcp` in a stdio script (`proxies/`) to measure a tool-surface change before it is made; `mcp-only-triage-lean` moves the output-field glossary behind an on-demand tool (#878). Incident cases get the sentinel's real inject payload prepended.
+  - An LLM judge grades each final answer blind to the arm. The pass rule and the transcript metrics (model turns, cluster reads executed, tool output read, tokens, cost, wall time, identity-escape and sentinel-access attempts) are deterministic.
+  - Agents run under a read-only ServiceAccount that cannot read the sentinel's or stub daemon's logs (which hold lookout's own diagnoses), in an empty directory with no file tools and no operator config. Harness adapters cover Claude Code and core-agent. Each case runs on a freshly restarted sentinel (a long-lived one reroutes faults through stale dedup and storm state), and the runner waits for reverted namespaces to finish terminating before the next case. Human-run only (live cluster + paid model calls); hermetic unit tests in `test_eval.py`. Findings are tracked in #886.
+
 ### Fixed
 
 - **Scenario fixtures no longer give their answer away in cluster state, and two stale `verify` gates pass again (`examples/scenarios/`).**
