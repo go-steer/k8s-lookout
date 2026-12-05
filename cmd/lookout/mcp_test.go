@@ -78,8 +78,11 @@ func TestMCPServesEveryRegisteredCommand(t *testing.T) {
 
 	// Without --exemptions / --store, tools requiring those server flags
 	// are omitted from the advertised surface (#867).
+	// Both counts add one: the server-native k8s_explain_fields (#878),
+	// served alongside any command with an output glossary, is asserted
+	// separately below.
 	bareRes := listToolsFor(t, mcpserver.New(checks.Default(), version.Semver()))
-	if got, want := len(bareRes.Tools), len(defaultVisible); got != want {
+	if got, want := len(bareRes.Tools), len(defaultVisible)+1; got != want {
 		t.Errorf("unconfigured server served %d tools, want %d (omitting tools requiring unset server flags)", got, want)
 	}
 	bareNames := map[string]bool{}
@@ -103,8 +106,9 @@ func TestMCPServesEveryRegisteredCommand(t *testing.T) {
 		mcpserver.WithExemptions("/tmp/exemptions.yaml"),
 		mcpserver.WithStore("/tmp/lookout.db"),
 	))
-	if got, want := len(res.Tools), len(visible); got != want {
-		t.Errorf("configured server served %d tools, want %d (one per non-hidden command)", got, want)
+	if got, want := len(res.Tools), len(visible)+1; got != want {
+		t.Errorf("configured server served %d tools, want %d (one per non-hidden command, plus %s)",
+			got, want, mcpserver.ExplainFieldsName)
 	}
 
 	defaultAllNS := map[string]bool{
@@ -118,7 +122,12 @@ func TestMCPServesEveryRegisteredCommand(t *testing.T) {
 		"k8s_audit_ai":           true,
 	}
 
+	sawExplain := false
 	for _, tool := range res.Tools {
+		if tool.Name == mcpserver.ExplainFieldsName {
+			sawExplain = true
+			continue // its contract is TestMCPExplainFields
+		}
 		c, ok := visible[tool.Name]
 		if !ok {
 			t.Errorf("tool %q does not correspond to a registered command", tool.Name)
@@ -196,6 +205,15 @@ func TestMCPServesEveryRegisteredCommand(t *testing.T) {
 		if _, hasTarget := schema.Properties["target"]; hasTarget != (c.Positional != nil) {
 			t.Errorf("tool %q: target property presence = %v, want %v", tool.Name, hasTarget, c.Positional != nil)
 		}
+		if strings.Contains(tool.Description, "Fields beyond the shared envelope") {
+			t.Errorf("tool %q: description still inlines the output glossary (#878)", tool.Name)
+		}
+		if len(c.Output) > 0 && !strings.Contains(tool.Description, mcpserver.ExplainFieldsName+" tool="+tool.Name) {
+			t.Errorf("tool %q: description does not point at %s:\n%s", tool.Name, mcpserver.ExplainFieldsName, tool.Description)
+		}
+	}
+	if !sawExplain {
+		t.Errorf("configured server does not advertise %s", mcpserver.ExplainFieldsName)
 	}
 }
 
@@ -910,10 +928,17 @@ func TestMCPListTools_FlagMatrix(t *testing.T) {
 				t.Errorf("--list-tools wrote unexpected stderr: %q", stderr.String())
 			}
 			tools := parseListedTools(stdout.String())
-			if len(tools) != tc.wantCount {
-				t.Errorf("listed %d tools, want %d\nstdout:\n%s", len(tools), tc.wantCount, stdout.String())
+			// wantCount counts command tools. Every selection here includes
+			// a command with an output glossary, so the server-native
+			// k8s_explain_fields (#878) rides along in each one.
+			want := tc.wantCount + 1
+			if !slices.Contains(tools, mcpserver.ExplainFieldsName) {
+				t.Errorf("listing lacks %s\nstdout:\n%s", mcpserver.ExplainFieldsName, stdout.String())
 			}
-			wantFooter := fmt.Sprintf("%d tools", tc.wantCount)
+			if len(tools) != want {
+				t.Errorf("listed %d tools, want %d\nstdout:\n%s", len(tools), want, stdout.String())
+			}
+			wantFooter := fmt.Sprintf("%d tools", want)
 			if !strings.Contains(stdout.String(), wantFooter) {
 				t.Errorf("footer missing %q in:\n%s", wantFooter, stdout.String())
 			}

@@ -395,7 +395,11 @@ by invocation surface, cheapest-first:
    (generated per §4.3) are written as micro-skills — one sentence of *when to
    reach for this*, not just what it does — and anchor to concepts the model
    already knows ("`triage spec`: kubectl describe, but token-dense and
-   secret-safe"). `--help` output follows the same discipline: terse,
+   secret-safe"). The per-field output glossary is deep documentation, not
+   part of the micro-skill: a description ends with a pointer, and the
+   server-native `k8s_explain_fields` tool serves the glossary on demand
+   (#878). Inlined, it was most of every schema and was re-sent on every
+   model call. `--help` output follows the same discipline: terse,
    exhaustive, example-bearing, written for an agent reader. One `lookout
    --help` discovers the whole surface.
 

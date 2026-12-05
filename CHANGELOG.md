@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An LLM judge grades each final answer blind to the arm. The pass rule and the transcript metrics (model turns, cluster reads executed, tool output read, tokens, cost, wall time, identity-escape and sentinel-access attempts) are deterministic.
   - Agents run under a read-only ServiceAccount that cannot read the sentinel's or stub daemon's logs (which hold lookout's own diagnoses), in an empty directory with no file tools and no operator config. Harness adapters cover Claude Code and core-agent. Each case runs on a freshly restarted sentinel (a long-lived one reroutes faults through stale dedup and storm state), and the runner waits for reverted namespaces to finish terminating before the next case. Human-run only (live cluster + paid model calls); hermetic unit tests in `test_eval.py`. Findings are tracked in #886.
 
+### Changed
+
+- **MCP tool descriptions no longer inline the output-field glossary; the new server-native `k8s_explain_fields` tool serves it on demand (`internal/mcpserver`, #878).**
+  - The glossary ("Fields beyond the shared envelope …") was about 80% of the tool schema and was re-sent on every model call. Each description now ends with `Field definitions: k8s_explain_fields tool=<name>.` The triage profile's `--list-tools` schema falls from 69,873 to 16,395 bytes. In the triage eval, the same change measured as a proxy cut the cost per investigation 37% with accuracy unchanged, and agents never once called the explain tool.
+  - `k8s_explain_fields` takes `tool` (an enum of the served tools that declare output fields) and an optional comma-separated `fields`. An unknown tool or field returns a tool error that names the valid ones. It is advertised whenever an advertised tool has a glossary, follows `--profile`/`--tools`, is read-only, and is counted by `--list-tools` and `mcp --help`. Clients that count tools see one more.
+  - `--help`, the skill references and the site reference pages still render the glossary inline. Only the MCP surface changed.
+
 ### Fixed
 
 - **Scenario fixtures no longer give their answer away in cluster state, and two stale `verify` gates pass again (`examples/scenarios/`).**

@@ -183,7 +183,8 @@ generates four surfaces:
 
 1. `--help` — `pkg/checks/help.go`, rendered by the multicall binary;
 2. MCP tool schemas — `internal/mcpserver/schema.go`, every command
-   1:1 as an MCP tool;
+   1:1 as an MCP tool; output glossaries served on demand by
+   `k8s_explain_fields` (`explain.go`) rather than inlined (#878);
 3. skill `references/` — `internal/skilldoc` via
    `dev/tools/gen-skill-refs` (committed output; a drift test in
    `internal/skilldoc` fails CI when metadata changes without a

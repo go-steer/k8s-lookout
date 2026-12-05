@@ -350,9 +350,11 @@ uat_run_mcp() {
 # command without opening either file (`--list-tools` exits before serve).
 # A hand-written list here would go stale the first time someone adds a
 # command, and the whole point of this layer is to be the thing that notices.
+# k8s_explain_fields is skipped: it is server-native (it serves the output
+# glossaries, #878), not a CLI command.
 uat_read_commands() {
   uat_mcp_clean --store=/dev/null --exemptions=/dev/null --list-tools 2>/dev/null |
-    awk '$1 ~ /^k8s_/ { $1=""; $2=""; sub(/^ +/, ""); print }'
+    awk '$1 ~ /^k8s_/ && $1 != "k8s_explain_fields" { $1=""; $2=""; sub(/^ +/, ""); print }'
 }
 
 # uat_accepts_flag <command...> <flag> — does this command's --help
@@ -371,7 +373,7 @@ uat_accepts_flag() {
 # tool has to read the mapping rather than derive it.
 uat_tool_names() {
   uat_mcp_clean --store=/dev/null --exemptions=/dev/null --list-tools 2>/dev/null |
-    awk '$1 ~ /^k8s_/ { name=$1; $1=""; $2=""; sub(/^ +/, ""); print name, $0 }'
+    awk '$1 ~ /^k8s_/ && $1 != "k8s_explain_fields" { name=$1; $1=""; $2=""; sub(/^ +/, ""); print name, $0 }'
 }
 
 # ---- an MCP client, in curl -------------------------------------------------

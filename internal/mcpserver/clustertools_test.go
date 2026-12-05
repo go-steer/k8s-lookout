@@ -98,16 +98,17 @@ func multiClusterServer(t *testing.T, log *AccessLog) (*fakeFleet, *Clusters, fu
 	return src, dir, reg
 }
 
-// TestMultiClusterToolList: every tool requires cluster, the server
-// keeps store_cluster and a command's own cluster flag, and
-// k8s_list_clusters is served.
+// TestMultiClusterToolList: every cluster-reading tool takes cluster,
+// the server keeps store_cluster and a command's own cluster flag, and
+// k8s_list_clusters is served. k8s_list_clusters and k8s_explain_fields
+// read no cluster, so they take no cluster argument.
 func TestMultiClusterToolList(t *testing.T) {
 	_, dir, reg := multiClusterServer(t, nil)
 	cs := connect(t, New(reg(), "test", WithClusters(dir)))
 	var names []string
 	for _, tool := range listTools(t, cs) {
 		names = append(names, tool.Name)
-		if tool.Name == listClustersName {
+		if tool.Name == listClustersName || tool.Name == ExplainFieldsName {
 			continue
 		}
 		raw, err := json.Marshal(tool.InputSchema)
@@ -325,14 +326,15 @@ func TestGoogleModeMultiClusterDiscoversAsTheCaller(t *testing.T) {
 }
 
 // TestMultiClusterListingCountsTheSurface: --list-tools in multi-cluster
-// mode counts k8s_list_clusters and each schema's cluster argument.
+// mode counts k8s_list_clusters (and k8s_explain_fields, served in
+// either mode) and each schema's cluster argument.
 func TestMultiClusterListingCountsTheSurface(t *testing.T) {
 	reg := testRegistry(t)
 	single, multi := ToolListing(reg, nil), MultiClusterToolListing(reg, nil)
 	if strings.Contains(single, listClustersName) || !strings.Contains(multi, listClustersName) {
 		t.Errorf("single:\n%s\nmulti:\n%s", single, multi)
 	}
-	if !strings.Contains(multi, "3 tools") {
+	if !strings.Contains(multi, "4 tools") {
 		t.Errorf("multi-cluster listing should count k8s_list_clusters:\n%s", multi)
 	}
 }

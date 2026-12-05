@@ -177,7 +177,9 @@ func defaultJSON(s emit.FlagSpec) json.RawMessage {
 // (§4.4.1): the when-to-use Summary first (with CLI flag tokens
 // rendered as MCP JSON property names), then any MCP default-scope
 // note, then the §4.2 output contract as the tool result's shape, then
-// the compact output-field glossary. All of it comes from the same
+// a pointer to the output-field glossary. The glossary itself is served
+// by k8s_explain_fields (explain.go, #878): inline, it was ~80% of the
+// schema re-sent on every model call. All of it comes from the same
 // Command metadata as --help.
 func toolDescription(c checks.Command) string {
 	var b strings.Builder
@@ -195,15 +197,7 @@ func toolDescription(c checks.Command) string {
 		" present means scanned-and-healthy; a result without a summary line" +
 		" is void.")
 	if len(c.Output) > 0 {
-		b.WriteString("\nFields beyond the shared envelope (" +
-			strings.Join(emit.EnvelopeFields(), ", ") + "): ")
-		for i, f := range c.Output {
-			if i > 0 {
-				b.WriteString("; ")
-			}
-			b.WriteString(f.Name + " — " + mcpWord(c, f.Doc))
-		}
-		b.WriteString(".")
+		b.WriteString("\nField definitions: " + ExplainFieldsName + " " + explainToolProp + "=" + c.MCPName + ".")
 	}
 	return b.String()
 }

@@ -210,7 +210,11 @@ func ProfileHelp(reg *checks.Registry) string {
 	line := func(name, summary string) {
 		sel := profileSet(reg, name)
 		cmds := Advertised(reg, sel)
-		fmt.Fprintf(&b, "  %-8s %2d tools, %3d KB of schema\n", name, len(cmds), (SchemaBytes(reg, sel)+512)/1024)
+		n := len(cmds)
+		if len(glossaryCommands(cmds)) > 0 {
+			n++ // k8s_explain_fields rides along with any tool that has a glossary
+		}
+		fmt.Fprintf(&b, "  %-8s %2d tools, %3d KB of schema\n", name, n, (SchemaBytes(reg, sel)+512)/1024)
 		for _, l := range wrap(summary, 66) {
 			fmt.Fprintf(&b, "           %s\n", l)
 		}
