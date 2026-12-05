@@ -4,7 +4,36 @@
       "idempotentHint": false,
       "readOnlyHint": true
     },
-    "description": "Synthetic positional command covering every flag type; test scaffolding only.\nOutput: one finding per line (logfmt; format=json for JSON), terminated by the mandatory summary line scanned=\u003cn\u003e findings=\u003cn\u003e elapsed=\u003cd\u003e — findings=0 with a summary present means scanned-and-healthy; a result without a summary line is void.\nFields beyond the shared envelope (kind, severity, namespace, kind_of_object, name, reason, message, fingerprint, exempt_reason, exempt_expires): target — the positional argument as received; grace — the parsed grace value.",
+    "description": "Definitions of the output fields another lookout tool can emit, beyond the shared envelope (kind, severity, namespace, kind_of_object, name, reason, message, fingerprint, exempt_reason, exempt_expires). Only needed when a field in a result is unclear; most field names say what they hold.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "description": "comma-separated field names; omit for all of the tool's fields",
+          "type": "string"
+        },
+        "tool": {
+          "description": "the tool whose output fields to explain",
+          "enum": [
+            "k8s_fake_spec",
+            "k8s_triage_demo"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "type": "object"
+    },
+    "name": "k8s_explain_fields"
+  },
+  {
+    "annotations": {
+      "idempotentHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Synthetic positional command covering every flag type; test scaffolding only.\nOutput: one finding per line (logfmt; format=json for JSON), terminated by the mandatory summary line scanned=\u003cn\u003e findings=\u003cn\u003e elapsed=\u003cd\u003e — findings=0 with a summary present means scanned-and-healthy; a result without a summary line is void.\nField definitions: k8s_explain_fields tool=k8s_fake_spec.",
     "inputSchema": {
       "properties": {
         "all_namespaces": {
@@ -68,7 +97,7 @@
       "idempotentHint": false,
       "readOnlyHint": true
     },
-    "description": "Emit synthetic findings to exercise the §4.2 envelope; test scaffolding only.\nOutput: one finding per line (logfmt; format=json for JSON), terminated by the mandatory summary line scanned=\u003cn\u003e findings=\u003cn\u003e elapsed=\u003cd\u003e — findings=0 with a summary present means scanned-and-healthy; a result without a summary line is void.\nFields beyond the shared envelope (kind, severity, namespace, kind_of_object, name, reason, message, fingerprint, exempt_reason, exempt_expires): index — 1-based ordinal of the synthetic finding.",
+    "description": "Emit synthetic findings to exercise the §4.2 envelope; test scaffolding only.\nOutput: one finding per line (logfmt; format=json for JSON), terminated by the mandatory summary line scanned=\u003cn\u003e findings=\u003cn\u003e elapsed=\u003cd\u003e — findings=0 with a summary present means scanned-and-healthy; a result without a summary line is void.\nField definitions: k8s_explain_fields tool=k8s_triage_demo.",
     "inputSchema": {
       "properties": {
         "all_namespaces": {

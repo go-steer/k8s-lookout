@@ -102,8 +102,11 @@ def main() -> int:
             msg = None
         if isinstance(msg, dict) and msg.get("method") == "tools/list":
             pending_lists.add(msg.get("id"))
-        elif isinstance(msg, dict) and msg.get("method") == "tools/call" and \
+        elif isinstance(msg, dict) and msg.get("method") == "tools/call" and glossaries and \
                 msg.get("params", {}).get("name") == EXPLAIN:
+            # Only when the proxy added the tool: a lookout that serves it
+            # natively (#878) has no inline glossary to capture, so the call
+            # goes to lookout.
             text = explain(msg["params"].get("arguments") or {})
             emit({"jsonrpc": "2.0", "id": msg.get("id"),
                   "result": {"content": [{"type": "text", "text": text}], "isError": False}})

@@ -99,7 +99,7 @@ normative reference, in particular for:
 | `message` | Evidence only | Human/agent-readable one-liner. **Never** parse it, and never derive an id from it. Message wording is not a contract and will change. |
 | `fingerprint` | Conditionally | The §8 incident-class hash when the finding has an incident class; absent otherwise (§5). |
 | `exempt_reason`, `exempt_expires` | Yes, when present | Present together or not at all. The finding is covered by a reviewed entry in the operator's `--exemptions` file: it is real, it fired, and someone has accepted it until `exempt_expires`. |
-| *`Details` keys* | Evidence | Check-specific fields, `[a-z][a-z0-9_]*`, each declared in the owning command's output glossary and therefore visible in `--help`, the MCP tool schema, and the generated reference page. |
+| *`Details` keys* | Evidence | Check-specific fields, `[a-z][a-z0-9_]*`, each declared in the owning command's output glossary and therefore visible in `--help`, the MCP `k8s_explain_fields` tool, and the generated reference page. |
 
 The `Details` keys are exactly the evidence an SOP used to paste by hand. They
 are a per-command surface, not a global one: a consumer should carry them
@@ -312,8 +312,8 @@ Note on kinds: a scan finding's `kind` is a **check-local label**, not a v1
 signal kind, and is not in `signal-schema-v1.md`'s kind inventory — that
 inventory enumerates the wire kinds carrying a `pkg/inject` payload struct.
 Scan kinds are documented where they are produced: the emitting command's
-output glossary, rendered into `--help`, the MCP tool schema, and the generated
-reference page. A consumer discovers them from the tool schema, not from the
+output glossary, rendered into `--help`, the MCP `k8s_explain_fields` tool, and the generated
+reference page. A consumer discovers them from those surfaces, not from the
 schema doc.
 
 ## 9. What the consumer deletes

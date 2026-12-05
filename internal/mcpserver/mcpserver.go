@@ -283,7 +283,11 @@ func New(reg *checks.Registry, version string, opts ...Option) *mcp.Server {
 		server.AddTool(listClustersTool(), listClustersHandler(cfg, sem))
 	}
 	flags := ServerFlags{Exemptions: cfg.exemptions, Store: cfg.store}
-	for _, c := range AdvertisedFor(reg, cfg.tools, flags) {
+	cmds := AdvertisedFor(reg, cfg.tools, flags)
+	if gc := glossaryCommands(cmds); len(gc) > 0 {
+		server.AddTool(explainFieldsTool(gc), explainFieldsHandler(gc, cfg))
+	}
+	for _, c := range cmds {
 		server.AddTool(&mcp.Tool{
 			Name:        c.MCPName,
 			Description: toolDescription(c),

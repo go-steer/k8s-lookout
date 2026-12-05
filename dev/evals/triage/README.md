@@ -44,7 +44,7 @@ That's safe because no agent can change the cluster (see Isolation).
 | `mcp` | `kubectl` + every `lookout mcp` tool | |
 | `mcp-only` | every `lookout mcp` tool, no shell | |
 | `cli-skills` | `kubectl` + `lookout` + [`skills/`](../../../skills/) installed | |
-| `mcp-only-triage-lean` | `mcp-only-triage` through a proxy that moves the output-field glossary out of tool descriptions ([`proxies/lean_descriptions.py`](proxies/lean_descriptions.py)) | |
+| `mcp-only-triage-lean` | `mcp-only-triage` through a proxy that moves the output-field glossary out of tool descriptions ([`proxies/lean_descriptions.py`](proxies/lean_descriptions.py)). Lookout does this natively since #878, so against a newer binary the proxy finds no glossary and relays everything unchanged. It stays for measuring older binaries | |
 
 `kubectl` is the control; `mcp-only-triage` is the shape an agent without
 shell access runs in, where lookout must cover everything. The `triage`

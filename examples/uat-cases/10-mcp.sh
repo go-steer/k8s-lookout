@@ -223,13 +223,19 @@ uat_case_mcp() {
   uat_section "mcp: ergonomics contracts (#867)"
 
   # Configured server tools/list count must match the full configured
-  # --list-tools registry exactly.
-  local live_cfg_n
+  # --list-tools registry exactly, plus the server-native
+  # k8s_explain_fields (#878), which uat_read_commands leaves out.
+  local live_cfg_n want_cfg_n=$((${#commands[@]} + 1))
   live_cfg_n="$(jq -r '.result.tools | length' <<<"$tools_json" 2>/dev/null)"
-  if [[ "$live_cfg_n" == "${#commands[@]}" ]]; then
-    uat_ok "mcp → configured tools/list count matches full registry ($live_cfg_n)"
+  if [[ "$live_cfg_n" == "$want_cfg_n" ]]; then
+    uat_ok "mcp → configured tools/list count matches full registry + explain ($live_cfg_n)"
   else
-    uat_bad "mcp → configured tools/list count matches full registry" "got $live_cfg_n, want ${#commands[@]}"
+    uat_bad "mcp → configured tools/list count matches full registry + explain" "got $live_cfg_n, want $want_cfg_n"
+  fi
+  if jq -e '.result.tools[] | select(.name=="k8s_explain_fields")' <<<"$tools_json" >/dev/null 2>&1; then
+    uat_ok "mcp → tools/list serves k8s_explain_fields"
+  else
+    uat_bad "mcp → tools/list serves k8s_explain_fields" "absent"
   fi
 
   # Inapplicable common scope properties are omitted from schemas:
@@ -314,7 +320,7 @@ uat_case_mcp() {
     bare_tools_json="$(uat_mcp_raw '{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}')"
     live_bare_n="$(jq -r '.result.tools | length' <<<"$bare_tools_json" 2>/dev/null)"
     cli_bare_n="$(uat_mcp_clean --list-tools 2>/dev/null | grep -c '^k8s_' || true)"
-    if [[ "$live_bare_n" == "$cli_bare_n" && "$live_bare_n" == $((${#commands[@]} - 2)) ]]; then
+    if [[ "$live_bare_n" == "$cli_bare_n" && "$live_bare_n" == $((${#commands[@]} - 2 + 1)) ]]; then
       uat_ok "mcp → unconfigured tools/list count matches bare --list-tools ($live_bare_n)"
     else
       uat_bad "mcp → unconfigured tools/list count matches bare --list-tools" \
@@ -554,18 +560,18 @@ uat_case_mcp() {
 
   uat_run_mcp --exemptions=/dev/null --tools=k8s_audit_exemptions --list-tools
   uat_expect_exit 0 "mcp → explicit k8s_audit_exemptions with --exemptions succeeds"
-  if [[ "$(grep -c '^k8s_' <<<"$UAT_OUT" || true)" == "1" ]] && grep -q '^k8s_audit_exemptions ' <<<"$UAT_OUT"; then
-    uat_ok "mcp → --exemptions --tools=k8s_audit_exemptions advertises exactly 1 tool"
+  if [[ "$(grep -c '^k8s_' <<<"$UAT_OUT" || true)" == "2" ]] && grep -q '^k8s_explain_fields ' <<<"$UAT_OUT" && grep -q '^k8s_audit_exemptions ' <<<"$UAT_OUT"; then
+    uat_ok "mcp → --exemptions --tools=k8s_audit_exemptions advertises it + k8s_explain_fields"
   else
-    uat_bad "mcp → --exemptions --tools=k8s_audit_exemptions advertises exactly 1 tool" "$UAT_OUT"
+    uat_bad "mcp → --exemptions --tools=k8s_audit_exemptions advertises it + k8s_explain_fields" "$UAT_OUT"
   fi
 
   uat_run_mcp --store=/dev/null --tools=k8s_findings_diff --list-tools
   uat_expect_exit 0 "mcp → explicit k8s_findings_diff with --store succeeds"
-  if [[ "$(grep -c '^k8s_' <<<"$UAT_OUT" || true)" == "1" ]] && grep -q '^k8s_findings_diff ' <<<"$UAT_OUT"; then
-    uat_ok "mcp → --store --tools=k8s_findings_diff advertises exactly 1 tool"
+  if [[ "$(grep -c '^k8s_' <<<"$UAT_OUT" || true)" == "2" ]] && grep -q '^k8s_explain_fields ' <<<"$UAT_OUT" && grep -q '^k8s_findings_diff ' <<<"$UAT_OUT"; then
+    uat_ok "mcp → --store --tools=k8s_findings_diff advertises it + k8s_explain_fields"
   else
-    uat_bad "mcp → --store --tools=k8s_findings_diff advertises exactly 1 tool" "$UAT_OUT"
+    uat_bad "mcp → --store --tools=k8s_findings_diff advertises it + k8s_explain_fields" "$UAT_OUT"
   fi
 
   # Privileged opt-in: --probe-from-image (digest-pinned) adds
@@ -611,10 +617,10 @@ uat_case_mcp() {
   fi
   uat_run_mcp --clusters-from=auto --tools=k8s_audit_all --list-tools
   uat_expect_exit 0 "mcp → --clusters-from=auto --tools=k8s_audit_all --list-tools succeeds"
-  if [[ "$(grep -c '^k8s_' <<<"$UAT_OUT" || true)" == "2" ]] && grep -q '^k8s_list_clusters ' <<<"$UAT_OUT" && grep -q '^k8s_audit_all ' <<<"$UAT_OUT"; then
-    uat_ok "mcp → --clusters-from=auto --tools=k8s_audit_all advertises exactly 2 tools"
+  if [[ "$(grep -c '^k8s_' <<<"$UAT_OUT" || true)" == "3" ]] && grep -q '^k8s_explain_fields ' <<<"$UAT_OUT" && grep -q '^k8s_list_clusters ' <<<"$UAT_OUT" && grep -q '^k8s_audit_all ' <<<"$UAT_OUT"; then
+    uat_ok "mcp → --clusters-from=auto --tools=k8s_audit_all advertises it + k8s_list_clusters + k8s_explain_fields"
   else
-    uat_bad "mcp → --clusters-from=auto --tools=k8s_audit_all advertises exactly 2 tools" "$UAT_OUT"
+    uat_bad "mcp → --clusters-from=auto --tools=k8s_audit_all advertises it + k8s_list_clusters + k8s_explain_fields" "$UAT_OUT"
   fi
   uat_run_mcp --google-auth=injected --list-tools
   uat_expect_exit 0 "mcp → --google-auth=injected --list-tools auto-enables multi-cluster"

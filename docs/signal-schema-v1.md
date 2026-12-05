@@ -80,7 +80,7 @@ inventory below. The inventory enumerates the wire kinds that carry a
 `pkg/inject` payload struct and participate in fingerprinting; it is
 pinned at its exact size by `TestSchemaV1_KindInventory`. Scan kinds
 are documented where they are produced — the emitting command's
-`Output` field glossary, rendered into `--help`, the MCP tool schema,
+`Output` field glossary, rendered into `--help`, the MCP `k8s_explain_fields` tool,
 and the generated reference page — and adding one is additive there,
 not here.
 

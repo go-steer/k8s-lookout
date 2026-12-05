@@ -65,6 +65,12 @@ func toolListing(reg *checks.Registry, tools map[string]bool, flags *ServerFlags
 		total += n
 		count++
 	}
+	if gc := glossaryCommands(cmds); len(gc) > 0 {
+		n := marshaledBytes(explainFieldsTool(gc))
+		fmt.Fprintf(&b, "%-26s %7d  %s\n", ExplainFieldsName, n, explainCommand.Name)
+		total += n
+		count++
+	}
 	for _, c := range cmds {
 		n := toolBytes(c, multi)
 		fmt.Fprintf(&b, "%-26s %7d  %s\n", c.MCPName, n, c.Name)
@@ -81,7 +87,11 @@ func toolListing(reg *checks.Registry, tools map[string]bool, flags *ServerFlags
 // buried in the listing's formatting.
 func SchemaBytes(reg *checks.Registry, tools map[string]bool) int {
 	total := 0
-	for _, c := range Advertised(reg, tools) {
+	cmds := Advertised(reg, tools)
+	if gc := glossaryCommands(cmds); len(gc) > 0 {
+		total += marshaledBytes(explainFieldsTool(gc))
+	}
+	for _, c := range cmds {
 		total += toolBytes(c, false)
 	}
 	return total
