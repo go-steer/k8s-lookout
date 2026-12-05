@@ -113,6 +113,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | --- | --- |
 | `section` | which bundle section the finding belongs to: spec\|delta\|events\|edges\|radius\|logs |
 | `sections` | on the bundle.target head finding: the sections that follow |
+| `resolved_from` | on the bundle.target head finding: the target as it was given, when the bundle is about a different object — a Service resolves to the one workload its selector selects, and a Pod name that matches no pod resolves to the one workload of that name in that namespace |
 | `skipped` | on the bundle.target head finding: comma-separated resources the List pass could not read (denied) or was told to omit (--lists) — the bundle is a documented partial, secret-free by default under a least-privilege role. When a List was refused, the head's message names each refusal, why this identity lacks it, and the grant that fixes it |
 | `relation` | radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config) |
 | `hop` | radius neighbor's BFS depth from the target (1 = direct edge) |

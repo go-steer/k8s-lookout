@@ -45,7 +45,7 @@ import (
 // This is exactly the --incident resolution `lookout bundle` runs;
 // the sentinel calls it with the Signal's object fields (§7.6).
 func ResolveIncidentTarget(cluster *state.Cluster, ref emit.WorkloadRef, controllerRef string) (emit.WorkloadRef, error) {
-	return resolveTarget(cluster, seed{wl: ref, fromIncident: true, controllerRef: controllerRef})
+	return resolveIncident(cluster, seed{wl: ref, fromIncident: true, controllerRef: controllerRef})
 }
 
 // RadiusFindings renders the §6.4 blast-radius neighborhood of id as

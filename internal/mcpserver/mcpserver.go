@@ -68,6 +68,11 @@ type config struct {
 	// (ResolveTools). nil means every non-hidden command — the
 	// default, and what every caller that does not care gets.
 	tools map[string]bool
+	// views are the profiles the selection named (ResolveViews). They
+	// select each command's profile view (#884): which parameters its
+	// schema leaves out and which summary it leads with. They do not
+	// select tools; tools does.
+	views Views
 	// log, when non-nil, receives one line per tool call. A nil log
 	// is the no-op default; AccessLog's methods tolerate it.
 	log *AccessLog
@@ -203,6 +208,14 @@ func WithWorkloadAuth(w *WorkloadAuth) Option {
 	return func(c *config) { c.workloads = w }
 }
 
+// WithViews presents each tool the way the selected profiles view it
+// (checks.Command.MCPProfileViews, #884; see Views): parameters the
+// views hide are left out of the advertised schema but still accepted
+// when passed. nil, the default, presents every tool in full.
+func WithViews(v Views) Option {
+	return func(c *config) { c.views = v }
+}
+
 // WithTools restricts the advertised surface to the named tools.
 // A nil or empty set is ignored: the way to advertise nothing is not
 // to run a server.
@@ -290,8 +303,8 @@ func New(reg *checks.Registry, version string, opts ...Option) *mcp.Server {
 	for _, c := range cmds {
 		server.AddTool(&mcp.Tool{
 			Name:        c.MCPName,
-			Description: toolDescription(c),
-			InputSchema: toolSchema(c, multi),
+			Description: toolDescription(c, cfg.views),
+			InputSchema: toolSchema(c, multi, cfg.views),
 			// Most of this surface is the read path (§4.3) and stays
 			// ReadOnlyHint:true. A command that mutates state (c.Writes
 			// — the §9.4 triage-status upsert) is advertised
@@ -634,7 +647,7 @@ func handler(c checks.Command, cfg config, sem chan struct{}) mcp.ToolHandler {
 				return toolError("lookout " + c.Name + ": " + err.Error()), nil
 			}
 		}
-		args, err := argv(c, rawArgs)
+		args, err := argv(c, rawArgs, cfg.views)
 		if err != nil {
 			msg := err.Error()
 			if cfg.clusters != nil {

@@ -61,6 +61,16 @@ blast radius, distilled logs — scoped to one workload:
 lookout bundle --workload=Deployment/prod/api
 ```
 
+A Service works as the target too: the bundle is about the workload
+its selector selects, and the head says so with
+`resolved_from=Service/prod/api`. A Service in front of several
+workloads gets a usage error listing each as a `--workload=` to pick
+from, and one that selects nothing is reported as such (that is
+usually the fault; `state edges --workload=Service/prod/api` shows
+what it was meant to match). A node is not a bundle target: read it
+with `triage spec Node/<name>`, or the node view of `triage delta -A`
+and `triage top -A`.
+
 If the session began with a lookout-watch inject (a JSON message with
 `"kind":"k8s-event"`), pass the payload straight in — the object reference
 resolves to the owning workload via the graph's owner chain:

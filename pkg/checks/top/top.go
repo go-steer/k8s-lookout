@@ -185,7 +185,12 @@ func New(deps Deps) checks.Command {
 	return checks.Command{
 		Name:    "triage top",
 		MCPName: "k8s_resource_top",
-		Summary: "Point-in-time CPU/memory saturation vs limits: kubectl top, but judged — usage-vs-limit percent per container with the OOM asymmetry built in (memory ≥95% of limit is critical, CPU caps at warning: it throttles, it does not kill); -A adds node usage vs allocatable. Trends/ETAs live in the sentinel's saturation source; --history adds window stats via the cloud provider.",
+		// In the triage profile because nothing else there reads live
+		// usage: an eval's cpu-pressure case (a container pinned at its
+		// CPU limit, another near its memory limit) failed for every
+		// MCP-only agent, which could only infer near-limit (#884).
+		MCPProfiles: []string{"triage"},
+		Summary:     "Point-in-time CPU/memory saturation vs limits: kubectl top, but judged — usage-vs-limit percent per container with the OOM asymmetry built in (memory ≥95% of limit is critical, CPU caps at warning: it throttles, it does not kill); -A adds node usage vs allocatable. Trends/ETAs live in the sentinel's saturation source; --history adds window stats via the cloud provider.",
 		Flags: []emit.FlagSpec{
 			{Name: "top-warn", Type: emit.FlagInt, Default: strconv.Itoa(defaultWarnPct),
 				Help: "report a container/node only at or above this percent of its limit/allocatable (zero nominal state; memory additionally turns critical at 95%)"},

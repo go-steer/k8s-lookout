@@ -25,7 +25,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -77,6 +79,22 @@ type Command struct {
 	// update. Empty means the command is advertised only by the
 	// default full surface, which every command is always part of.
 	MCPProfiles []string
+	// MCPProfileViews narrows how the command is presented under one
+	// of the profiles it belongs to (#884), keyed by profile name. A
+	// profile is a claim about what an agent is doing, and some of a
+	// tool's parameters belong to a different job: `scan --include`
+	// pulls posture into an incident, and tuning knobs like `bundle
+	// --lists` are guessed at rather than understood. The view leaves
+	// those out of the tool's advertised schema on that profile only;
+	// the full surface and the CLI keep everything.
+	//
+	// Hidden is not removed: a client that passes a hidden parameter
+	// is served exactly as before, validated as before (the MCP
+	// surface follows docs/cli-stability-policy.md, and a parameter
+	// that was advertised in a release is Stable). That is the
+	// difference from InapplicableCommonFlags, which the command
+	// rejects outright.
+	MCPProfileViews map[string]MCPProfileView
 	// Examples are complete invocations for the --help text, one
 	// per line, without shell decoration.
 	Examples []string
@@ -174,6 +192,33 @@ type Command struct {
 	// required flag is unset (#867). Empty means no server flag is
 	// required.
 	MCPRequiresServerFlag string
+}
+
+// MCPProfileView is one profile's presentation of a command on the
+// MCP surface (Command.MCPProfileViews, #884).
+type MCPProfileView struct {
+	// Hide names command-specific flags (CLI spelling, e.g.
+	// "cert-warn") the profile leaves out of the tool's inputSchema.
+	// They stay accepted when passed.
+	Hide []string
+	// Summary, when set, replaces Summary in the tool description on
+	// this profile — for a summary that advertises a hidden flag,
+	// which would otherwise teach the model the parameter the schema
+	// no longer offers.
+	Summary string
+}
+
+// MCPView returns the command's presentation under profile: the zero
+// view (everything advertised, the declared Summary) for the full
+// surface and for any profile that declares none.
+func (c Command) MCPView(profile string) MCPProfileView {
+	return c.MCPProfileViews[profile]
+}
+
+// MCPHides reports whether flag is left out of the advertised schema
+// under profile.
+func (c Command) MCPHides(profile, flag string) bool {
+	return slices.Contains(c.MCPView(profile).Hide, flag)
 }
 
 // OutputField documents one Details key a command may emit.
@@ -328,7 +373,7 @@ func GroupSummary(group string) string { return groupDocs[group] }
 // are not a taxonomy of the command set — the §4.1 groups already
 // are one — they are answers to "what does this agent need loaded".
 var mcpProfileDocs = map[string]string{
-	"triage": "an agent working an incident: the zero-argument entry point, the workload bundle, what is broken, what changed, the logs, and the run-to-run diff",
+	"triage": "an agent working an incident: the zero-argument entry point, the workload bundle, what is broken, what changed, the logs, live CPU and memory usage against limits, and the run-to-run diff",
 	"audit":  "an agent reviewing posture rather than chasing an outage: the audit group plus the scan that can run it",
 }
 
@@ -453,6 +498,37 @@ func (c Command) validateProfiles() error {
 	}
 	if c.Hidden && len(c.MCPProfiles) > 0 {
 		return fmt.Errorf("command %q: hidden commands are not advertised at all, so profile membership is meaningless", c.Name)
+	}
+	return c.validateProfileViews()
+}
+
+// validateProfileViews checks MCPProfileViews (#884): each view is for
+// a profile the command is in (a view for a profile that never
+// advertises the tool would be dead metadata), hides only the
+// command's own flags, each once, and carries a one-line Summary if
+// any.
+func (c Command) validateProfileViews() error {
+	for _, p := range slices.Sorted(maps.Keys(c.MCPProfileViews)) {
+		v := c.MCPProfileViews[p]
+		if !slices.Contains(c.MCPProfiles, p) {
+			return fmt.Errorf("command %q: MCPProfileViews[%q] is for a profile the command is not in (MCPProfiles: %s)", c.Name, p, strings.Join(c.MCPProfiles, ", "))
+		}
+		if len(v.Hide) == 0 && v.Summary == "" {
+			return fmt.Errorf("command %q: MCPProfileViews[%q] changes nothing", c.Name, p)
+		}
+		if strings.ContainsRune(v.Summary, '\n') {
+			return fmt.Errorf("command %q: MCPProfileViews[%q].Summary must be one line", c.Name, p)
+		}
+		seen := map[string]bool{}
+		for _, name := range v.Hide {
+			if !slices.ContainsFunc(c.Flags, func(s emit.FlagSpec) bool { return s.Name == name }) {
+				return fmt.Errorf("command %q: MCPProfileViews[%q] hides %q, which is not one of the command's own flags", c.Name, p, name)
+			}
+			if seen[name] {
+				return fmt.Errorf("command %q: MCPProfileViews[%q] hides %q twice", c.Name, p, name)
+			}
+			seen[name] = true
+		}
 	}
 	return nil
 }

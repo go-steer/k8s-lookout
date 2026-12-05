@@ -33,6 +33,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/go-steer/k8s-lookout/pkg/checks"
@@ -456,9 +457,41 @@ func (c *Cluster) TopWorkload(kind, namespace, name string) (emit.WorkloadRef, b
 // caller's cue that this signal has no workload to enrich rather
 // than an invitation to guess.
 func (c *Cluster) ServiceBackend(namespace, name string) (emit.WorkloadRef, bool) {
-	svc := c.ix.services[key(namespace, name)]
-	if svc == nil || len(svc.Spec.Selector) == 0 {
+	b := c.ServiceBackends(namespace, name)
+	if len(b.Workloads) != 1 {
 		return emit.WorkloadRef{}, false
+	}
+	return b.Workloads[0], true
+}
+
+// ServiceBackendSet is every workload a Service's selector picks, by
+// the rules ServiceBackend documents, plus enough about the Service to
+// say why the set is empty.
+type ServiceBackendSet struct {
+	// Found is false when this List pass holds no such Service.
+	Found bool
+	// Selector is the Service's selector, "" when it has none (a
+	// selector-less Service is backed by hand-managed endpoints, and
+	// no workload is behind it by construction).
+	Selector string
+	// Workloads are the outermost controllers its selector picks,
+	// sorted; more than one is a Service fronting several workloads.
+	Workloads []emit.WorkloadRef
+}
+
+// ServiceBackends is ServiceBackend without the single-answer rule: a
+// caller that can present a choice (the bundle's usage error naming
+// each candidate as a ready-to-paste target, #883) wants all of them,
+// and a caller that has to explain an empty answer wants to know
+// whether the Service exists and what it selects.
+func (c *Cluster) ServiceBackends(namespace, name string) ServiceBackendSet {
+	svc := c.ix.services[key(namespace, name)]
+	if svc == nil {
+		return ServiceBackendSet{}
+	}
+	out := ServiceBackendSet{Found: true, Selector: labels.SelectorFromSet(svc.Spec.Selector).String()}
+	if len(svc.Spec.Selector) == 0 {
+		return out
 	}
 	if id, ok := c.snap.Lookup(graph.KindService, namespace, name); ok {
 		var owners []emit.WorkloadRef
@@ -475,10 +508,8 @@ func (c *Cluster) ServiceBackend(namespace, name string) (emit.WorkloadRef, bool
 			}
 		}
 		if len(owners) > 0 {
-			if len(owners) == 1 {
-				return owners[0], true
-			}
-			return emit.WorkloadRef{}, false
+			out.Workloads = sortedRefs(owners)
+			return out
 		}
 	}
 	var matched []emit.WorkloadRef
@@ -502,10 +533,13 @@ func (c *Cluster) ServiceBackend(namespace, name string) (emit.WorkloadRef, bool
 		}
 		matched = append(matched, wl)
 	}
-	if len(matched) == 1 {
-		return matched[0], true
-	}
-	return emit.WorkloadRef{}, false
+	out.Workloads = sortedRefs(matched)
+	return out
+}
+
+func sortedRefs(refs []emit.WorkloadRef) []emit.WorkloadRef {
+	slices.SortFunc(refs, func(a, b emit.WorkloadRef) int { return strings.Compare(a.String(), b.String()) })
+	return refs
 }
 
 // selectsLabels reports whether a Service selector (an equality-only

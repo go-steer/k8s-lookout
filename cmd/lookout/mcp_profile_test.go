@@ -34,7 +34,7 @@ import (
 // surface it is drawn from.
 func TestProfileIsCheaperThanTheFullSurface(t *testing.T) {
 	reg := checks.Default()
-	full := mcpserver.SchemaBytes(reg, nil)
+	full := mcpserver.SchemaBytes(reg, nil, nil)
 	if full == 0 {
 		t.Fatal("default registry advertises nothing — check imports")
 	}
@@ -44,7 +44,7 @@ func TestProfileIsCheaperThanTheFullSurface(t *testing.T) {
 			t.Errorf("profile %q: %v", name, err)
 			continue
 		}
-		size := mcpserver.SchemaBytes(reg, sel)
+		size := mcpserver.SchemaBytes(reg, sel, mcpserver.ResolveViews(name, ""))
 		t.Logf("%s: %d tools, %d bytes of schema (full: %d tools, %d bytes)",
 			name, len(sel), size, len(mcpserver.Advertised(reg, nil)), full)
 		if size >= full/2 {

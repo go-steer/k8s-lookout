@@ -163,6 +163,27 @@ func TestCommandValidate(t *testing.T) {
 		{"unknown MCPRequiresServerFlag", func(c *Command) {
 			c.MCPRequiresServerFlag = "kubeconfig"
 		}},
+		{"profile view for a profile the command is not in", func(c *Command) {
+			c.Flags = []emit.FlagSpec{{Name: "limit", Type: emit.FlagInt, Default: "1", Help: "h"}}
+			c.MCPProfileViews = map[string]MCPProfileView{"triage": {Hide: []string{"limit"}}}
+		}},
+		{"profile view hides a flag the command does not declare", func(c *Command) {
+			c.MCPProfiles = []string{"triage"}
+			c.MCPProfileViews = map[string]MCPProfileView{"triage": {Hide: []string{"namespace"}}}
+		}},
+		{"profile view hides a flag twice", func(c *Command) {
+			c.MCPProfiles = []string{"triage"}
+			c.Flags = []emit.FlagSpec{{Name: "limit", Type: emit.FlagInt, Default: "1", Help: "h"}}
+			c.MCPProfileViews = map[string]MCPProfileView{"triage": {Hide: []string{"limit", "limit"}}}
+		}},
+		{"profile view that changes nothing", func(c *Command) {
+			c.MCPProfiles = []string{"triage"}
+			c.MCPProfileViews = map[string]MCPProfileView{"triage": {}}
+		}},
+		{"profile view with a multi-line summary", func(c *Command) {
+			c.MCPProfiles = []string{"triage"}
+			c.MCPProfileViews = map[string]MCPProfileView{"triage": {Summary: "a\nb"}}
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

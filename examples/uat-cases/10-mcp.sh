@@ -457,11 +457,20 @@ uat_case_mcp() {
 
   # Every tool costs tokens and choice accuracy on every model call, so
   # a profile that quietly served everything would be a real cost bug.
-  local full_out full_n audit_n triage_n
+  local full_out full_n audit_n triage_out triage_n
   full_out="$(uat_mcp_clean --list-tools 2>/dev/null)"
   full_n="$(grep -c '^k8s_' <<<"$full_out" || true)"
   audit_n="$(uat_mcp_clean --profile=audit --list-tools 2>/dev/null | grep -c '^k8s_' || true)"
-  triage_n="$(uat_mcp_clean --profile=triage --list-tools 2>/dev/null | grep -c '^k8s_' || true)"
+  triage_out="$(uat_mcp_clean --profile=triage --list-tools 2>/dev/null)"
+  triage_n="$(grep -c '^k8s_' <<<"$triage_out" || true)"
+
+  # The triage profile reads live usage (#884): without k8s_resource_top
+  # an MCP-only agent can only infer that a container is near its limit.
+  if grep -q '^k8s_resource_top ' <<<"$triage_out"; then
+    uat_ok "mcp → --profile=triage serves k8s_resource_top"
+  else
+    uat_bad "mcp → --profile=triage serves k8s_resource_top" "$triage_out"
+  fi
 
   if ((audit_n > 0 && audit_n < full_n)); then
     uat_ok "mcp → --profile=audit narrows the surface ($audit_n of $full_n)"

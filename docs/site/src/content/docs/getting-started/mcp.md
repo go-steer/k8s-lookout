@@ -676,6 +676,28 @@ command's Reference page names the profiles it belongs to. Membership
 is declared on the command itself, so a new check joins a profile in
 the same edit that creates it.
 
+A profile also trims its tools' parameters. An agent that is offered a
+knob uses it: in an agent eval, incident agents passed `include=audit`
+to `k8s_scan` on 16 of 73 calls, and each got about 50 KB of posture
+findings with nothing about the fault in them, and they invented
+values for `k8s_triage_workload`'s `lists`. So `--profile=triage` does
+not advertise:
+
+| Tool | Parameters left out of the schema |
+| --- | --- |
+| `k8s_scan` | `include` (the description points at `--profile=audit` instead) |
+| `k8s_triage_workload` | `cert_warn`, `store_cluster`, `lists`, `lists_preflight` |
+| `k8s_triage_delta` | `cron_grace`, `hpa_grace` |
+
+They are left out of the schema, not removed: a client that passes one
+is served exactly as before, with the same validation. The schemas do
+not set `additionalProperties: false`, so a client that checks
+arguments against the schema lets them through too. A parameter stays
+advertised if any profile in the selection that includes the tool
+advertises it, so `--profile=triage --tools=audit` (what `deploy/mcp`
+serves) keeps `k8s_scan include`. A tool you add by name, or with
+`all`, is shown in full. The full surface shows every parameter.
+
 ## Response size limit
 
 An unscoped call on a busy cluster can answer in megabytes: an event

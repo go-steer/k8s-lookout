@@ -103,6 +103,20 @@ func schemaSpecs(c checks.Command) []emit.FlagSpec {
 	return specs
 }
 
+// advertisedSpecs is schemaSpecs minus the parameters the selected
+// profiles' views of c hide (#884): what the tool's schema shows, as
+// opposed to what argv accepts.
+func advertisedSpecs(c checks.Command, v Views) []emit.FlagSpec {
+	all := schemaSpecs(c)
+	out := make([]emit.FlagSpec, 0, len(all))
+	for _, s := range all {
+		if !v.hides(c, s.Name) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // inputSchema derives a tool's JSON schema mechanically from the
 // command's FlagSpecs and Positional declaration — the same metadata
 // that generates --help, so the two surfaces cannot drift (§4.4.3).
@@ -111,9 +125,16 @@ func schemaSpecs(c checks.Command) []emit.FlagSpec {
 // amendment, #867) — commands declaring MCPDefaultAllNamespaces
 // default all_namespaces to true when no scope property is supplied,
 // while CLI flag defaults stay unchanged.
-func inputSchema(c checks.Command) *jsonschema.Schema {
+//
+// v are the profiles the server was started with (Views): their view
+// of the command (checks.Command.MCPProfileViews, #884) leaves its
+// hidden parameters out. argv still accepts them, and the schema
+// deliberately does not set additionalProperties:false, so a strict
+// client that validates arguments against it does not refuse a hidden
+// parameter either.
+func inputSchema(c checks.Command, v Views) *jsonschema.Schema {
 	props := map[string]*jsonschema.Schema{}
-	for _, s := range schemaSpecs(c) {
+	for _, s := range advertisedSpecs(c, v) {
 		props[propertyName(s.Name)] = flagSchema(c, s)
 	}
 	if p := c.Positional; p != nil {
@@ -181,9 +202,12 @@ func defaultJSON(s emit.FlagSpec) json.RawMessage {
 // by k8s_explain_fields (explain.go, #878): inline, it was ~80% of the
 // schema re-sent on every model call. All of it comes from the same
 // Command metadata as --help.
-func toolDescription(c checks.Command) string {
+//
+// Under a profile whose view of c replaces the Summary (#884), that
+// replacement is what leads.
+func toolDescription(c checks.Command, v Views) string {
 	var b strings.Builder
-	b.WriteString(mcpWord(c, c.Summary))
+	b.WriteString(mcpWord(c, v.summary(c)))
 	if c.MCPDefaultAllNamespaces {
 		if c.AcceptsCommonFlag("workload") {
 			b.WriteString("\nDefault scope on MCP: all_namespaces=true when namespace and workload are omitted.")
@@ -218,7 +242,13 @@ func toolDescription(c checks.Command) string {
 // tool surface still has one vocabulary; the intake just does not
 // punish a near miss, and the unknown-argument error below teaches
 // the right name for every other guess.
-func argv(c checks.Command, raw json.RawMessage) ([]string, error) {
+//
+// Parameters a profile's view hides from the schema (#884) are
+// accepted here exactly as before, because what was advertised in a
+// release is Stable surface; v only keeps them out of the
+// unknown-argument error's list of accepted names, which would
+// otherwise advertise them again.
+func argv(c checks.Command, raw json.RawMessage, v Views) ([]string, error) {
 	var args map[string]json.RawMessage
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -273,7 +303,7 @@ func argv(c checks.Command, raw json.RawMessage) ([]string, error) {
 		}
 		spec, ok := specs[name]
 		if !ok {
-			return nil, unknownArgument(c, prop)
+			return nil, unknownArgument(c, prop, v)
 		}
 		if isNull {
 			continue
@@ -326,8 +356,8 @@ func argv(c checks.Command, raw json.RawMessage) ([]string, error) {
 // the wrong parameter and stopped. Naming the nearest accepted
 // property and then listing them all fixes every wrong guess in one
 // round trip, not just the `target` one the alias above absorbs.
-func unknownArgument(c checks.Command, prop string) error {
-	accepted := acceptedProperties(c)
+func unknownArgument(c checks.Command, prop string, v Views) error {
+	accepted := acceptedProperties(c, v)
 	msg := fmt.Sprintf("unknown argument %q for tool %s", prop, c.MCPName)
 	if near := nearestProperty(prop, accepted); near != "" {
 		msg += fmt.Sprintf("; did you mean %q?", near)
@@ -335,9 +365,10 @@ func unknownArgument(c checks.Command, prop string) error {
 	return fmt.Errorf("%s (accepts: %s)", msg, strings.Join(accepted, ", "))
 }
 
-// acceptedProperties lists a tool's schema properties, sorted.
-func acceptedProperties(c checks.Command) []string {
-	specs := schemaSpecs(c)
+// acceptedProperties lists a tool's schema properties as advertised
+// under v, sorted.
+func acceptedProperties(c checks.Command, v Views) []string {
+	specs := advertisedSpecs(c, v)
 	out := make([]string, 0, len(specs)+1)
 	for _, s := range specs {
 		out = append(out, propertyName(s.Name))
