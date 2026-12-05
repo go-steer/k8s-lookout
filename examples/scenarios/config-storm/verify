@@ -95,3 +95,11 @@ for d in consumer-a consumer-b consumer-c consumer-d; do
   await_finding 120 'kind=edge.missing_ref.*shared-config' \
     -- state edges --workload="Deployment/$NS/$d"
 done
+
+# Read-path (#879): the consumers' new pods are minutes old, inside
+# triage delta's 5m --pending-age grace — which used to report a clean
+# namespace. The FailedMount the kubelet keeps re-reporting says they
+# are stuck, not starting, so they are reported at any age.
+echo "▸ read-path: triage delta reports the stuck pods inside the grace"
+await_finding 120 'kind=pod\.pending.*name=consumer-.*event=FailedMount' \
+  -- triage delta --namespace="$NS" --only=pods

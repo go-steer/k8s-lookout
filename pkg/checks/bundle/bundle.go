@@ -357,7 +357,8 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	// Fetch bounded workload events up front so any RBAC refusal on core/v1
 	// events is recorded on the bundle.target head alongside LoadCluster gaps.
 	verbose := inv.Flags.Bool("verbose")
-	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now(), !verbose)
+	var podEvents []corev1.Event
+	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now(), !verbose, &podEvents)
 
 	// Head: what this bundle is about and how to read it.
 	head := emit.Finding{
@@ -420,9 +421,13 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		}
 	}
 
-	// delta: abnormal state of the target's own objects, then the
-	// rollout history a rollback would walk back through (#881).
-	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjectsFor(cluster.WorkloadObject(wl), pods))
+	// delta: abnormal state of the target's own objects, judged with
+	// the pod Events the events section listed (readiness flapping, a
+	// young pod a Warning event explains), then the rollout history a
+	// rollback would walk back through (#881).
+	deltaObjs := deltaObjectsFor(cluster.WorkloadObject(wl), pods)
+	deltaObjs.Events = podEvents
+	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjs)
 	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {
 		return 0, err
 	}
@@ -523,7 +528,12 @@ type eventGroup struct {
 // fold (the CLI and MCP default, #885) replaces each object's Normal
 // families with one event.normal_summary line, except the reasons in
 // rolloutNormalReasons, which stay expanded; see foldNormalEvents.
-func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.Snapshot, root graph.NodeID, wl emit.WorkloadRef, since time.Duration, now time.Time, fold bool) ([]emit.Finding, int, error) {
+//
+// podEvents, when non-nil, also collects the matched pod Events the
+// delta section reads (delta.WantsEvent) — before the --since cutoff,
+// which bounds the timeline, not the evidence (#879, #880). One List
+// feeds both sections.
+func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.Snapshot, root graph.NodeID, wl emit.WorkloadRef, since time.Duration, now time.Time, fold bool, podEvents *[]corev1.Event) ([]emit.Finding, int, error) {
 	if wl.Namespace == "" {
 		return nil, 0, nil
 	}
@@ -578,6 +588,9 @@ func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.
 	}, func() {
 		clear(groups)
 		scanned = 0
+		if podEvents != nil {
+			*podEvents = (*podEvents)[:0]
+		}
 	}, func(ev *corev1.Event) {
 		io := ev.InvolvedObject
 		ns := io.Namespace
@@ -587,53 +600,15 @@ func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.
 		if !match[io.Kind+"/"+ns+"/"+io.Name] {
 			return
 		}
+		if podEvents != nil && delta.WantsEvent(ev) {
+			*podEvents = append(*podEvents, *ev)
+		}
 		first, last := bundleEventBounds(ev)
 		if !cutoff.IsZero() && !last.IsZero() && last.Before(cutoff) {
 			return
 		}
 		scanned++
-		reason := engine.CanonicalReasonForEvent(ev.Reason, ev.Message)
-		gk := eventGroupKey{kind: io.Kind, namespace: ns, name: io.Name, reason: reason}
-		g, exists := groups[gk]
-		if !exists {
-			src := ev.Source.Component
-			if src == "" {
-				src = ev.ReportingController
-			}
-			g = &eventGroup{
-				warning:   ev.Type == corev1.EventTypeWarning,
-				namespace: ns,
-				objKind:   io.Kind,
-				name:      io.Name,
-				reason:    reason,
-				message:   ev.Message,
-				source:    src,
-				firstSeen: first,
-				lastSeen:  last,
-				messages:  map[string]bool{},
-			}
-			groups[gk] = g
-		}
-		n := int64(ev.Count)
-		if ev.Series != nil && int64(ev.Series.Count) > n {
-			n = int64(ev.Series.Count)
-		}
-		if n < 1 {
-			n = 1
-		}
-		g.count += n
-		if g.firstSeen.IsZero() || (!first.IsZero() && first.Before(g.firstSeen)) {
-			g.firstSeen = first
-		}
-		if g.lastSeen.IsZero() || (!last.IsZero() && last.After(g.lastSeen)) {
-			g.lastSeen = last
-			if ev.Message != "" {
-				g.message = ev.Message
-			}
-		}
-		if ev.Message != "" {
-			g.messages[ev.Message] = true
-		}
+		addEventToGroup(groups, ev, ns, first, last)
 	})
 	if listErr != nil {
 		return nil, 0, listErr
@@ -736,6 +711,56 @@ func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.
 		out = append(out, f)
 	}
 	return out, scanned, nil
+}
+
+// addEventToGroup folds one matched Event into its (object, canonical
+// reason) group, creating the group on first sight: summed count
+// (Series-aware), widest first/last seen, the newest message, and every
+// distinct message for the variants= count.
+func addEventToGroup(groups map[eventGroupKey]*eventGroup, ev *corev1.Event, ns string, first, last time.Time) {
+	io := ev.InvolvedObject
+	reason := engine.CanonicalReasonForEvent(ev.Reason, ev.Message)
+	gk := eventGroupKey{kind: io.Kind, namespace: ns, name: io.Name, reason: reason}
+	g, exists := groups[gk]
+	if !exists {
+		src := ev.Source.Component
+		if src == "" {
+			src = ev.ReportingController
+		}
+		g = &eventGroup{
+			warning:   ev.Type == corev1.EventTypeWarning,
+			namespace: ns,
+			objKind:   io.Kind,
+			name:      io.Name,
+			reason:    reason,
+			message:   ev.Message,
+			source:    src,
+			firstSeen: first,
+			lastSeen:  last,
+			messages:  map[string]bool{},
+		}
+		groups[gk] = g
+	}
+	n := int64(ev.Count)
+	if ev.Series != nil && int64(ev.Series.Count) > n {
+		n = int64(ev.Series.Count)
+	}
+	if n < 1 {
+		n = 1
+	}
+	g.count += n
+	if g.firstSeen.IsZero() || (!first.IsZero() && first.Before(g.firstSeen)) {
+		g.firstSeen = first
+	}
+	if g.lastSeen.IsZero() || (!last.IsZero() && last.After(g.lastSeen)) {
+		g.lastSeen = last
+		if ev.Message != "" {
+			g.message = ev.Message
+		}
+	}
+	if ev.Message != "" {
+		g.messages[ev.Message] = true
+	}
 }
 
 func bundleEventBounds(ev *corev1.Event) (first, last time.Time) {

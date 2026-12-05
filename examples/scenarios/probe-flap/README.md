@@ -20,6 +20,11 @@ examples/scenarios/probe-flap/revert
   `kind=family.member` once the gate has flipped `FlapCount` (4) times
   inside `--degradation-window` (15m). At a 20s cycle that is ~80s of
   flapping. **One session, not two.**
+- **Read-path** — `lookout triage delta --namespace=<demo ns>` reports
+  `kind=pod.probe_flap` for the flapper pod: its Unhealthy event, read
+  against the probe's period and the Ready condition, says readiness
+  keeps coming back. Without it a single read shows `ready=0` about half
+  the time and looks like an outage.
 - **On revert** — deleting the Deployment closes the incident with
   `kind=resolved`, `resolution=object_deleted` — the arm of the
   resolved contract that fix-in-place scenarios never reach.

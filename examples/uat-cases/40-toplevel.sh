@@ -377,6 +377,20 @@ uat_toplevel_delta() {
   uat_expect_stdout 'kind=pod\.crashloop' \
     "triage delta --only=pods → keeps the pod classes"
 
+  # --pending-age=0 means "no grace" (#879): agents widening the window
+  # to judge a fault minutes old were refused with "must be positive".
+  # Only a negative is a mistake.
+  uat_run triage delta --namespace="$UAT_BROKEN_NS" --restarts=1 --pending-age=0
+  uat_expect_exit 0 "triage delta --pending-age=0 → exit 0 (no grace)"
+  uat_expect_stdout 'kind=pod\.pending.*name=stuck-' \
+    "triage delta --pending-age=0 → the unschedulable pod, judged as it stands"
+  uat_refute_stdout ' young=' \
+    "triage delta --pending-age=0 → nothing held back by a grace that is off"
+  uat_run triage delta "${scope[@]}" --pending-age=-1s
+  uat_expect_exit 2 "triage delta --pending-age=-1s → exit 2"
+  uat_expect_stderr 'pending-age must not be negative' \
+    "triage delta --pending-age=-1s → says zero is the floor"
+
   uat_run triage delta "${scope[@]}" --only=bogus
   uat_expect_exit 2 "triage delta --only=bogus → exit 2"
   uat_expect_stderr 'unknown class "bogus" \(want a subset of' \

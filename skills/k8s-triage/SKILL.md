@@ -191,6 +191,21 @@ lookout state edges --workload=Deployment/prod/api --format=json
   summary present means *scanned and healthy* — healthy resources are never
   echoed. A stream without a summary line is void: treat it as a failed
   invocation, not as "no findings".
+- `young=<n>` on a `scan` / `triage delta` / `health` summary line: n pods
+  were too new to judge — younger than the 5-minute `--pending-age` grace
+  that absorbs normal startup, with no Warning event saying they are
+  stuck. A pod a fresh Warning event explains (FailedMount,
+  FailedScheduling, a failed image pull, a readiness failure after it had
+  been Ready) is reported at any age, with the event as `event=`. So a
+  quiet answer with `young=` means "not judged yet", not healthy: if the
+  fault is recent, `lookout triage delta --pending-age=0` judges every pod
+  as it stands.
+- `pod.probe_flap` means readiness is flapping: the probe keeps failing
+  and recovering, the container never restarts, and any single read shows
+  `ready=0` / `Available=False` about half the time. Report it as
+  intermittent, not down — the cause is whatever makes the readiness
+  endpoint fail some of the time, and `readiness=` is one sample, not the
+  state.
 - Exit codes: `0` = data (including zero findings), `1` = runtime error
   (diagnostics on stderr only — stdout stays pure payload), `2` = usage
   error (bad flag/argument; fix the invocation, don't retry).

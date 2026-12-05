@@ -644,6 +644,9 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 // have degraded scoring healthy and counting them (#735); otherwise
 // pending gains the scale-up explanation (#733).
 func scoreDelta(ctx context.Context, inv emit.Invocation, card *scorecard, d delta.Partial, provider cloud.Provider, providerErr error, now time.Time) error {
+	if err := scoreDeltaEvidence(inv, card, d); err != nil {
+		return err
+	}
 	findings, note := d.Findings, ""
 	if d.Unschedulable() > 0 {
 		if providerErr != nil {
@@ -666,6 +669,22 @@ func scoreDelta(ctx context.Context, inv emit.Invocation, card *scorecard, d del
 	}
 	for _, f := range findings {
 		card.add(deltaCategory(f.Kind), f)
+	}
+	return nil
+}
+
+// scoreDeltaEvidence carries what the delta pass's pod Events read
+// (#879, #880) left on the card. A refused read costs no category,
+// only part of two — what the pods' events would have told them — so
+// it is named as unverified there. Pods too new to judge are counted
+// on the summary line, as triage delta counts them.
+func scoreDeltaEvidence(inv emit.Invocation, card *scorecard, d delta.Partial) error {
+	if reason, ok := d.Unavailable[delta.PartEvents]; ok {
+		card.unverified["crashloops"] = "readiness flapping (pod.probe_flap), which is read from pod Events: " + reason
+		card.unverified["pending"] = "pods inside the 5m pending grace that a Warning event would have reported, which are read from pod Events: " + reason
+	}
+	if d.Young > 0 {
+		return inv.Out.Note("young", strconv.Itoa(d.Young))
 	}
 	return nil
 }

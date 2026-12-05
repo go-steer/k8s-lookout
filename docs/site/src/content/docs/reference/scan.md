@@ -55,9 +55,10 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `pod.waiting` | warning | a container is stuck in an error waiting state (CreateContainerConfigError, InvalidImageName, …) |
 | `pod.oomkilled` | warning | a container's last termination was an OOM kill |
 | `pod.restarts` | warning | a container has restarted at least --restarts times |
-| `pod.notready` | warning | a container in a Running pod has been not-ready past the --pending-age grace |
+| `pod.notready` | warning | a container in a Running pod has been not-ready past the --pending-age grace, or at any age when the pod had been Ready and a fresh readiness failure took it down (event=Unhealthy) |
+| `pod.probe_flap` | warning | a Running container's readiness keeps failing and recovering — flapping, not down: its readiness failures recur within the last 15m without holding it down, its Ready condition changed within the last 3m45s, and it has not restarted since they began. The read-path counterpart of degradation.probe_flap; status alone reads such a pod as down on half the polls and healthy on the other half. Not held back by --pending-age |
 | `pod.failed` | warning | the pod reached phase Failed |
-| `pod.pending` | critical, warning | the pod has been Pending longer than --pending-age with no container-level diagnosis; critical when the scheduler has declared it Unschedulable, which is a capacity or constraint problem rather than latency |
+| `pod.pending` | critical, warning | the pod has been Pending longer than --pending-age with no container-level diagnosis, or at any age when a fresh Warning event says it is failing rather than starting (event=); critical when the scheduler has declared it Unschedulable, which is a capacity or constraint problem rather than latency |
 | `workload.replicafailure` | critical | the controller cannot create pods at all (quota, PodSecurity, admission) — no pod exists to diagnose |
 | `workload.stalled` | critical | a Deployment's Progressing condition is False: the rollout has given up |
 | `workload.rollout` | critical, warning | replicas are short of desired; critical when nothing is serving at all |
@@ -220,7 +221,12 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `restarts` | container restart count |
 | `exit_code` | exit code of the container's last termination |
 | `last_state` | reason of the container's last termination (e.g. OOMKilled) |
-| `age` | how long the abnormal state has persisted |
+| `age` | how long the abnormal state has persisted (on pod.probe_flap: since the first readiness failure the kubelet recorded) |
+| `event` | on pod.pending and pod.notready: the reason of the fresh Warning event that says the pod is failing rather than starting — FailedScheduling, FailedMount, FailedAttachVolume, FailedCreatePodSandBox, ImagePullBackOff (any pull failure) or Unhealthy; the event's message becomes the finding's when status has none. Its presence is what reports a pod younger than --pending-age |
+| `readiness` | on pod.probe_flap: the pod's Ready condition at this read, Ready or NotReady — one sample of a state that keeps changing |
+| `last_flip` | on pod.probe_flap: how long ago the pod's Ready condition last changed |
+| `probe_failures` | on pod.probe_flap: readiness failures the kubelet's Unhealthy events recorded — a floor, since the kubelet's event spam filter stops counting after a burst of 25 |
+| `period_seconds` | the probe's periodSeconds (default 10); on pod.probe_flap, the readiness probe whose failures were counted |
 | `desired` | desired replica/scheduled count from spec |
 | `ready` | ready count from status |
 | `updated` | updated-to-current-revision count from status |
@@ -260,6 +266,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `folded` | on cluster.autopilot_idle: how many findings the idle state explains, replaced by this one |
 | `namespaces` | on cluster.autopilot_idle: the GKE-managed namespaces those findings were in |
 | `autoscaler` | summary note: why unschedulable pods could not be explained (no cloud provider, or no permission to read node pools) |
+| `young` | summary note: pods left unjudged because they are younger than the --pending-age grace (default 5m) — Pending, or Running with a not-ready container — and no fresh Warning event says why; omitted at 0. Those pods are too new to call, not healthy: `lookout triage delta --pending-age=0` judges them now |
 | `webhook` | admission webhook as \<configuration>/\<webhook name> |
 | `service` | service backend the webhook points at, as \<namespace>/\<name> |
 | `backend` | why the backend is dead: service missing, no ready endpoints, or port \<p> not on service |
@@ -412,7 +419,6 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `overlapping_pdb` | other PodDisruptionBudgets in the same namespace selecting the same workload |
 | `workload` | workload(s) selected by the PodDisruptionBudget, as Kind/name |
 | `liveness_window` | the liveness probe's effective deadline (initialDelaySeconds + failureThreshold * periodSeconds) |
-| `period_seconds` | the probe's periodSeconds (default 10) |
 | `failure_threshold` | the probe's failureThreshold (default 3) |
 | `initial_delay_seconds` | the probe's initialDelaySeconds |
 | `prestop_sleep_seconds` | seconds parsed from the container's preStop sleep hook |

@@ -80,14 +80,14 @@ func newCommand(source kube.ClientSource, now func() time.Time) checks.Command {
 			"triage": {Hide: []string{"cron-grace", "hpa-grace"}},
 		},
 		InapplicableCommonFlags: []string{"workload"},
-		Summary:                 "Every abnormal object in one scan — the first call for \"anything wrong in this cluster?\": broken/pending pods, stalled rollouts, workloads blocked from creating pods at all, node pressure/NPD/preemption, gridlocked PDBs, degraded kube-system add-ons, quotas at their limits, autoscalers that cannot scale.",
+		Summary:                 "Every abnormal object in one scan — the first call for \"anything wrong in this cluster?\": broken/pending pods, readiness that flaps, stalled rollouts, workloads blocked from creating pods at all, node pressure/NPD/preemption, gridlocked PDBs, degraded kube-system add-ons, quotas at their limits, autoscalers that cannot scale.",
 		Flags: []emit.FlagSpec{
 			{Name: "only", Type: emit.FlagString, Default: strings.Join(allClasses, ","),
 				Help: "comma-separated finding classes to scan: any subset of pods,nodes,pdb,system,quota,hpa"},
 			{Name: "restarts", Type: emit.FlagInt, Default: "5",
 				Help: "flag containers restarted at least this many times"},
 			{Name: "pending-age", Type: emit.FlagDuration, Default: "5m",
-				Help: "flag Pending pods older than this; also the grace before a not-ready container in a Running pod is flagged"},
+				Help: "flag Pending pods older than this; also the grace before a not-ready container in a Running pod is flagged. 0 disables the grace. A pod a fresh Warning event explains (FailedScheduling, FailedMount, FailedAttachVolume, FailedCreatePodSandBox, an image pull, or a readiness failure after it had been Ready) is flagged at any age; pods held back by the grace alone are counted in young="},
 			{Name: "quota-warn", Type: emit.FlagInt, Default: "90",
 				Help: "warn when a ResourceQuota resource reaches this percent of its hard limit (the hard limit itself is always critical)"},
 			{Name: "cron-grace", Type: emit.FlagDuration, Default: "5m",
@@ -106,9 +106,10 @@ func newCommand(source kube.ClientSource, now func() time.Time) checks.Command {
 			checks.Kind("pod.waiting", "a container is stuck in an error waiting state (CreateContainerConfigError, InvalidImageName, …)", emit.SeverityWarning),
 			checks.Kind("pod.oomkilled", "a container's last termination was an OOM kill", emit.SeverityWarning),
 			checks.Kind("pod.restarts", "a container has restarted at least --restarts times", emit.SeverityWarning),
-			checks.Kind("pod.notready", "a container in a Running pod has been not-ready past the --pending-age grace", emit.SeverityWarning),
+			checks.Kind("pod.notready", "a container in a Running pod has been not-ready past the --pending-age grace, or at any age when the pod had been Ready and a fresh readiness failure took it down (event=Unhealthy)", emit.SeverityWarning),
+			checks.Kind(kindProbeFlap, "a Running container's readiness keeps failing and recovering — flapping, not down: its readiness failures recur within the last 15m without holding it down, its Ready condition changed within the last 3m45s, and it has not restarted since they began. The read-path counterpart of degradation.probe_flap; status alone reads such a pod as down on half the polls and healthy on the other half. Not held back by --pending-age", emit.SeverityWarning),
 			checks.Kind("pod.failed", "the pod reached phase Failed", emit.SeverityWarning),
-			checks.Kind("pod.pending", "the pod has been Pending longer than --pending-age with no container-level diagnosis; critical when the scheduler has declared it Unschedulable, which is a capacity or constraint problem rather than latency", emit.SeverityCritical, emit.SeverityWarning),
+			checks.Kind("pod.pending", "the pod has been Pending longer than --pending-age with no container-level diagnosis, or at any age when a fresh Warning event says it is failing rather than starting (event=); critical when the scheduler has declared it Unschedulable, which is a capacity or constraint problem rather than latency", emit.SeverityCritical, emit.SeverityWarning),
 			checks.Kind("workload.replicafailure", "the controller cannot create pods at all (quota, PodSecurity, admission) — no pod exists to diagnose", emit.SeverityCritical),
 			checks.Kind("workload.stalled", "a Deployment's Progressing condition is False: the rollout has given up", emit.SeverityCritical),
 			checks.Kind("workload.rollout", "replicas are short of desired; critical when nothing is serving at all", emit.SeverityCritical, emit.SeverityWarning),
@@ -136,7 +137,12 @@ func newCommand(source kube.ClientSource, now func() time.Time) checks.Command {
 			{Name: "restarts", Doc: "container restart count"},
 			{Name: "exit_code", Doc: "exit code of the container's last termination"},
 			{Name: "last_state", Doc: "reason of the container's last termination (e.g. OOMKilled)"},
-			{Name: "age", Doc: "how long the abnormal state has persisted"},
+			{Name: "age", Doc: "how long the abnormal state has persisted (on pod.probe_flap: since the first readiness failure the kubelet recorded)"},
+			{Name: "event", Doc: "on pod.pending and pod.notready: the reason of the fresh Warning event that says the pod is failing rather than starting — FailedScheduling, FailedMount, FailedAttachVolume, FailedCreatePodSandBox, ImagePullBackOff (any pull failure) or Unhealthy; the event's message becomes the finding's when status has none. Its presence is what reports a pod younger than --pending-age"},
+			{Name: "readiness", Doc: "on pod.probe_flap: the pod's Ready condition at this read, Ready or NotReady — one sample of a state that keeps changing"},
+			{Name: "last_flip", Doc: "on pod.probe_flap: how long ago the pod's Ready condition last changed"},
+			{Name: "probe_failures", Doc: "on pod.probe_flap: readiness failures the kubelet's Unhealthy events recorded — a floor, since the kubelet's event spam filter stops counting after a burst of 25"},
+			{Name: "period_seconds", Doc: "the probe's periodSeconds (default 10); on pod.probe_flap, the readiness probe whose failures were counted"},
 			{Name: "desired", Doc: "desired replica/scheduled count from spec"},
 			{Name: "ready", Doc: "ready count from status"},
 			{Name: "updated", Doc: "updated-to-current-revision count from status"},
@@ -176,6 +182,7 @@ func newCommand(source kube.ClientSource, now func() time.Time) checks.Command {
 			{Name: "folded", Doc: "on cluster.autopilot_idle: how many findings the idle state explains, replaced by this one"},
 			{Name: "namespaces", Doc: "on cluster.autopilot_idle: the GKE-managed namespaces those findings were in"},
 			{Name: "autoscaler", Doc: "summary note: why unschedulable pods could not be explained (no cloud provider, or no permission to read node pools)"},
+			{Name: "young", Doc: "summary note: pods left unjudged because they are younger than the --pending-age grace (default 5m) — Pending, or Running with a not-ready container — and no fresh Warning event says why; omitted at 0. Those pods are too new to call, not healthy: `lookout triage delta --pending-age=0` judges them now"},
 		},
 		Examples: []string{
 			"lookout triage delta",
@@ -222,8 +229,10 @@ func (d *delta) run(ctx context.Context, inv emit.Invocation) (int, error) {
 	if th.restarts < 1 {
 		return 0, emit.UsageErrorf("--restarts must be at least 1, got %d", th.restarts)
 	}
-	if th.pendingAge <= 0 {
-		return 0, emit.UsageErrorf("--pending-age must be positive, got %s", th.pendingAge)
+	// Zero is allowed and means no grace: judge every pod as it
+	// stands (#879). Negative has no meaning.
+	if th.pendingAge < 0 {
+		return 0, emit.UsageErrorf("--pending-age must not be negative, got %s (0 disables the grace)", th.pendingAge)
 	}
 	if th.quotaWarn < 1 || th.quotaWarn > 100 {
 		return 0, emit.UsageErrorf("--quota-warn must be a percentage in 1..100, got %d", th.quotaWarn)
@@ -302,8 +311,18 @@ func (d *delta) run(ctx context.Context, inv emit.Invocation) (int, error) {
 			return 0, err
 		}
 	}
+	// A quiet answer must not silently mean "too new to judge" (#879).
+	if s.young > 0 {
+		if err := inv.Out.Note(noteYoung, itoa(s.young)); err != nil {
+			return 0, err
+		}
+	}
 	return scanned, nil
 }
+
+// noteYoung is the summary note counting pods the --pending-age grace
+// alone kept out of the answer.
+const noteYoung = "young"
 
 // thresholds are the tunable abnormality cutoffs.
 type thresholds struct {
