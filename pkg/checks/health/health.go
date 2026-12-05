@@ -41,8 +41,6 @@ package health
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"math"
 	"sort"
@@ -65,6 +63,7 @@ import (
 	"github.com/go-steer/k8s-lookout/pkg/kube"
 	"github.com/go-steer/k8s-lookout/pkg/memory"
 	"github.com/go-steer/k8s-lookout/pkg/store"
+	"github.com/go-steer/k8s-lookout/pkg/tlscert"
 )
 
 func init() {
@@ -912,11 +911,10 @@ func checkCerts(ctx context.Context, client kubernetes.Interface, ns string, now
 			KindOfObject: "Secret",
 			Name:         s.Name,
 		}
-		block, _ := pem.Decode(s.Data[corev1.TLSCertKey])
-		var cert *x509.Certificate
-		if block != nil && block.Type == "CERTIFICATE" {
-			cert, _ = x509.ParseCertificate(block.Bytes)
-		}
+		// pkg/tlscert is the one parser the watch path's expiry source
+		// and `state edges` share: a bundle is judged by the
+		// certificate in it that expires first (#882).
+		cert := tlscert.Earliest(s.Data[corev1.TLSCertKey])
 		if cert == nil {
 			f := base
 			f.Kind = "cert.invalid"
@@ -926,13 +924,9 @@ func checkCerts(ctx context.Context, client kubernetes.Interface, ns string, now
 			out = append(out, f)
 			return
 		}
-		subject := cert.Subject.CommonName
-		if subject == "" {
-			subject = cert.Subject.String()
-		}
 		days := int(math.Floor(cert.NotAfter.Sub(now).Hours() / 24))
 		details := []emit.Field{
-			{Key: "subject", Value: subject},
+			{Key: "subject", Value: tlscert.Subject(cert)},
 			{Key: "not_after", Value: cert.NotAfter.UTC().Format(time.RFC3339)},
 			{Key: "days_left", Value: strconv.Itoa(days)},
 		}

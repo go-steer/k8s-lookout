@@ -147,7 +147,7 @@ func EdgesCommand(deps Deps) checks.Command {
 		Name:        "state edges",
 		MCPName:     "k8s_state_edges",
 		MCPProfiles: []string{"triage"},
-		Summary:     "Verify every dependency edge of one workload — ConfigMap/Secret keys, imagePullSecrets, Service selectors and endpoints, Ingress backends and class, StatefulSet governing Service and volume classes, ServiceAccount/RBAC references, TLS expiry — reporting only the broken ones. --workload also accepts Service/<namespace>/<name> to enter from the service side, which is the direction the evidence arrives from when a service has no endpoints: it reports that service's selector, endpoints, ingresses and certificates, and names the workload the selector was probably meant for. Under a role that may not list Secrets or RBAC objects (the built-in view), those edges come back as read.unavailable with the reason and every other edge is still verified.",
+		Summary:     "Verify every dependency edge of one workload — ConfigMap/Secret keys, imagePullSecrets, Service selectors and endpoints, Ingress backends and class, StatefulSet governing Service and volume classes, ServiceAccount/RBAC references, TLS expiry — reporting only the broken ones. With --namespace or -A and no --workload it sweeps the whole scope instead, including every kubernetes.io/tls Secret for certificate expiry whether or not anything mounts it (a cert an external load balancer serves), saying what references each one. --workload also accepts Service/<namespace>/<name> to enter from the service side, which is the direction the evidence arrives from when a service has no endpoints: it reports that service's selector, endpoints, ingresses and certificates, and names the workload the selector was probably meant for. Under a role that may not list Secrets or RBAC objects (the built-in view), those edges come back as read.unavailable with the reason and every other edge is still verified.",
 		Flags: []emit.FlagSpec{
 			{Name: "cert-warn", Type: emit.FlagDuration, Default: "720h",
 				Help: "report TLS certificates expiring within this window"},
@@ -170,9 +170,11 @@ func EdgesCommand(deps Deps) checks.Command {
 			{Name: "service", Doc: "the Service a slice, Ingress backend, or StatefulSet serviceName refers to"},
 			{Name: "pod", Doc: "pod named by an orphaned endpoint targetRef"},
 			{Name: "subject", Doc: "TLS certificate subject (CN when set); never key material"},
+			{Name: "sans", Doc: "TLS certificate subject alternative names (DNS, then IP, URI, email), comma-separated, the first 5 then +N more; omitted when the certificate has none"},
+			{Name: "referenced_by", Doc: "on a certificate finding from the target-free TLS Secret sweep: what in the Secret's namespace references it, as <Kind>/<name> — workloads by pod template, pods no workload owns, Ingresses by tls — the first 5 then +N more. none = no pod volume, projected volume, env, envFrom or Ingress tls names it (its consumer is outside the cluster, or a Gateway listener, which this pass does not read); unknown = a List those references come from was refused"},
 			{Name: "not_after", Doc: "TLS certificate NotAfter, RFC 3339"},
 			{Name: "days_left", Doc: "whole days until NotAfter (negative = expired)"},
-			{Name: "via", Doc: "how the broken reference is reached from the workload: mount, ingress, or imagePullSecret"},
+			{Name: "via", Doc: "how the broken reference is reached from the workload: mount, ingress, or imagePullSecret; absent on the TLS Secret sweep's findings, which carry referenced_by instead"},
 			{Name: "ingress", Doc: "Ingress referencing the TLS secret, or the unserved Ingress itself"},
 			{Name: "host", Doc: "Ingress rule host of the broken backend (empty for the default backend)"},
 			{Name: "path", Doc: "Ingress rule path of the broken backend"},
@@ -185,6 +187,7 @@ func EdgesCommand(deps Deps) checks.Command {
 			"lookout state edges --workload=Pod/prod/api-6d5f8c-x2v9k --format=json",
 			"lookout state edges --workload=StatefulSet/db/postgres --cert-warn=336h",
 			"lookout state edges --workload=Service/prod/api",
+			"lookout state edges -A --cert-warn=336h",
 		},
 		Run: func(ctx context.Context, inv emit.Invocation) (int, error) {
 			return runEdges(ctx, deps, inv)
@@ -237,7 +240,7 @@ func runEdges(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) 
 	certWarn := inv.Flags.Duration("cert-warn")
 	now := deps.now()
 	if wl.IsZero() {
-		findings := append(cluster.UnreadFindings(edgeUnverified), sweepAllEdges(cluster, certWarn, now)...)
+		findings := append(cluster.UnreadFindings(sweepEdgeUnverified), sweepAllEdges(cluster, certWarn, now)...)
 		for _, f := range findings {
 			if err := inv.Out.Emit(f); err != nil {
 				return 0, err
@@ -269,13 +272,15 @@ func runEdges(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) 
 
 // sweepAllEdges runs the target-free broken-edge sweep across every
 // top-level workload in the loaded Cluster plus the orphan-edge sweep
-// (EdgeSweepFindings), deduplicating shared broken references and
-// attributed selector_empty findings.
+// (EdgeSweepFindings), deduplicating shared broken references,
+// attributed selector_empty findings, and certificates the workload
+// pass already reported (CertSubjectKey).
 func sweepAllEdges(cluster *Cluster, certWarn time.Duration, now time.Time) []emit.Finding {
 	targets := allTopWorkloads(cluster)
 	var out []emit.Finding
 	seen := map[string]bool{}
 	claimed := map[string]bool{}
+	certs := map[string]bool{}
 	dedupKey := func(f emit.Finding) string {
 		return strings.Join([]string{f.Kind, f.Namespace, f.KindOfObject, f.Name, f.Reason, f.Message}, "\x00")
 	}
@@ -296,6 +301,9 @@ func sweepAllEdges(cluster *Cluster, certWarn time.Duration, now time.Time) []em
 			if f.Kind == "edge.selector_empty" {
 				claimed[subjectKey(f)] = true
 			}
+			if k, ok := CertSubjectKey(f); ok {
+				certs[k] = true
+			}
 			out = append(out, f)
 		}
 	}
@@ -305,6 +313,9 @@ func sweepAllEdges(cluster *Cluster, certWarn time.Duration, now time.Time) []em
 			continue
 		}
 		if f.Kind == "edge.selector_empty" && claimed[subjectKey(f)] {
+			continue
+		}
+		if k, ok := CertSubjectKey(f); ok && certs[k] {
 			continue
 		}
 		seen[dk] = true
@@ -396,7 +407,9 @@ type index struct {
 
 	// templates carries pod-template labels + serviceAccountName per
 	// workload ("Kind/ns/name") for scale-to-zero targets, where no
-	// pod exists to read them from.
+	// pod exists to read them from — and the Secrets the template
+	// references, so the TLS Secret sweep can tell a cert a CronJob
+	// mounts between runs from one nothing uses (#882).
 	templates map[string]podTemplate
 }
 
@@ -404,6 +417,10 @@ type podTemplate struct {
 	labels           map[string]string
 	serviceAccount   string
 	imagePullSecrets []string
+	// secrets names every Secret the template references through env,
+	// envFrom or a (projected) volume, sorted and deduplicated; names
+	// only, never data.
+	secrets []string
 	// scaledToZero: a Deployment or StatefulSet whose spec asks for
 	// zero replicas, so a Service selecting it has no pods on purpose
 	// (#715). Never set for the kinds without a replica count.
@@ -521,6 +538,7 @@ func listCluster(ctx context.Context, client kubernetes.Interface, ns string, op
 			labels:           tpl.Labels,
 			serviceAccount:   tpl.Spec.ServiceAccountName,
 			imagePullSecrets: pull,
+			secrets:          templateSecrets(tpl.Spec),
 			scaledToZero:     replicas != nil && *replicas == 0,
 		}
 	}

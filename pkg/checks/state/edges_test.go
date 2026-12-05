@@ -310,6 +310,12 @@ func backendByNumber(svc string, port int32) netv1.IngressBackend {
 // key discarded here and never serialized.
 func newTestCert(t *testing.T, cn string, notAfter time.Time) []byte {
 	t.Helper()
+	return newTestCertSANs(t, cn, notAfter)
+}
+
+// newTestCertSANs is newTestCert with DNS subject alternative names.
+func newTestCertSANs(t *testing.T, cn string, notAfter time.Time, dnsNames ...string) []byte {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -319,6 +325,7 @@ func newTestCert(t *testing.T, cn string, notAfter time.Time) []byte {
 		Subject:      pkix.Name{CommonName: cn},
 		NotBefore:    notAfter.Add(-365 * 24 * time.Hour),
 		NotAfter:     notAfter,
+		DNSNames:     dnsNames,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {

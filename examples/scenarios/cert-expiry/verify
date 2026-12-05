@@ -20,3 +20,7 @@ echo "▸ verify cert-expiry"
 # Next expiry scan is at most --expiry-interval=2m away.
 await_inject cert-expiry 300 'expiry.warning' 'expiring-demo-cert'
 await_finding 180 'category=certs status=degraded' -- health
+# The read path finds it too (#882): scan's stage-2 TLS Secret sweep
+# judges every kubernetes.io/tls Secret in scope, and says nothing in the
+# cluster mounts this one.
+await_finding 120 'kind=edge\.cert_expiring .*name=expiring-demo-cert .*referenced_by=none' -- scan --namespace="$DEMO_NS" --cert-warn=336h

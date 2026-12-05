@@ -337,6 +337,7 @@ func viewCases() []viewCase {
 		{"triage spec", []string{"Secret/prod/api-creds"}, specCmd},
 		{"state edges", []string{wl}, func(v *viewClients) checks.Command { return state.EdgesCommand(stateDeps(v)) }},
 		{"state edges", []string{"--workload=Service/prod/api"}, func(v *viewClients) checks.Command { return state.EdgesCommand(stateDeps(v)) }},
+		{"state edges", []string{"-A"}, func(v *viewClients) checks.Command { return state.EdgesCommand(stateDeps(v)) }},
 		{"state webhooks", nil, func(v *viewClients) checks.Command { return state.WebhooksCommand(stateDeps(v)) }},
 		{"state volumes", nil, func(v *viewClients) checks.Command { return state.VolumesCommand(stateDeps(v)) }},
 		{"state volumes", []string{"--namespace=prod"}, func(v *viewClients) checks.Command { return state.VolumesCommand(stateDeps(v)) }},
@@ -456,7 +457,8 @@ func TestEveryReadPathCommandExitsZeroUnderView(t *testing.T) {
 // reports the gap in its own established form (health's unavailable
 // categories, bundle's skipped= note with the refusals in its head's
 // message, scan's drilldown_skipped= note beside its stages' own
-// records). triage list keeps its skipped= note and, since #584, also
+// records — plus one record for secrets, because stage 2's TLS Secret
+// expiry sweep (#882) is a claim about every certificate in scope). triage list keeps its skipped= note and, since #584, also
 // words each refusal as a record.
 var viewUnread = map[string][]string{
 	"triage list --namespace=prod":                  {"secrets"},
@@ -478,13 +480,19 @@ var viewUnread = map[string][]string{
 		"storageclasses.storage.k8s.io",
 	},
 	"state edges --workload=Service/prod/api": {"ingressclasses.networking.k8s.io", "secrets"},
-	"state webhooks ":                         {"validatingwebhookconfigurations.admissionregistration.k8s.io"},
-	"state volumes ":                          {"persistentvolumes", "volumeattachments.storage.k8s.io", "nodes"},
-	"state volumes --namespace=prod":          {"persistentvolumes", "volumeattachments.storage.k8s.io", "nodes"},
-	"state storage ":                          {"storageclasses.storage.k8s.io", "persistentvolumes"},
-	"stab drain -A":                           {"nodes"},
-	"stab drain --node=n1":                    {"nodes"},
-	"stab scaledown ":                         {"nodes"},
+	"state edges -A": {
+		"ingressclasses.networking.k8s.io", "secrets",
+		"rolebindings.rbac.authorization.k8s.io", "roles.rbac.authorization.k8s.io",
+		"clusterrolebindings.rbac.authorization.k8s.io", "clusterroles.rbac.authorization.k8s.io",
+		"storageclasses.storage.k8s.io",
+	},
+	"state webhooks ":                {"validatingwebhookconfigurations.admissionregistration.k8s.io"},
+	"state volumes ":                 {"persistentvolumes", "volumeattachments.storage.k8s.io", "nodes"},
+	"state volumes --namespace=prod": {"persistentvolumes", "volumeattachments.storage.k8s.io", "nodes"},
+	"state storage ":                 {"storageclasses.storage.k8s.io", "persistentvolumes"},
+	"stab drain -A":                  {"nodes"},
+	"stab drain --node=n1":           {"nodes"},
+	"stab scaledown ":                {"nodes"},
 	"audit all -A": {
 		"nodes",
 		"rolebindings.rbac.authorization.k8s.io", "roles.rbac.authorization.k8s.io",
@@ -502,6 +510,7 @@ var viewUnread = map[string][]string{
 		"validatingwebhookconfigurations.admissionregistration.k8s.io",
 		"persistentvolumes", "volumeattachments.storage.k8s.io", "nodes",
 		"storageclasses.storage.k8s.io", "persistentvolumes",
+		"secrets",
 	},
 }
 

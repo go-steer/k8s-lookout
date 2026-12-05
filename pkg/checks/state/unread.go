@@ -242,6 +242,29 @@ func edgeUnverified(req ListRequirement) string {
 	return "edges that depend on " + req.String() + " not verified"
 }
 
+// sweepEdgeUnverified is edgeUnverified for the target-free sweep
+// (`state edges --namespace=<ns>` / `-A`), which additionally judges
+// every kubernetes.io/tls Secret in scope (#882) — so a refused Secrets
+// List also means that sweep did not run.
+func sweepEdgeUnverified(req ListRequirement) string {
+	if req.Resource == "secrets" {
+		return edgeUnverified(req) + "; the kubernetes.io/tls Secret expiry sweep did not run, so no certificate in scope was judged"
+	}
+	return edgeUnverified(req)
+}
+
+// CertSweepUnverified names, for a composition that runs the
+// target-free sweep (`lookout scan` stage 2), the one gap it reports as
+// a read.unavailable record rather than only as a summary note: a
+// refused Secrets List, which leaves the TLS Secret expiry sweep unrun
+// (#882). Every other requirement returns "".
+func CertSweepUnverified(req ListRequirement) string {
+	if req.Group == "" && req.Resource == "secrets" {
+		return "the kubernetes.io/tls Secret expiry sweep did not run, so no certificate in scope was judged"
+	}
+	return ""
+}
+
 // serviceEdgeUnverified is edgeUnverified for the Service-entry pass,
 // which checks the Service's selector, endpoints, Ingresses and their
 // certificates and nothing workload-scoped — so ConfigMap,

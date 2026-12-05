@@ -100,9 +100,9 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `edge.endpoints_orphaned` | warning | an endpoint targetRef names a pod that no longer exists |
 | `edge.endpoints_unready` | critical, warning | the endpoint ready-count disagrees with the selected pods (stale or lagging slices); critical at zero ready |
 | `edge.backend_missing` | critical | an Ingress backend service, or the port it names, does not exist |
-| `edge.cert_expired` | critical | a TLS certificate's NotAfter is in the past |
-| `edge.cert_expiring` | warning | a TLS certificate expires within --cert-warn |
-| `edge.cert_invalid` | warning | tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls |
+| `edge.cert_expired` | critical, warning | a TLS certificate's NotAfter is in the past (a bundle is judged by its earliest-expiring certificate); warning instead of critical when the target-free TLS Secret sweep finds nothing in the cluster referencing the Secret (referenced_by=none) |
+| `edge.cert_expiring` | warning | a TLS certificate expires within --cert-warn — one a workload or Ingress reaches, or, in the target-free sweep, any kubernetes.io/tls Secret in scope, referenced or not |
+| `edge.cert_invalid` | warning, info | tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret |
 | `edge.rbac_dangling` | warning | a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role |
 
 ## Output fields
@@ -220,9 +220,11 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `service` | the Service a slice, Ingress backend, or StatefulSet serviceName refers to |
 | `pod` | pod named by an orphaned endpoint targetRef |
 | `subject` | TLS certificate subject (CN when set); never key material |
+| `sans` | TLS certificate subject alternative names (DNS, then IP, URI, email), comma-separated, the first 5 then +N more; omitted when the certificate has none |
+| `referenced_by` | on a certificate finding from the target-free TLS Secret sweep: what in the Secret's namespace references it, as \<Kind>/\<name> — workloads by pod template, pods no workload owns, Ingresses by tls — the first 5 then +N more. none = no pod volume, projected volume, env, envFrom or Ingress tls names it (its consumer is outside the cluster, or a Gateway listener, which this pass does not read); unknown = a List those references come from was refused |
 | `not_after` | TLS certificate NotAfter, RFC 3339 |
 | `days_left` | whole days until NotAfter (negative = expired) |
-| `via` | how the broken reference is reached from the workload: mount, ingress, or imagePullSecret |
+| `via` | how the broken reference is reached from the workload: mount, ingress, or imagePullSecret; absent on the TLS Secret sweep's findings, which carry referenced_by instead |
 | `ingress` | Ingress referencing the TLS secret, or the unserved Ingress itself |
 | `host` | Ingress rule host of the broken backend (empty for the default backend) |
 | `path` | Ingress rule path of the broken backend |

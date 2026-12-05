@@ -180,9 +180,9 @@ what it dropped.
 | `edge.endpoints_orphaned` | warning | an endpoint targetRef names a pod that no longer exists |
 | `edge.endpoints_unready` | critical, warning | the endpoint ready-count disagrees with the selected pods (stale or lagging slices); critical at zero ready |
 | `edge.backend_missing` | critical | an Ingress backend service, or the port it names, does not exist |
-| `edge.cert_expired` | critical | a TLS certificate's NotAfter is in the past |
-| `edge.cert_expiring` | warning | a TLS certificate expires within --cert-warn |
-| `edge.cert_invalid` | warning | tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls |
+| `edge.cert_expired` | critical, warning | a TLS certificate's NotAfter is in the past (a bundle is judged by its earliest-expiring certificate); warning instead of critical when the target-free TLS Secret sweep finds nothing in the cluster referencing the Secret (referenced_by=none) |
+| `edge.cert_expiring` | warning | a TLS certificate expires within --cert-warn — one a workload or Ingress reaches, or, in the target-free sweep, any kubernetes.io/tls Secret in scope, referenced or not |
+| `edge.cert_invalid` | warning, info | tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret |
 | `edge.rbac_dangling` | warning | a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role |
 
 ## What `--include` adds

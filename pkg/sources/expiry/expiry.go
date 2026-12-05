@@ -77,7 +77,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"log"
 	"strings"
@@ -95,6 +94,7 @@ import (
 	"github.com/go-steer/k8s-lookout/pkg/certmanager"
 	"github.com/go-steer/k8s-lookout/pkg/engine"
 	"github.com/go-steer/k8s-lookout/pkg/sources"
+	"github.com/go-steer/k8s-lookout/pkg/tlscert"
 )
 
 // Name is the stable source name (§7.2 table) used in the signal
@@ -925,45 +925,14 @@ func certificateFinding(u *unstructured.Unstructured) (f finding, secretName str
 
 // earliestCert parses every CERTIFICATE block in pemBytes and returns
 // the one expiring first (a bundle's countdown is its weakest link).
-// Nil when nothing parses. Mirrors the x509 handling of
-// pkg/checks/state's cert checks — those helpers are package-internal
-// to the read path, so the few lines are restated here rather than
-// exporting an internal of an unrelated package.
-func earliestCert(pemBytes []byte) *x509.Certificate {
-	var earliest *x509.Certificate
-	rest := pemBytes
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return earliest
-		}
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			continue
-		}
-		if earliest == nil || cert.NotAfter.Before(earliest.NotAfter) {
-			earliest = cert
-		}
-	}
-}
+// Nil when nothing parses. The parsing is pkg/tlscert's, shared with
+// the read path's `state edges` certificate checks so the two surfaces
+// cannot judge the same Secret differently (#882).
+func earliestCert(pemBytes []byte) *x509.Certificate { return tlscert.Earliest(pemBytes) }
 
-func subjectOf(cert *x509.Certificate) string {
-	if cn := cert.Subject.CommonName; cn != "" {
-		return cn
-	}
-	return cert.Subject.String()
-}
+func subjectOf(cert *x509.Certificate) string { return tlscert.Subject(cert) }
 
-func issuerOf(cert *x509.Certificate) string {
-	if cn := cert.Issuer.CommonName; cn != "" {
-		return cn
-	}
-	return cert.Issuer.String()
-}
+func issuerOf(cert *x509.Certificate) string { return tlscert.Issuer(cert) }
 
 // jwtExpiry extracts the exp claim from a JWT without validating it —
 // the token is the sentinel's own cluster's, and only the timestamp
