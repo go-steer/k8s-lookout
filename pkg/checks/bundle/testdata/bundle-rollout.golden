@@ -1,0 +1,16 @@
+kind=bundle.target severity=info namespace=prod kind_of_object=Deployment name=keeper workload=Deployment/prod/keeper pods=2 sections=spec,delta,events,edges,radius,logs
+kind=spec.resource severity=info namespace=prod kind_of_object=Deployment name=keeper section=spec replicas=1 selector="app=keeper"
+kind=spec.pod_template severity=info namespace=prod kind_of_object=Deployment name=keeper section=spec image_pull_secrets=vault-pull volumes=creds:secret/vault-creds,conf:configMap/keeper-conf
+kind=spec.container severity=info namespace=prod kind_of_object=Deployment name=keeper section=spec container=keeper image=registry.example.com/keeper:v3 command="python -c \"raise SystemExit(1)\"" args="--hmac [REDACTED] --db-password=[REDACTED] --log-level=debug" mounts=creds:/etc/creds:ro,conf/keeper.yaml:/etc/keeper/keeper.yaml
+kind=pod.crashloop severity=critical namespace=prod kind_of_object=Pod name=keeper-c3-xxxxx reason=CrashLoopBackOff section=delta container=keeper restarts=4 last_state=Error exit_code=1
+kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-c3 section=delta revision=3 current=true images=registry.example.com/keeper:v3 desired=1 ready=0 age=5m changed=keeper:command
+kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-b2 section=delta revision=2 images=registry.example.com/keeper:v3 desired=1 ready=1 age=3h changed=image_pull_secrets,keeper:image
+kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-a1 section=delta revision=1 images=registry.example.com/keeper:v2 desired=0 ready=0 age=3d
+kind=event.normal severity=info namespace=prod kind_of_object=Deployment name=keeper reason=ScalingReplicaSet message="Scaled up replica set keeper-c3 from 0 to 1" section=events first_seen=2026-06-30T23:55:00Z last_seen=2026-06-30T23:55:30Z source=kubelet
+kind=event.normal_summary severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-c3 section=events count=1 reasons=SuccessfulCreate first_seen=2026-06-30T23:55:00Z last_seen=2026-06-30T23:55:30Z
+kind=event.normal_summary severity=info namespace=prod kind_of_object=Pod name=keeper-c3-xxxxx section=events count=16 reasons=Created,Pulled,Scheduled,Started first_seen=2026-06-30T23:55:00Z last_seen=2026-06-30T23:56:30Z
+kind=event.warning severity=warning namespace=prod kind_of_object=Pod name=keeper-c3-xxxxx reason=CrashLoopBackOff message="Back-off restarting failed container keeper" section=events count=12 first_seen=2026-06-30T23:57:00Z last_seen=2026-06-30T23:57:30Z source=kubelet
+kind=radius.neighbor severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-c3 section=radius relation=upstream hop=1
+kind=radius.neighbor severity=info namespace=prod kind_of_object=Pod name=other-0 section=radius relation=lateral hop=2
+kind=radius.healthy severity=info namespace=prod kind_of_object=Deployment name=keeper message="healthy neighbors summarized, not listed; --verbose (MCP verbose=true) lists each" section=radius neighbors=6 kinds=ConfigMap:1,Node:1,ReplicaSet:1,Secret:3
+scanned=20 findings=15 elapsed=100ms

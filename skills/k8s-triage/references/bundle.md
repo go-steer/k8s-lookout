@@ -2,7 +2,7 @@
 
 # lookout bundle
 
-The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads.
+The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes and mounts; delta carries the last revisions for a rollback; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).
 
 MCP tool: `k8s_triage_workload` (MCP profile: `triage`)
 
@@ -22,6 +22,7 @@ MCP tool: `k8s_triage_workload` (MCP profile: `triage`)
 | `--store-cluster` | — | read/write the store for THIS cluster, treating --store as the multi-cluster stem the sentinel was given: --store=/var/lib/lookout/lookout.db --store-cluster=prod-us opens /var/lib/lookout/lookout-prod-us.db (issue #410). Set it only against a sentinel running --clusters/--clusters-from; a single-cluster sentinel writes the literal --store path |
 | `--lists` | all | which cluster resources the List pass reads: 'all' (default), a comma-separated allowlist (pods,deployments), or subtractions (all,-secrets) for a least-privilege posture. Denied or deselected lists degrade to a partial bundle with a skipped= note on the head, never an error. |
 | `--lists-preflight` | — | before listing, SelfSubjectAccessReview each selected resource and drop the denied ones proactively (fewer 403s); falls back to reactive Forbidden-skip if SSAR is not permitted |
+| `--verbose` | — | list every row: one event.normal line per Normal event family instead of one event.normal_summary per object, and one radius.neighbor line per healthy neighbor instead of the radius.healthy summary (the output before #885) |
 
 ## Common flags (every lookout command)
 
@@ -48,10 +49,14 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | Kind | Severity | Claim |
 | --- | --- | --- |
 | `bundle.target` | info | the head record: which workload the bundle is about and which sections follow |
+| `rollout.revision` | info | delta section, Deployment targets: one recent revision of the pod template, from its ReplicaSet, newest first and at most 3 — images, desired/ready replicas, age, and which template fields changed from the revision before (names, never values) |
+| `event.normal_summary` | info | events section, default (not --verbose): one object's routine Normal events folded into one line — summed count, reason names, first/last seen; rollout-relevant Normal reasons (ScalingReplicaSet, Killing, DeploymentRollback, Preempted, TriggeredScaleUp, NotTriggerScaleUp, …) stay expanded as event.normal |
+| `radius.healthy` | info | radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line |
 | `radius.neighbor` | info | one object in the target's neighborhood, with its direction, relation, and hop distance — an enumeration of impact, not a defect |
 | `radius.missing` | warning | a neighbor the graph references but never observed, in a kind the snapshot does watch: the reference is dangling |
 | `spec.resource` | info | the object itself: metadata, owner, and the kind-specific highlights (one per target) |
-| `spec.container` | info | one container of the target: image, resources, ports, probes, env (one per container) |
+| `spec.pod_template` | info | a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, and volumes with the ConfigMap/Secret/PVC each names — references only; omitted when the template sets none |
+| `spec.container` | info | one container of the target: image, command and args, resources, ports, probes, env, mounts (one per container) |
 | `spec.condition` | warning | a status condition of the target that is not in its nominal state |
 | `pod.crashloop` | critical | a container is crash looping |
 | `pod.imagepull` | critical | a container cannot pull its image |
@@ -112,6 +117,16 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `relation` | radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config) |
 | `hop` | radius neighbor's BFS depth from the target (1 = direct edge) |
 | `observed` | unknown on a radius neighbor whose kind the bundle's List pass could not read (skipped= names it): it is referenced, and nothing is claimed about whether it exists |
+| `via` | on a radius ConfigMap/Secret neighbor: how the target's pods reach it — env, envFrom, volume, imagePullSecret, comma-joined when more than one; on an edges finding: how the broken reference is reached from the workload — mount, ingress, or imagePullSecret |
+| `service_account` | pod's service account (a Pod's spec.resource, a controller's spec.pod_template); on a radius or edges imagePullSecret, the ServiceAccount contributing it, when the pod spec does not name it itself; on an RBAC edges finding, the ServiceAccount it is about |
+| `neighbors` | on radius.healthy: how many neighbors were judged healthy and folded into it |
+| `kinds` | on radius.healthy: the folded neighbors by kind, as Kind:count pairs |
+| `reasons` | on event.normal_summary: the Normal reason families folded into it, sorted |
+| `revision` | on rollout.revision: the ReplicaSet's deployment.kubernetes.io/revision |
+| `current` | on rollout.revision: "true" on the newest revision, the one the Deployment is rolling to or running |
+| `images` | on rollout.revision: the revision's container images, in container order |
+| `changed` | on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values |
+| `age` | on a delta finding: how long the abnormal state has persisted; on rollout.revision: time since the ReplicaSet was created |
 | `triage_status` | triage state from the matched §9.4 record (investigating\|triaged\|actioned\|escalated) — present only with --store on merged findings |
 | `triage_root_cause` | the incident agent's root-cause hypothesis, from the matched triage-status record |
 | `triage_action` | the incident agent's paper trail (PRs opened, escalations), from the matched triage-status record |
@@ -121,11 +136,14 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `owner` | controlling owner as Kind/name |
 | `phase` | status.phase, only when abnormal for the kind (zero nominal state) |
 | `node` | node the pod is scheduled on |
-| `service_account` | pod's service account |
-| `volumes` | pod volumes as name:source (source names its referent, never its payload) |
+| `volumes` | pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template |
+| `image_pull_secrets` | the pod spec's imagePullSecrets as Secret names, comma-separated — the ones inherited from the ServiceAccount are not in any spec (state edges checks those) |
 | `container` | container name (one spec.container finding per container) |
 | `init` | "true" when the container is an init container |
 | `image` | container image reference |
+| `command` | the container's command (entrypoint override), space-joined with an element quoted when it holds spaces or quotes; sanitized like env (credential flags and secret-shaped elements are [REDACTED]) and cut at 240 bytes with …; omitted when the image's own entrypoint runs |
+| `args` | the container's args, rendered and sanitized like command |
+| `mounts` | the container's volumeMounts as volume[/subPath]:mountPath[:ro]; the volume's source is in volumes |
 | `requests` | resource requests as sorted k=v pairs |
 | `limits` | resource limits as sorted k=v pairs |
 | `ports` | container or service ports, compact ([name:]port[->target][/proto]) |
@@ -150,7 +168,6 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `restarts` | container restart count |
 | `exit_code` | exit code of the container's last termination |
 | `last_state` | reason of the container's last termination (e.g. OOMKilled) |
-| `age` | how long the abnormal state has persisted |
 | `desired` | desired replica/scheduled count from spec |
 | `ready` | ready count from status |
 | `updated` | updated-to-current-revision count from status |
@@ -219,7 +236,6 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `referenced_by` | on a certificate finding from the target-free TLS Secret sweep: what in the Secret's namespace references it, as <Kind>/<name> — workloads by pod template, pods no workload owns, Ingresses by tls — the first 5 then +N more. none = no pod volume, projected volume, env, envFrom or Ingress tls names it (its consumer is outside the cluster, or a Gateway listener, which this pass does not read); unknown = a List those references come from was refused |
 | `not_after` | TLS certificate NotAfter, RFC 3339 |
 | `days_left` | whole days until NotAfter (negative = expired) |
-| `via` | how the broken reference is reached from the workload: mount, ingress, or imagePullSecret; absent on the TLS Secret sweep's findings, which carry referenced_by instead |
 | `ingress` | Ingress referencing the TLS secret, or the unserved Ingress itself |
 | `host` | Ingress rule host of the broken backend (empty for the default backend) |
 | `path` | Ingress rule path of the broken backend |
@@ -240,5 +256,6 @@ on stderr only), 2 usage.
 ```lookout
 lookout bundle --workload=Deployment/prod/api
 lookout bundle --workload=StatefulSet/db/postgres --since=30m --format=json
+lookout bundle --workload=Deployment/prod/api --verbose
 lookout bundle --incident='{"namespace":"prod","kind_of_object":"Pod","name":"api-6d5f8c-x2v9k"}'
 ```

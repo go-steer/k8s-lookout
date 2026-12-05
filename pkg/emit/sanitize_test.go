@@ -52,6 +52,8 @@ var fixtureMarkers = map[string]string{
 	"deployment template env, credential-named":               "SUPERSECRETVALUE_TPL",
 	"deployment template annotation, credential-named key":    "SUPERSECRETVALUE_TPL_ANNOTATION",
 	"deployment PEM private key under benign env name":        "SUPERSECRETVALUE_PEM",
+	"deployment template args, secret-shaped bare positional": "x9QzSUPERSECRETVALUEposK2pq",
+	"deployment template args, secret-shaped --flag= value":   "x9QzSUPERSECRETVALUEflagK2pq",
 	"configmap base64 value under credential-named key":       "x9QzSUPERSECRETVALUEb64K2pq",
 	"configmap hex value under credential-named key":          "5ec4e7abad1dea5ec4e7abad1dea5ec4e7",
 	"configmap bearer token by shape":                         "SUPERSECRETVALUE_BEARER",
@@ -233,6 +235,17 @@ func TestSanitizeSurvivors(t *testing.T) {
 	} {
 		if !strings.Contains(secret, want) {
 			t.Errorf("secret masking: %q missing from sanitized Secret:\n%s", want, secret)
+		}
+	}
+
+	deploy := string(sanitizeFixture(t, "deployment.yaml"))
+	for _, want := range []string{
+		"/opt/App2/bin/RunServer",       // path-shaped command survives the argv shape rule
+		"--signing-material=[REDACTED]", // flag name survives, value masked
+		"--log-level=debug",             // benign flag untouched
+	} {
+		if !strings.Contains(deploy, want) {
+			t.Errorf("argv masking: %q missing from sanitized Deployment:\n%s", want, deploy)
 		}
 	}
 

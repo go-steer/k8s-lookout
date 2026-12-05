@@ -2,7 +2,7 @@
 
 # lookout triage list
 
-List what EXISTS in a namespace — kubectl get across every kind at once, one line per object, leading with the <Kind>/<namespace>/<name> target the other read tools take. The first call for a namespace you have not enumerated: the health scans report only what is abnormal and name nothing when a namespace is clean, so they cannot tell you what is in one. An inventory, not a diagnosis — never guess an object's name, list the namespace.
+List what EXISTS in a namespace — kubectl get across every kind at once, one line per object, leading with the <Kind>/<namespace>/<name> target the other read tools take. The first call for a namespace you have not enumerated: the health scans report only what is abnormal and name nothing when a namespace is clean, so they cannot tell you what is in one. An inventory, not a diagnosis — never guess an object's name, list the namespace. Called with neither kinds nor a namespace it answers with counts per namespace and kind instead of rows: pick the namespace from those, then list it (verbose forces rows).
 
 MCP tool: `k8s_list_resources` (MCP profile: `triage`)
 
@@ -15,7 +15,8 @@ MCP tool: `k8s_list_resources` (MCP profile: `triage`)
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--kinds` | — | comma-separated resource kinds to list, spelled as kubectl spells them (pods, deploy, certificates.cert-manager.io); empty lists the default set — deployments,statefulsets,daemonsets,cronjobs,jobs,pods,services,endpoints,ingresses,configmaps,secrets,persistentvolumeclaims,horizontalpodautoscalers,poddisruptionbudgets,serviceaccounts,networkpolicies,resourcequotas,limitranges — which is every namespaced kind an incident normally involves EXCEPT replicasets (one per Deployment revision; ask for them explicitly) |
-| `--max` | 500 | stop after this many objects; the summary line reports how many were left out (pass --kinds to narrow instead) |
+| `--max` | 500 | stop after this many rows (objects, or count rows in the whole-cluster default); the summary line reports how many were left out (pass --kinds to narrow instead) |
+| `--verbose` | — | one row per object even when neither --kinds nor --namespace narrows the listing; without it such a whole-cluster call returns one count row per namespace and kind (the output before #885 was always per object) |
 
 ## Common flags (every lookout command)
 
@@ -42,6 +43,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | Kind | Severity | Claim |
 | --- | --- | --- |
 | `inventory.object` | info | one object in scope, rendered as kubectl's default columns for its kind — an aggregated `kubectl get`, so every row is emitted, healthy or not |
+| `inventory.count` | info | a whole-cluster listing with neither --kinds nor --namespace (and no --verbose): how many objects of one kind one namespace holds, instead of a row per object — narrow by namespace or kind for the rows |
 | `read.unavailable` | info | a resource this command reads was refused (RBAC forbidden, e.g. Nodes, Secrets or RBAC objects under the built-in view role) or is not served, so the checks that need it did not run and their silence is not a clean bill; everything else was still verified. The message names the refused verb and resource, whether it is cluster-scoped, whether the built-in view role grants it, and the grant that fixes it; resource= carries the refused resource as resource[.group] — an explicit degradation record, never silence (§11) |
 
 ## Output fields
@@ -88,7 +90,9 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `version` | a Node's kubelet version |
 | `age` | time since metadata.creationTimestamp, kubectl-style (45s, 3h20m, 12d) |
 | `kinds` | summary-line note: how many kinds the listing covered |
-| `truncated` | summary-line note: how many objects --max left out; they are the LAST kinds of the listing, which is ordered workloads → routing → configuration for this reason |
+| `count` | on inventory.count: how many objects of kind_of_object the namespace holds |
+| `counts_only` | summary-line note: "true" when the listing was scoped by neither --kinds nor --namespace, so it returned one inventory.count row per namespace and kind instead of one inventory.object per object; pass either (or --verbose) for the rows |
+| `truncated` | summary-line note: how many rows --max left out — objects, which are the LAST kinds of the listing (ordered workloads → routing → configuration for this reason), or count rows, which are the last namespaces alphabetically |
 | `skipped` | summary-line note: kinds that could not be listed and why, as <Kind>:<reason> (forbidden = the caller may not list it, so its absence from the output is a blind spot, not a fact; each forbidden kind also gets a read.unavailable record naming the grant that fixes it) |
 | `namespace_absent` | summary-line note: "true" when the listing was empty because the namespace does not exist, which an empty listing alone cannot distinguish from an empty namespace |
 | `addons_detected` | summary-line note: well-known cluster add-ons detected from listed objects under -A (cert-manager, config-connector, gatekeeper, gmp, istio, keda) |
@@ -106,6 +110,7 @@ on stderr only), 2 usage.
 ## Examples
 
 ```lookout
+lookout triage list
 lookout triage list --namespace=storefront
 lookout triage list --namespace=prod --kinds=pods,services,endpoints
 lookout triage list --namespace=prod --kinds=replicasets

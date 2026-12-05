@@ -77,8 +77,10 @@ func DeltaObjectsFor(obj any, pods []*corev1.Pod) delta.Objects {
 }
 
 // EventFindings lists bounded Kubernetes Events matching wl and its owned
-// subtree for the bundle's events section.
+// subtree for the bundle's events section. It renders every family one
+// line each — the CLI's --verbose form; the CLI and MCP default folds
+// routine Normal events per object (#885).
 func EventFindings(ctx context.Context, client kubernetes.Interface, snap *graph.Snapshot, id graph.NodeID, wl emit.WorkloadRef, since time.Duration, now time.Time) ([]emit.Finding, error) {
-	fs, _, err := bundleEvents(ctx, client, snap, id, wl, since, now)
+	fs, _, err := bundleEvents(ctx, client, snap, id, wl, since, now, false)
 	return fs, err
 }

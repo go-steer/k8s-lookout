@@ -1,7 +1,10 @@
 # Deployment: proves the walk reaches pod-template positions (env and
 # annotations under spec.template) and that a PEM private key under a
 # credential-free env name is masked by shape alone — surgically, the
-# surrounding prose survives.
+# surrounding prose survives. The template's command/args carry key
+# material under flag names no credential word marks (#881): a bare
+# positional after --hmac and the value of --signing-material=, both
+# masked on shape; the path-shaped command survives.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,6 +31,13 @@ spec:
       containers:
         - name: api
           image: registry.example.com/payments:v1.2.3
+          command:
+            - /opt/App2/bin/RunServer
+          args:
+            - --hmac
+            - x9QzSUPERSECRETVALUEposK2pq
+            - --signing-material=x9QzSUPERSECRETVALUEflagK2pq
+            - --log-level=debug
           env:
             - name: SIGNING_KEY
               value: SUPERSECRETVALUE_TPL

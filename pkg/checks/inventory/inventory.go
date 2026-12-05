@@ -135,16 +135,19 @@ func newCommand(deps Deps, now func() time.Time) checks.Command {
 		MCPName:                 "k8s_list_resources",
 		MCPProfiles:             []string{"triage"},
 		InapplicableCommonFlags: []string{"workload"},
-		Summary:                 "List what EXISTS in a namespace — kubectl get across every kind at once, one line per object, leading with the <Kind>/<namespace>/<name> target the other read tools take. The first call for a namespace you have not enumerated: the health scans report only what is abnormal and name nothing when a namespace is clean, so they cannot tell you what is in one. An inventory, not a diagnosis — never guess an object's name, list the namespace.",
+		Summary:                 "List what EXISTS in a namespace — kubectl get across every kind at once, one line per object, leading with the <Kind>/<namespace>/<name> target the other read tools take. The first call for a namespace you have not enumerated: the health scans report only what is abnormal and name nothing when a namespace is clean, so they cannot tell you what is in one. An inventory, not a diagnosis — never guess an object's name, list the namespace. Called with neither kinds nor a namespace it answers with counts per namespace and kind instead of rows: pick the namespace from those, then list it (verbose forces rows).",
 		Flags: []emit.FlagSpec{
 			{Name: "kinds", Type: emit.FlagString, Default: "",
 				Help: "comma-separated resource kinds to list, spelled as kubectl spells them (pods, deploy, certificates.cert-manager.io); " +
 					"empty lists the default set — " + strings.Join(defaultKinds, ",") + " — which is every namespaced kind an incident normally involves EXCEPT replicasets (one per Deployment revision; ask for them explicitly)"},
 			{Name: "max", Type: emit.FlagInt, Default: strconv.Itoa(defaultMax),
-				Help: "stop after this many objects; the summary line reports how many were left out (pass --kinds to narrow instead)"},
+				Help: "stop after this many rows (objects, or count rows in the whole-cluster default); the summary line reports how many were left out (pass --kinds to narrow instead)"},
+			{Name: "verbose", Type: emit.FlagBool, Default: "false",
+				Help: "one row per object even when neither --kinds nor --namespace narrows the listing; without it such a whole-cluster call returns one count row per namespace and kind (the output before #885 was always per object)"},
 		},
 		Kinds: []checks.KindField{
 			checks.Kind("inventory.object", "one object in scope, rendered as kubectl's default columns for its kind — an aggregated `kubectl get`, so every row is emitted, healthy or not", emit.SeverityInfo),
+			checks.Kind(kindInventoryCount, "a whole-cluster listing with neither --kinds nor --namespace (and no --verbose): how many objects of one kind one namespace holds, instead of a row per object — narrow by namespace or kind for the rows", emit.SeverityInfo),
 			checks.UnreadKind(),
 		},
 		Output: append([]checks.OutputField{
@@ -186,12 +189,15 @@ func newCommand(deps Deps, now func() time.Time) checks.Command {
 			{Name: "version", Doc: "a Node's kubelet version"},
 			{Name: "age", Doc: "time since metadata.creationTimestamp, kubectl-style (45s, 3h20m, 12d)"},
 			{Name: "kinds", Doc: "summary-line note: how many kinds the listing covered"},
-			{Name: "truncated", Doc: "summary-line note: how many objects --max left out; they are the LAST kinds of the listing, which is ordered workloads → routing → configuration for this reason"},
+			{Name: "count", Doc: "on inventory.count: how many objects of kind_of_object the namespace holds"},
+			{Name: "counts_only", Doc: "summary-line note: \"true\" when the listing was scoped by neither --kinds nor --namespace, so it returned one inventory.count row per namespace and kind instead of one inventory.object per object; pass either (or --verbose) for the rows"},
+			{Name: "truncated", Doc: "summary-line note: how many rows --max left out — objects, which are the LAST kinds of the listing (ordered workloads → routing → configuration for this reason), or count rows, which are the last namespaces alphabetically"},
 			{Name: "skipped", Doc: "summary-line note: kinds that could not be listed and why, as <Kind>:<reason> (forbidden = the caller may not list it, so its absence from the output is a blind spot, not a fact; each forbidden kind also gets a read.unavailable record naming the grant that fixes it)"},
 			{Name: "namespace_absent", Doc: "summary-line note: \"true\" when the listing was empty because the namespace does not exist, which an empty listing alone cannot distinguish from an empty namespace"},
 			{Name: "addons_detected", Doc: "summary-line note: well-known cluster add-ons detected from listed objects under -A (cert-manager, config-connector, gatekeeper, gmp, istio, keda)"},
 		}, checks.UnreadFields()...),
 		Examples: []string{
+			"lookout triage list",
 			"lookout triage list --namespace=storefront",
 			"lookout triage list --namespace=prod --kinds=pods,services,endpoints",
 			"lookout triage list --namespace=prod --kinds=replicasets",
@@ -235,9 +241,16 @@ func (l *lister) run(ctx context.Context, inv emit.Invocation) (int, error) {
 	}
 
 	tokens := defaultKinds
-	if raw := strings.TrimSpace(inv.Flags.String("kinds")); raw != "" {
-		tokens = strings.Split(raw, ",")
+	rawKinds := strings.TrimSpace(inv.Flags.String("kinds"))
+	if rawKinds != "" {
+		tokens = strings.Split(rawKinds, ",")
 	}
+	// #885: a call narrowed by neither kind nor namespace is asking
+	// "what is in this cluster", and 130 rows of kubectl get is a poor
+	// answer to that — the eval's whole-cluster listings were 94%
+	// inventory.object. Counts per namespace and kind answer it, and
+	// name the namespace to narrow to; --verbose keeps the rows.
+	countsOnly := ns == "" && rawKinds == "" && !inv.Flags.Bool("verbose")
 	kinds, err := resolve(ctx, l.deps, tokens)
 	if err != nil {
 		return 0, err
@@ -360,15 +373,25 @@ func (l *lister) run(ctx context.Context, inv emit.Invocation) (int, error) {
 		}
 	}
 
-	shown := objects
-	if len(shown) > maxObjects {
-		shown = shown[:maxObjects]
-		if err := inv.Out.Note("truncated", strconv.Itoa(len(objects)-maxObjects)); err != nil {
+	rows := make([]emit.Finding, 0, len(objects))
+	if countsOnly {
+		if err := inv.Out.Note("counts_only", "true"); err != nil {
 			return 0, err
 		}
+		rows = countRows(objects, kinds)
+	} else {
+		for _, o := range objects {
+			rows = append(rows, o.finding())
+		}
 	}
-	for _, o := range shown {
-		if err := inv.Out.Emit(o.finding()); err != nil {
+	if len(rows) > maxObjects {
+		if err := inv.Out.Note("truncated", strconv.Itoa(len(rows)-maxObjects)); err != nil {
+			return 0, err
+		}
+		rows = rows[:maxObjects]
+	}
+	for _, f := range rows {
+		if err := inv.Out.Emit(f); err != nil {
 			return 0, err
 		}
 	}
@@ -480,6 +503,59 @@ func (o object) finding() emit.Finding {
 		Name:         o.name,
 		Details:      o.details,
 	}
+}
+
+// kindInventoryCount is the whole-cluster default's row (#885).
+const kindInventoryCount = "inventory.count"
+
+// countRows folds objects into one inventory.count per (namespace,
+// kind): namespaces alphabetically, kinds in listing order within
+// each, so a namespace reads as one block — the shape that answers
+// "where is the thing I am looking for" and names the --namespace to
+// narrow to. Like inventory.object it withholds judgement: a count,
+// never a health verdict.
+func countRows(objects []object, kinds []kindSpec) []emit.Finding {
+	rank := map[string]int{}
+	for i, k := range kinds {
+		if _, ok := rank[k.kind]; !ok {
+			rank[k.kind] = i
+		}
+	}
+	type key struct{ namespace, kind string }
+	counts := map[key]int{}
+	var keys []key
+	for _, o := range objects {
+		k := key{o.namespace, o.kind}
+		if counts[k] == 0 {
+			keys = append(keys, k)
+		}
+		counts[k]++
+	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		if keys[i].namespace != keys[j].namespace {
+			return keys[i].namespace < keys[j].namespace
+		}
+		ri, iok := rank[keys[i].kind]
+		rj, jok := rank[keys[j].kind]
+		if iok != jok {
+			return iok
+		}
+		if ri != rj {
+			return ri < rj
+		}
+		return keys[i].kind < keys[j].kind
+	})
+	out := make([]emit.Finding, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, emit.Finding{
+			Kind:         kindInventoryCount,
+			Severity:     emit.SeverityInfo,
+			Namespace:    k.namespace,
+			KindOfObject: k.kind,
+			Details:      []emit.Field{{Key: "count", Value: strconv.Itoa(counts[k])}},
+		})
+	}
+	return out
 }
 
 // listKind pages one kind's List call chain and returns its projected

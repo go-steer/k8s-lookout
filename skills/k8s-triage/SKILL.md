@@ -91,9 +91,11 @@ kind=bundle.target severity=info namespace=prod kind_of_object=Deployment name=a
 kind=pod.imagepull severity=critical namespace=prod kind_of_object=Pod name=api-7c9d8-bbbbb reason=ImagePullBackOff message="Back-off pulling image \"registry.example.com/api:v3-typo\"" section=delta container=api image=registry.example.com/api:v3-typo
 kind=edge.missing_key severity=critical namespace=prod kind_of_object=ConfigMap name=app-config reason=CreateContainerConfigError message="key log.level not found in configmap app-config (env LOG_LEVEL in container api)" section=edges workload=Deployment/prod/api container=api env=LOG_LEVEL key=log.level pods=2
 kind=radius.neighbor severity=info namespace=prod kind_of_object=Service name=api section=radius relation=upstream hop=1
+kind=radius.neighbor severity=info namespace=prod kind_of_object=ConfigMap name=app-config section=radius relation=downstream hop=1 via=env
+kind=radius.healthy severity=info namespace=prod kind_of_object=Deployment name=api message="healthy neighbors summarized, not listed; --verbose (MCP verbose=true) lists each" section=radius neighbors=2 kinds=EndpointSlice:1,Node:1
 kind=log.template severity=warning namespace=prod kind_of_object=Pod name=api-7c9d8-aaaaa section=logs template="ERROR config key log.level missing, using default" count=1 level=error first_seen=2026-07-01T08:00:02Z last_seen=2026-07-01T08:00:02Z
 …
-scanned=12 findings=15 elapsed=100ms
+scanned=12 findings=14 elapsed=100ms
 ```
 
 Read it in this order: `bundle.target` (the head line — what was targeted,
@@ -101,12 +103,44 @@ which sections follow), then critical `delta`/`edges` findings (usually the
 root cause is here), then `logs` templates for the application's own words,
 then `radius` for what else is affected.
 
+What the spec section answers without a `kubectl get -o yaml`: each
+`spec.container` carries `command` and `args` (sanitized like env — a
+credential flag or a secret-shaped argument reads `[REDACTED]`) and its
+`mounts`; `spec.pod_template` names the ServiceAccount, the
+`image_pull_secrets` and every volume's ConfigMap/Secret/PVC. For a
+Deployment, the delta section ends with up to three `rollout.revision`
+lines, newest first — the second one's `images` is what a rollback
+restores, and `changed=` on the first names the template fields that
+differ (`keeper:command`, `keeper:image`, `volumes`, …; names, never
+values):
+
+```lookout-golden
+kind=spec.container severity=info namespace=prod kind_of_object=Deployment name=keeper section=spec container=keeper image=registry.example.com/keeper:v3 command="python -c \"raise SystemExit(1)\"" args="--hmac [REDACTED] --db-password=[REDACTED] --log-level=debug" mounts=creds:/etc/creds:ro,conf/keeper.yaml:/etc/keeper/keeper.yaml
+kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-c3 section=delta revision=3 current=true images=registry.example.com/keeper:v3 desired=1 ready=0 age=5m changed=keeper:command
+kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-b2 section=delta revision=2 images=registry.example.com/keeper:v3 desired=1 ready=1 age=3h changed=image_pull_secrets,keeper:image
+```
+
+**The default bundle is compact; `--verbose` (MCP `verbose=true`) is the
+full listing.** Routine Normal events (Scheduled, Pulled, Created,
+Started, …) fold into one `event.normal_summary` per object with the
+reason names and a summed count; the rollout-relevant ones
+(ScalingReplicaSet, Killing, DeploymentRollback, Preempted,
+TriggeredScaleUp, NotTriggerScaleUp, …) and every warning stay one line
+each. Radius neighbors whose own status says healthy — and that no delta
+or edges finding names — fold into one `radius.healthy` count by kind;
+anything unhealthy or unjudgeable (a pending co-tenant, a cordoned node,
+an Ingress, a NetworkPolicy) stays a `radius.neighbor` line, and
+ConfigMap/Secret neighbors say how they are reached (`via=` `env`,
+`envFrom`, `volume` or `imagePullSecret`, with `service_account=` when
+the pull secret comes from the ServiceAccount). Ask for `--verbose` when the question is
+the neighborhood itself, e.g. "which Secrets does this workload touch".
+
 **Go direct when the question is already narrow** — each command is also an
 MCP tool with the same payload:
 
 | You are asking | Run | Notes |
 | --- | --- | --- |
-| what is even *in* this namespace? | `lookout triage list --namespace=prod` | kubectl get across every kind at once, one line per object, each leading with the `<Kind>/<namespace>/<name>` target every other command takes — run it before you guess an object's name, and to catch what is *missing* (a workload with no Service, a Service with no Endpoints) |
+| what is even *in* this namespace? | `lookout triage list --namespace=prod` | kubectl get across every kind at once, one line per object, each leading with the `<Kind>/<namespace>/<name>` target every other command takes — run it before you guess an object's name, and to catch what is *missing* (a workload with no Service, a Service with no Endpoints). With neither `--namespace` nor `--kinds` it returns `inventory.count` rows (objects per namespace and kind) instead — pick the namespace from those, then list it; `--verbose` forces one row per object |
 | anything wrong in this cluster / namespace? | `lookout triage delta` | whole cluster by default; `--namespace=X` to scope; `--only=pods,nodes,pdb,system,quota,hpa` to trim classes |
 | what is this container actually logging? | `lookout triage logs --workload=Deployment/prod/api --since=30m` | Drain-clustered templates with counts, not raw lines; `--previous` reads what a crashed container said before it died |
 | is its config/dependency wiring broken? | `lookout state edges --workload=Deployment/prod/api` | verifies ConfigMap/Secret keys, Service selectors + endpoints, Ingress backends, RBAC refs, TLS expiry — emits only broken edges (`lookout state edges -A` or `--namespace=prod` sweeps every workload in scope, plus every `kubernetes.io/tls` Secret for expiry, referenced or not, with `referenced_by=` saying what uses it) |
@@ -254,8 +288,10 @@ Ingresses — user-facing impact), `lateral` shares a node/config/volume
 (`shared=` names the shared object — co-tenant collateral), `downstream`
 is what the target depends on. `hop` is graph distance (1 = direct
 edge); `radius.missing` warns about referenced-but-absent objects. The
-`radius` section of `bundle` is the same data, one hop shallower — go
-direct to `triage radius` when impact is the question.
+`radius` section of `bundle` is the same data, one hop shallower, with
+its healthy neighbors folded into one `radius.healthy` line unless you
+pass `--verbose` — go direct to `triage radius` when impact is the
+question.
 
 ## Confirming a network hypothesis (`net probe`)
 

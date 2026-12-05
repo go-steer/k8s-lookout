@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-steer/k8s-lookout/pkg/emit"
 )
@@ -65,7 +66,11 @@ func specFindings(kind string, t specTarget, u map[string]any) []emit.Finding {
 		containers = containerFindings(head, subMap(u, "spec"))
 	case "Deployment", "ReplicaSet", "StatefulSet", "DaemonSet":
 		head.Details = append(head.Details, workloadDetails(u)...)
-		containers = containerFindings(head, subMap(u, "spec", "template", "spec"))
+		podSpec := subMap(u, "spec", "template", "spec")
+		if tpl, ok := podTemplateFinding(head, podSpec); ok {
+			containers = append(containers, tpl)
+		}
+		containers = append(containers, containerFindings(head, podSpec)...)
 	case "Service":
 		head.Details = append(head.Details, serviceDetails(u)...)
 	case "ConfigMap":
@@ -152,7 +157,64 @@ func podDetails(u map[string]any) []emit.Field {
 		}
 	}
 	add("volumes", strings.Join(vols, ","))
+	add("image_pull_secrets", pullSecretNames(spec))
 	return out
+}
+
+// podTemplateFinding is the pod-level half of a workload controller's
+// template (#881): the ServiceAccount, the imagePullSecrets, and the
+// volumes with their sources — the pod-spec fields a Pod's own head
+// finding carries (podDetails) and a controller's head, which
+// describes the controller, does not. References only: a volume
+// names its ConfigMap/Secret/PVC, an imagePullSecret is a Secret
+// name, and neither payload is ever read. Omitted when the template
+// sets none of them (zero nominal state); per-container mounts ride
+// on each spec.container finding, next to the container they belong
+// to.
+func podTemplateFinding(head emit.Finding, podSpec map[string]any) (emit.Finding, bool) {
+	var details []emit.Field
+	add := func(key, val string) {
+		if val != "" {
+			details = append(details, emit.Field{Key: key, Value: val})
+		}
+	}
+	add("service_account", str(podSpec, "serviceAccountName"))
+	add("image_pull_secrets", pullSecretNames(podSpec))
+	var vols []string
+	for _, v := range subSlice(podSpec, "volumes") {
+		if vm, ok := v.(map[string]any); ok {
+			vols = append(vols, str(vm, "name")+":"+volumeSource(vm))
+		}
+	}
+	add("volumes", strings.Join(vols, ","))
+	if len(details) == 0 {
+		return emit.Finding{}, false
+	}
+	return emit.Finding{
+		Kind:         "spec.pod_template",
+		Severity:     emit.SeverityInfo,
+		Namespace:    head.Namespace,
+		KindOfObject: head.KindOfObject,
+		Name:         head.Name,
+		Details:      details,
+	}, true
+}
+
+// pullSecretNames renders spec.imagePullSecrets as Secret names, in
+// spec order. Only the pod spec's own list: the ones a pod inherits
+// from its ServiceAccount are merged in by the kubelet at pull time
+// and appear in no spec (`state edges` and the bundle's radius
+// section read the ServiceAccount for those).
+func pullSecretNames(podSpec map[string]any) string {
+	var names []string
+	for _, r := range subSlice(podSpec, "imagePullSecrets") {
+		if rm, ok := r.(map[string]any); ok {
+			if n := str(rm, "name"); n != "" {
+				names = append(names, n)
+			}
+		}
+	}
+	return strings.Join(names, ",")
 }
 
 // volumeSource names a volume's source and referent — the name of a
@@ -219,6 +281,8 @@ func containerDetails(c map[string]any, init bool) []emit.Field {
 		add("init", "true")
 	}
 	add("image", str(c, "image"))
+	add("command", argvSummary(subSlice(c, "command")))
+	add("args", argvSummary(subSlice(c, "args")))
 	res := subMap(c, "resources")
 	add("requests", sortedKV(subMap(res, "requests")))
 	add("limits", sortedKV(subMap(res, "limits")))
@@ -233,7 +297,61 @@ func containerDetails(c map[string]any, init bool) []emit.Field {
 	add("readiness", probeSummary(subMap(c, "readinessProbe")))
 	add("env", envSummary(subSlice(c, "env")))
 	add("env_from", envFromSummary(subSlice(c, "envFrom")))
+	add("mounts", mountsSummary(subSlice(c, "volumeMounts")))
 	return out
+}
+
+// maxArgv bounds one rendered command or args value. A container
+// whose command is an inline script (`sh -c '<forty lines>'`) would
+// otherwise put the whole script on one finding; the head of it —
+// the interpreter and the first statements — is what says what the
+// container runs.
+const maxArgv = 240
+
+// argvSummary renders a command or args list as one shell-like line:
+// elements joined by spaces, an element quoted when it is empty or
+// holds whitespace or quotes (so `python -c "raise SystemExit(1)"`
+// reads as the three words it is), truncated at maxArgv with "…".
+// The list arrives already sanitized — credential flags, two-element
+// `--token <value>` pairs and secret-shaped elements are masked
+// before rendering (emit.SanitizeUnstructured), and the Writer masks
+// the rendered line once more on emit.
+func argvSummary(argv []any) string {
+	parts := make([]string, 0, len(argv))
+	for _, a := range argv {
+		s, ok := a.(string)
+		if !ok {
+			continue
+		}
+		if s == "" || strings.ContainsAny(s, " \t\n\"'") {
+			s = strconv.Quote(s)
+		}
+		parts = append(parts, s)
+	}
+	return truncateRunes(strings.Join(parts, " "), maxArgv)
+}
+
+// mountsSummary renders a container's volumeMounts as
+// volume[/subPath]:mountPath[:ro] — which volume (named in the pod
+// spec's volumes, where its source lives) lands where.
+func mountsSummary(mounts []any) string {
+	var out []string
+	for _, m := range mounts {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		s := str(mm, "name")
+		if sub := str(mm, "subPath"); sub != "" {
+			s += "/" + sub
+		}
+		s += ":" + str(mm, "mountPath")
+		if ro, _ := mm["readOnly"].(bool); ro {
+			s += ":ro"
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, ",")
 }
 
 func containerPort(pm map[string]any) string {
@@ -727,6 +845,18 @@ func sortedKV(m map[string]any) string {
 		parts = append(parts, k+"="+scalarString(m[k]))
 	}
 	return strings.Join(parts, ",")
+}
+
+// truncateRunes is truncate without splitting a multi-byte rune.
+func truncateRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func truncate(s string, n int) string {

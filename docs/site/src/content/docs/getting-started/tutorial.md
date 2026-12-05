@@ -131,7 +131,7 @@ kind=bundle.target severity=info namespace=lookout-demo kind_of_object=Deploymen
 kind=spec.container severity=info namespace=lookout-demo kind_of_object=Deployment name=worker section=spec container=worker image=python:3.12-alpine requests="cpu=10m,memory=32Mi" limits="cpu=100m,memory=64Mi"
 kind=spec.condition severity=warning namespace=lookout-demo kind_of_object=Deployment name=worker reason=MinimumReplicasUnavailable message="Deployment does not have minimum availability." section=spec condition="Available=False" since=2026-07-31T12:10:45Z
 kind=workload.rollout severity=critical namespace=lookout-demo kind_of_object=Deployment name=worker reason=RolloutIncomplete section=delta desired=1 ready=0 updated=1 available=0
-kind=radius.neighbor severity=info kind_of_object=Node name=lookout-examples-worker2 section=radius relation=downstream hop=1
+kind=radius.healthy severity=info namespace=lookout-demo kind_of_object=Deployment name=worker message="healthy neighbors summarized, not listed; --verbose (MCP verbose=true) lists each" section=radius neighbors=1 kinds=Node:1
 scanned=158 findings=13 elapsed=154ms
 ```
 

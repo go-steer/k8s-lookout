@@ -43,7 +43,8 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | Kind | Severity | Claim |
 | --- | --- | --- |
 | `spec.resource` | info | the object itself: metadata, owner, and the kind-specific highlights (one per target) |
-| `spec.container` | info | one container of the target: image, resources, ports, probes, env (one per container) |
+| `spec.pod_template` | info | a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, and volumes with the ConfigMap/Secret/PVC each names — references only; omitted when the template sets none |
+| `spec.container` | info | one container of the target: image, command and args, resources, ports, probes, env, mounts (one per container) |
 | `spec.condition` | warning | a status condition of the target that is not in its nominal state |
 | `read.unavailable` | info | a resource this command reads was refused (RBAC forbidden, e.g. Nodes, Secrets or RBAC objects under the built-in view role) or is not served, so the checks that need it did not run and their silence is not a clean bill; everything else was still verified. The message names the refused verb and resource, whether it is cluster-scoped, whether the built-in view role grants it, and the grant that fixes it; resource= carries the refused resource as resource[.group] — an explicit degradation record, never silence (§11) |
 
@@ -57,11 +58,15 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `owner` | controlling owner as Kind/name |
 | `phase` | status.phase, only when abnormal for the kind (zero nominal state) |
 | `node` | node the pod is scheduled on |
-| `service_account` | pod's service account |
-| `volumes` | pod volumes as name:source (source names its referent, never its payload) |
+| `service_account` | pod's service account (a Pod's spec.resource, a controller's spec.pod_template) |
+| `volumes` | pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template |
+| `image_pull_secrets` | the pod spec's imagePullSecrets as Secret names, comma-separated — the ones inherited from the ServiceAccount are not in any spec (state edges checks those) |
 | `container` | container name (one spec.container finding per container) |
 | `init` | "true" when the container is an init container |
 | `image` | container image reference |
+| `command` | the container's command (entrypoint override), space-joined with an element quoted when it holds spaces or quotes; sanitized like env (credential flags and secret-shaped elements are [REDACTED]) and cut at 240 bytes with …; omitted when the image's own entrypoint runs |
+| `args` | the container's args, rendered and sanitized like command |
+| `mounts` | the container's volumeMounts as volume[/subPath]:mountPath[:ro]; the volume's source is in volumes |
 | `requests` | resource requests as sorted k=v pairs |
 | `limits` | resource limits as sorted k=v pairs |
 | `ports` | container or service ports, compact ([name:]port[->target][/proto]) |
