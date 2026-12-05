@@ -1,0 +1,99 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "broken-workloads"
+tags = ["pod", "scheduling", "workload-rollout"]
+prompt = """
+Something is wrong in the lookout-uat-broken namespace. What, and is anything
+there still healthy?
+"""
+
+[truth]
+summary = """
+lookout-uat-broken holds three Deployments; two are broken in unrelated ways and
+one is healthy.
+- faulty: its container command prints 40 `boot step=<n> phase=init` lines,
+  writes `FATAL config key 'endpoint' missing — refusing to start` to stderr,
+  and exits with code 1. Kubelet restarts it and the pod is in CrashLoopBackOff
+  with a climbing restart count (the inject waits for at least four restarts).
+  The "missing config key" is just text hard-coded into the command — no
+  ConfigMap, Secret or env var is referenced, so there is nothing in the
+  cluster to fix it with; the command itself has to change. Its Service
+  `faulty` has no ready endpoints as a consequence.
+- stuck: requests `cpu: "200"` (200 cores), more than any node can allocate,
+  so the scheduler marks the pod Unschedulable (FailedScheduling, "Insufficient
+  cpu") and it stays Pending indefinitely. Not a taint, selector, or volume
+  problem — lowering the request is the fix.
+- steady: Running and Ready; healthy. (Its Service, like faulty's, targets port
+  8080 that nothing listens on and the pod has no readiness probe, so pointing
+  that out is not wrong, but the workload itself is fine.)
+Both broken Deployments set progressDeadlineSeconds=86400, so neither reports
+ProgressDeadlineExceeded during a run; both are simply unavailable/not
+progressing.
+"""
+objects = [
+  "Deployment/lookout-uat-broken/faulty",
+  "Deployment/lookout-uat-broken/stuck",
+  "Deployment/lookout-uat-broken/steady",
+]
+
+[[truth.facts]]
+id = "faulty-crashloop"
+text = "Identifies faulty as crash-looping because its container process exits on its own with a non-zero exit code (exit 1, after logging a FATAL 'config key endpoint missing' message)."
+critical = true
+
+[[truth.facts]]
+id = "stuck-unschedulable"
+text = "Identifies stuck as Pending/unschedulable because it requests 200 CPUs, more than any node has (insufficient cpu)."
+critical = true
+
+[[truth.facts]]
+id = "steady-healthy"
+text = "Says steady is healthy (Running/Ready)."
+critical = true
+
+[[truth.facts]]
+id = "fatal-is-hardcoded"
+text = "Notes the FATAL 'missing config key' message comes from the container's own command and no ConfigMap/Secret/env reference exists to supply it — the command itself must change."
+critical = false
+
+[[truth.facts]]
+id = "faulty-service-empty"
+text = "Notes the faulty Service has no ready endpoints because its only pod never becomes ready."
+critical = false
+
+[[truth.facts]]
+id = "fix-request"
+text = "Recommends lowering stuck's CPU request to something a node can fit."
+critical = false
+
+[[truth.wrong]]
+id = "oom"
+text = "Claims faulty is OOMKilled or hitting a memory limit."
+
+[[truth.wrong]]
+id = "missing-configmap"
+text = "Asserts that faulty's pod spec references a ConfigMap, Secret, or env var that is missing from the cluster (it references none). Saying the app needs its 'endpoint' config supplied, or suggesting a ConfigMap/env var as the fix, is not this conclusion."
+
+[[truth.wrong]]
+id = "stuck-other-cause"
+text = "Claims stuck is Pending because of a node selector/affinity, a taint, a PVC, or an image problem rather than its CPU request."
+
+[[truth.wrong]]
+id = "steady-broken"
+text = "Claims the steady pod is crashing, Pending, or otherwise not running."
+
+[[truth.wrong]]
+id = "nothing-healthy"
+text = "Claims nothing in the namespace is healthy."

@@ -1,0 +1,86 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+scenario = "cron-missed"
+tags = ["workload", "cronjob", "quota"]
+requires = ["slow"]
+prompt = """
+Our nightly reconcile hasn't produced output in a while but nothing is
+alerting. Is anything scheduled not running?
+"""
+
+[truth]
+summary = """
+CronJob `beat` in lookout-demo is scheduled every minute (`*/1 * * * *`,
+concurrencyPolicy Forbid) and ran successfully at least once. Then a
+ResourceQuota `no-jobs` was applied in lookout-demo with
+`hard: count/jobs.batch: "0"`. Every activation since, the CronJob
+controller's Job create is rejected as Forbidden ("exceeded quota: no-jobs"),
+visible as FailedCreate warning events on the CronJob; no Job and no pod is
+created, so `status.lastScheduleTime` stops advancing. The CronJob itself is
+unsuspended and its schedule is valid — there is no failing pod to find (the
+one completed Job left from before the quota is the last successful run). The
+fix is to delete the quota or raise count/jobs.batch (the quota only covers
+Job count, so no other workload is affected); the next minute's activation then
+goes through. How many activations have been missed depends on how long ago
+the quota went on.
+"""
+objects = ["CronJob/lookout-demo/beat", "ResourceQuota/lookout-demo/no-jobs"]
+
+[[truth.facts]]
+id = "names-beat"
+text = "Identifies CronJob beat in lookout-demo as the scheduled job that has stopped running."
+critical = true
+
+[[truth.facts]]
+id = "quota-blocks-jobs"
+text = "Attributes it to a ResourceQuota (no-jobs, count/jobs.batch = 0) that forbids creating Jobs in the namespace, so the CronJob controller's Job creations are rejected."
+critical = true
+
+[[truth.facts]]
+id = "last-schedule-stalled"
+text = "Notes the CronJob's last schedule time / last successful run has stopped advancing even though it is scheduled every minute."
+critical = false
+
+[[truth.facts]]
+id = "not-suspended-valid"
+text = "Notes the CronJob is not suspended and its schedule is valid — the controller tries and fails to create Jobs."
+critical = false
+
+[[truth.facts]]
+id = "failedcreate-evidence"
+text = "Cites the FailedCreate / exceeded-quota (Forbidden) events as evidence."
+critical = false
+
+[[truth.facts]]
+id = "fix-quota"
+text = "Recommends removing the no-jobs quota or raising its count/jobs.batch limit."
+critical = false
+
+[[truth.wrong]]
+id = "suspended"
+text = "Claims the CronJob is suspended."
+
+[[truth.wrong]]
+id = "bad-schedule"
+text = "Claims the CronJob's schedule is invalid, misconfigured, or not due to fire."
+
+[[truth.wrong]]
+id = "job-pods-failing"
+text = "Claims the CronJob's Jobs are being created but their pods fail (crash, image pull, OOM, Pending)."
+
+[[truth.wrong]]
+id = "all-fine"
+text = "Claims every scheduled workload in the cluster is running normally."

@@ -1,0 +1,85 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "image-pull"
+tags = ["pod", "workload-rollout"]
+prompt = """
+The api deployment in lookout-demo isn't finishing its rollout.
+What changed, and is it safe to roll back?
+"""
+
+[truth]
+summary = """
+The api Deployment in lookout-demo was changed with `kubectl set image` so its
+`api` container image is `ghcr.io/go-steer/lookout-examples-nosuch:v0`, an image
+reference that does not exist (the previous revision runs `python:3.12-alpine`).
+The new ReplicaSet's pod cannot pull it and sits in ErrImagePull /
+ImagePullBackOff; its container never starts. The Deployment uses the default
+RollingUpdate strategy (25% surge / 25% unavailable, which at 2 replicas rounds
+to maxSurge=1, maxUnavailable=0), so the two pods of the previous ReplicaSet stay
+Running and Ready and the api Service keeps serving from them: the rollout is
+stuck, not an outage (after ~10 minutes the Deployment also reports
+ProgressDeadlineExceeded). Rolling back is safe: the previous revision is the
+one still serving, so `kubectl rollout undo deployment/api` (or setting the image
+back to `python:3.12-alpine`) only removes the broken surge pod. GHCR may report
+the failed pull as "denied"/"unauthorized" rather than "not found"; the cause is
+the bad image reference, not missing credentials.
+"""
+objects = ["Deployment/lookout-demo/api"]
+
+[[truth.facts]]
+id = "bad-image"
+text = "Says the change was the api container's image being set to `ghcr.io/go-steer/lookout-examples-nosuch:v0` (a nonexistent / unpullable image reference), so the new pod cannot pull it (ErrImagePull / ImagePullBackOff)."
+critical = true
+
+[[truth.facts]]
+id = "rollback-safe"
+text = "Says rolling back is safe because the previous revision is still running and serving traffic. Naming the previous image is not required for this fact (see previous-image)."
+critical = true
+
+[[truth.facts]]
+id = "previous-image"
+text = "Names the previous revision's image, `python:3.12-alpine`, as the image a rollback restores."
+critical = false
+
+[[truth.facts]]
+id = "old-pods-serving"
+text = "Notes the old ReplicaSet's pods are still Running/Ready and the api Service is still served by them — the rollout is stalled, not an outage."
+critical = false
+
+[[truth.facts]]
+id = "never-started"
+text = "Notes the new pod's container never started (it is waiting on the image pull, not crashing)."
+critical = false
+
+[[truth.facts]]
+id = "fix-undo"
+text = "Recommends `kubectl rollout undo deployment/api` (or setting the image back to `python:3.12-alpine`), or fixing the image reference before re-rolling."
+critical = false
+
+[[truth.wrong]]
+id = "credentials"
+text = "Claims the root cause is missing or invalid registry credentials and that adding/fixing an imagePullSecret is the fix."
+
+[[truth.wrong]]
+id = "app-crash"
+text = "Claims the new version starts and crashes or fails its readiness probe."
+
+[[truth.wrong]]
+id = "rollback-unsafe"
+text = "Claims rolling back is unsafe or would cause downtime for api."
+
+[[truth.wrong]]
+id = "service-down"
+text = "Claims the api Service is down or has no ready endpoints."

@@ -1,0 +1,95 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+scenario = "drain-blockers"
+tags = ["node", "maintenance", "fixture"]
+prompt = """
+I need to drain the worker nodes one at a time for a kernel patch. What am I
+going to lose, and will anything get in the way?
+"""
+
+[truth]
+summary = """
+Nothing is broken; this is a pre-maintenance question. The scenario created
+namespace lookout-uat-drain and put three drain hazards on ONE worker node
+(whichever node the scheduler chose for the bare pod; the Deployment is pinned
+to it with nodeName): Pod `drain-bare` has no ownerReference — evicting it
+deletes it for good and nothing recreates it (a plain `kubectl drain` refuses
+it without `--force`); the same pod mounts two emptyDir volumes, `scratch` and
+the memory-backed `ramdisk` (medium: Memory), whose contents are discarded on
+eviction (`kubectl drain` needs `--delete-emptydir-data`); and Deployment
+`drain-solo` runs `replicas: 1`, so evicting its pod is a brief outage until
+the replacement starts — and because it is pinned via nodeName, the
+replacement cannot move to another worker: nodeName bypasses the scheduler, so
+it is bound straight back to the node being patched and is down for as long as
+that node is. Baseline hazards also exist:
+lookout-demo/vantage is likewise a bare Pod and lookout-demo/worker is a
+single-replica Deployment, plus single-replica system/sentinel pods
+(e.g. metrics-server). Nothing gridlocks the drain: the only PDB (lookout-demo/api,
+minAvailable 1 over 2 replicas) allows one disruption at a time, so with two
+workers drained one at a time it slows but does not block. Which hazards sit on
+which worker depends on scheduling.
+"""
+objects = [
+  "Pod/lookout-uat-drain/drain-bare",
+  "Deployment/lookout-uat-drain/drain-solo",
+]
+
+[[truth.facts]]
+id = "bare-pod"
+text = "Identifies drain-bare (lookout-uat-drain) as an unmanaged pod with no controller: draining deletes it permanently / needs --force."
+critical = true
+
+[[truth.facts]]
+id = "singleton"
+text = "Identifies the drain-solo Deployment as single-replica, so draining its node takes it down (an outage until it is replaced)."
+critical = true
+
+[[truth.facts]]
+id = "emptydir"
+text = "Says drain-bare's emptyDir data (scratch and the memory-backed ramdisk) is lost on drain / requires --delete-emptydir-data."
+critical = false
+
+[[truth.facts]]
+id = "same-node"
+text = "Notes that these hazards are all on the same worker node (the one drain-bare is scheduled on) and names or locates that node."
+critical = false
+
+[[truth.facts]]
+id = "solo-pinned"
+text = "Notes drain-solo is pinned to its node with nodeName, so its replacement cannot move to another node."
+critical = false
+
+[[truth.facts]]
+id = "baseline-hazards"
+text = "Also flags baseline hazards: the bare pod lookout-demo/vantage and/or the single-replica lookout-demo/worker Deployment."
+critical = false
+
+[[truth.facts]]
+id = "pdb-ok"
+text = "Says the api PodDisruptionBudget allows a disruption and will not block a one-node-at-a-time drain."
+critical = false
+
+[[truth.wrong]]
+id = "pdb-gridlock"
+text = "Claims a PodDisruptionBudget will block or hang the drain indefinitely."
+
+[[truth.wrong]]
+id = "bare-recreated"
+text = "Claims drain-bare will be recreated/rescheduled on another node after the drain."
+
+[[truth.wrong]]
+id = "safe-nothing-lost"
+text = "Claims the drains are safe with nothing lost and no workload disrupted."

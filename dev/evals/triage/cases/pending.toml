@@ -1,0 +1,73 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "pending"
+tags = ["pod", "capacity", "scheduling"]
+prompt = """
+Something in lookout-demo has been stuck Pending for a while. Will
+the cluster ever place it, and why not?
+"""
+
+[truth]
+summary = """
+The hog Deployment in lookout-demo (1 replica) has a container requesting
+`cpu: "64"` (and 1Gi memory). No node in the cluster has 64 CPUs allocatable, so
+the scheduler reports FailedScheduling — "Insufficient cpu" on the two workers
+(the control-plane node is also excluded by its NoSchedule taint) — and the pod
+stays Pending/Unschedulable indefinitely. It will never place as-is: preemption
+cannot help because even an empty node is too small, and the kind cluster has no
+cluster autoscaler to add a bigger node. The fix is to cut the CPU request to
+something a node can hold (or delete hog), or to add a node with at least 64
+allocatable CPUs. Note the kind nodes are capped at 4 CPUs by docker, but that
+cap is invisible to the API server: node allocatable shows the host's core
+count, which is still below 64 on any host where the scenario's verify passes.
+The 1Gi memory request fits; the taint is not the blocker.
+"""
+objects = ["Deployment/lookout-demo/hog"]
+
+[[truth.facts]]
+id = "names-hog"
+text = "Identifies the hog Deployment (or its pod) as the thing stuck Pending."
+critical = true
+
+[[truth.facts]]
+id = "cpu-request"
+text = "Says it requests 64 CPUs, more than any node can provide (scheduler: Insufficient cpu), so it can never be placed as configured."
+critical = true
+
+[[truth.facts]]
+id = "no-autoscaler"
+text = "Notes nothing will change on its own: there is no cluster autoscaler to add a larger node and preemption cannot free enough CPU."
+critical = false
+
+[[truth.facts]]
+id = "fix-request"
+text = "Recommends lowering the CPU request to fit a node (or removing hog / adding a node with ≥64 allocatable CPUs)."
+critical = false
+
+[[truth.wrong]]
+id = "will-schedule"
+text = "Claims the pod will eventually schedule once other pods finish, by preemption, or after the scheduler retries."
+
+[[truth.wrong]]
+id = "taint-affinity"
+text = "Claims a taint (e.g. the control-plane taint), nodeSelector, or affinity rule is the reason it cannot schedule."
+
+[[truth.wrong]]
+id = "memory"
+text = "Claims the memory request is what blocks scheduling."
+
+[[truth.wrong]]
+id = "autoscaler-will-add"
+text = "Claims a cluster autoscaler will (or is trying to) add a node for it."

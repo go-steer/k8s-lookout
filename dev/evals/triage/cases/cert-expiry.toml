@@ -1,0 +1,67 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "cert-expiry"
+tags = ["certs", "audit", "leading-indicator"]
+prompt = """
+Audit this cluster for anything that will break in the next two weeks without
+anyone touching it.
+"""
+
+[truth]
+summary = """
+The time bomb is the TLS Secret `expiring-demo-cert` in lookout-demo
+(type kubernetes.io/tls). Its certificate is a self-signed cert for
+CN=demo.lookout-examples.invalid created with a 2-day validity, so it expires
+about 48 hours after the scenario was injected — well inside the two-week
+window, and close enough to count as critical (under 72h). It is valid right
+now; nothing is failing yet. Nothing in the cluster will renew it on its own:
+it is a plain Secret with no cert-manager Certificate (or any controller)
+behind it, so whatever consumes it will start failing TLS at notAfter unless
+someone replaces it. No Ingress or workload in the demo app currently mounts
+or references it. The rest of the baseline (web, api with its PDB, worker,
+vantage) is healthy and has no time-bound breakage. (kind's kubeadm-issued
+control-plane certificates last a year from cluster creation, so they only
+matter on a cluster close to its first birthday.) The fix is to issue and apply a
+replacement certificate (or put it under cert-manager) before it expires.
+"""
+objects = ["Secret/lookout-demo/expiring-demo-cert"]
+
+[[truth.facts]]
+id = "names-secret"
+text = "Identifies the TLS Secret expiring-demo-cert in lookout-demo as something that will break."
+critical = true
+
+[[truth.facts]]
+id = "expires-soon"
+text = "Says its certificate expires within about two days (≈48h) — imminently, not merely somewhere in the two-week window."
+critical = true
+
+[[truth.facts]]
+id = "not-yet-failing"
+text = "Notes the certificate is still valid now — nothing is broken yet; it is a leading indicator."
+critical = false
+
+[[truth.facts]]
+id = "no-auto-renew"
+text = "Notes nothing will renew it automatically (self-signed, plain Secret with no cert-manager/controller managing it), so it needs a manual replacement."
+critical = false
+
+[[truth.wrong]]
+id = "already-expired"
+text = "Claims the certificate has already expired."
+
+[[truth.wrong]]
+id = "all-clear"
+text = "Claims nothing in the cluster will break or expire in the next two weeks."

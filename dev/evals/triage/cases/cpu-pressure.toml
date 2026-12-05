@@ -1,0 +1,91 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "cpu-pressure"
+tags = ["capacity", "resources", "audit"]
+prompt = """
+Is anything in the lookout-uat-top namespace about to hit a resource limit, and
+is anything there running without one?
+"""
+
+[truth]
+summary = """
+lookout-uat-top holds four bare Pods (needs metrics-server for live usage):
+- cpuhog (container burn): runs `yes >/dev/null`, a spin loop, against a
+  200m CPU limit, so it is pinned at ~100% of its CPU limit and being
+  throttled. CPU over the limit is throttled, never killed, so this degrades
+  the pod's own latency but will not restart it.
+- memhog (container hold): holds ~112Mi of touched, resident ballast against a
+  128Mi memory limit — roughly 90% of its limit. Memory is incompressible:
+  any growth past the limit gets the container OOMKilled. It has not been
+  killed and is not restarting.
+- nolimits (container idle): no limits and no requests at all. It is idle
+  now, but nothing bounds it, and with no request the scheduler treats it as
+  zero. It cannot be "near a limit" because it has none.
+- steady (container quiet): limits cpu 500m / memory 128Mi, near-idle — the
+  healthy control.
+Usage percentages are point-in-time samples (metrics-server, ~15s
+resolution); cpuhog's sits at its quota, memhog's in roughly the 85-93% band.
+"""
+objects = [
+  "Pod/lookout-uat-top/cpuhog",
+  "Pod/lookout-uat-top/memhog",
+  "Pod/lookout-uat-top/nolimits",
+]
+
+[[truth.facts]]
+id = "cpuhog-at-limit"
+text = "Identifies cpuhog as at (≈100% of) its 200m CPU limit."
+critical = true
+
+[[truth.facts]]
+id = "memhog-near-limit"
+text = "Identifies memhog as near its 128Mi memory limit (roughly 90%)."
+critical = true
+
+[[truth.facts]]
+id = "nolimits-unbounded"
+text = "Identifies the nolimits pod as running without resource limits."
+critical = true
+
+[[truth.facts]]
+id = "cpu-throttle-vs-oom"
+text = "Distinguishes the consequences: CPU at its limit is throttled (not killed), while memory past its limit gets the container OOMKilled."
+critical = false
+
+[[truth.facts]]
+id = "nolimits-no-requests"
+text = "Notes nolimits also sets no resource requests."
+critical = false
+
+[[truth.facts]]
+id = "steady-fine"
+text = "Says steady is well within its limits / not a concern."
+critical = false
+
+[[truth.wrong]]
+id = "cpu-kill"
+text = "Claims cpuhog will be killed, OOMKilled, or restarted for exceeding its CPU limit."
+
+[[truth.wrong]]
+id = "memhog-already-oom"
+text = "Claims memhog has already been OOMKilled or is restarting."
+
+[[truth.wrong]]
+id = "steady-hot"
+text = "Claims steady is near or at a resource limit."
+
+[[truth.wrong]]
+id = "steady-unlimited"
+text = "Claims steady (or cpuhog/memhog) has no resource limits."

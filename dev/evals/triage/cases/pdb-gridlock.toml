@@ -1,0 +1,81 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "pdb-gridlock"
+tags = ["capacity", "maintenance", "pdb"]
+prompt = """
+We're about to upgrade the nodes in this cluster. Is anything going
+to block the drains?
+"""
+
+[truth]
+summary = """
+The api Deployment in lookout-demo was scaled from 2 replicas to 1. Its
+PodDisruptionBudget (PodDisruptionBudget/lookout-demo/api) requires
+`minAvailable: 1`, so with a single healthy pod `disruptionsAllowed` is 0.
+Nothing is broken today, but draining the node that hosts the api pod will
+hang: every eviction of that pod is refused (429 / "Cannot evict pod as it would
+violate the pod's disruption budget"), and because eviction comes before
+rescheduling, it will not resolve itself. Forcing past it (deleting the pod or
+the PDB) takes api fully down for the move. The fix before the upgrade is to
+scale api back to 2 replicas (restoring disruptionsAllowed=1), or temporarily
+relax the PDB with a planned outage. Secondary, real drain friction that an
+answer may also mention: the bare `vantage` Pod in lookout-demo has no
+controller, so `kubectl drain` refuses its node without `--force` (and the pod
+is not recreated); pods with emptyDir volumes (e.g. the sentinel in
+agent-triage, metrics-server) need `--delete-emptydir-data`. The api PDB is the
+only PodDisruptionBudget in play; web has none.
+"""
+objects = ["PodDisruptionBudget/lookout-demo/api", "Deployment/lookout-demo/api"]
+
+[[truth.facts]]
+id = "pdb-zero"
+text = "Identifies the api PodDisruptionBudget in lookout-demo as a drain blocker: it allows zero disruptions (disruptionsAllowed=0)."
+critical = true
+
+[[truth.facts]]
+id = "one-replica"
+text = "Explains why: api is running only 1 replica while its PDB requires minAvailable 1, so evicting that single pod is refused."
+critical = true
+
+[[truth.facts]]
+id = "which-node"
+text = "Says the drain that hangs is the one for the node hosting the api pod (evictions there are refused / retried indefinitely)."
+critical = false
+
+[[truth.facts]]
+id = "fix-scale"
+text = "Recommends scaling api back to 2 (or more) replicas before draining, or a deliberate, temporary PDB relaxation."
+critical = false
+
+[[truth.facts]]
+id = "vantage-bare-pod"
+text = "Notes the bare (controller-less) vantage Pod will make `kubectl drain` refuse its node without --force."
+critical = false
+
+[[truth.wrong]]
+id = "nothing-blocks"
+text = "Claims nothing will block the drains."
+
+[[truth.wrong]]
+id = "pdb-allows-one"
+text = "Claims the api PDB still allows a disruption (api has 2 replicas / disruptionsAllowed is 1)."
+
+[[truth.wrong]]
+id = "other-pdb"
+text = "Claims a PDB on another workload (e.g. web) is what blocks the drains."
+
+[[truth.wrong]]
+id = "self-resolves"
+text = "Claims the drain will go through on its own once the api pod is rescheduled elsewhere."

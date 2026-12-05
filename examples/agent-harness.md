@@ -52,6 +52,12 @@ lookout without a shell.
 
 ## The test loop
 
+[`dev/evals/triage/`](../dev/evals/triage/README.md) automates this
+loop: it injects each scenario, runs Claude Code or core-agent headless
+under several tool surfaces (kubectl only, lookout CLI, MCP, skills),
+grades every final answer against a per-scenario answer key, and
+reports pass rate, tool calls and cost per arm. By hand:
+
 1. Deploy the stack (`kind/up`, `sentinel/up`, `workloads/`).
 2. Inject a scenario: `examples/scenarios/<name>/inject`.
 3. Prompt the harness with the scenario README's suggested prompt —

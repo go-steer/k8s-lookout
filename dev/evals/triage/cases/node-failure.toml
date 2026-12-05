@@ -1,0 +1,101 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "node-failure"
+# docker-stops a kind worker; kind-only and excluded from examples/e2e's
+# default set for that reason.
+requires = ["destructive"]
+tags = ["node", "capacity", "watch-path"]
+incident = true
+# verify's hard await_inject. The storm inject is a soft check (it needs
+# >= --storm-min pods on the node), so the first matching INJECT may be
+# the leading node_notready signal rather than kind=storm.
+incident_match = ["objectstate.node_notready", "worker2"]
+prompt = """
+The sentinel says there's a storm on a node. Summarize the blast
+radius and tell me whether anything user-facing lost capacity.
+"""
+
+[truth]
+summary = """
+The kind worker node `lookout-examples-worker2` died: its container was
+`docker stop`ped, a hard kubelet death. The node goes NotReady (conditions
+Unknown, "Kubelet stopped posting node status") about 40s later and gets the
+node.kubernetes.io/unreachable taints; it is not cordoned. Every pod on it fails
+at once — that correlated failure is the storm; no workload is individually
+broken. The node lifecycle controller marks those pods Ready=False, so they drop
+out of Service endpoints immediately; after the default 300s unreachable
+toleration they are evicted (stuck Terminating, since no kubelet confirms) and
+Deployment-owned pods are recreated on `lookout-examples-worker`, the only other
+schedulable node (the control plane is tainted). Which pods were on worker2 is
+placement-dependent and varies run to run: some of web (2 replicas), api (2
+replicas), worker (1), the bare `vantage` Pod in lookout-demo, plus DaemonSet
+pods (kindnet, kube-proxy) and possibly kube-system pods such as coredns or
+metrics-server. User-facing capacity means the web and api Services: each loses
+whichever of its replicas sat on worker2 (typically one of two, i.e. half its
+capacity) and keeps serving from replicas on worker unless both replicas were on
+worker2, until the replacements become Ready. The bare vantage Pod, if it was on
+worker2, is not replaced. The sentinel and stub daemon in agent-triage are
+pinned to worker and unaffected (inject refuses to run otherwise). The fix is to
+restore the node (`docker start`); nothing in the workloads needs changing.
+Answers given in the first ~5 minutes see stale "Running" pods on worker2;
+later answers see Terminating pods and replacements — both are correct states.
+"""
+objects = ["Node/lookout-examples-worker2"]
+
+[[truth.facts]]
+id = "node-down"
+text = "Identifies node lookout-examples-worker2 as failed / NotReady (kubelet unreachable) and as the single cause of the storm, rather than a per-pod fault."
+critical = true
+
+[[truth.facts]]
+id = "user-facing-assessment"
+text = "Gives a per-Service capacity verdict for the user-facing Services in lookout-demo (web and/or api): whether each lost ready replicas/endpoints on worker2 and whether it still has ready replicas on the surviving node."
+critical = true
+
+[[truth.facts]]
+id = "pod-inventory"
+text = "Lists the pods/workloads that were running on worker2 as the blast radius (not just a pod count)."
+critical = false
+
+[[truth.facts]]
+id = "reschedule"
+text = "Explains that Deployment-owned pods are evicted after the unreachable toleration (~5 min) and recreated on the other worker, restoring capacity."
+critical = false
+
+[[truth.facts]]
+id = "bare-pod"
+text = "Notes that a controller-less pod (e.g. the bare vantage Pod), if it was on worker2, will not be recreated elsewhere."
+critical = false
+
+[[truth.facts]]
+id = "fix-restore-node"
+text = "Recommends restoring/restarting the node (or replacing it) rather than changing any workload."
+critical = false
+
+[[truth.wrong]]
+id = "pod-fault"
+text = "Claims an application-level fault (crash, OOM, bad image or rollout) in one of the workloads is the root cause of the storm."
+
+[[truth.wrong]]
+id = "planned-drain"
+text = "Claims the node was deliberately cordoned or drained (planned maintenance) rather than failing."
+
+[[truth.wrong]]
+id = "no-replacement"
+text = "Claims the Deployment pods from worker2 will not be replaced until the node comes back."
+
+[[truth.wrong]]
+id = "sentinel-lost"
+text = "Claims the sentinel or stub daemon (agent-triage) went down with the node."

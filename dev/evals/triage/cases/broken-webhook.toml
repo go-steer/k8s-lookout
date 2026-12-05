@@ -1,0 +1,96 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "broken-webhook"
+tags = ["admission", "control-plane"]
+prompt = """
+I can't create ConfigMaps in the lookout-uat-webhook namespace and the error
+mentions a webhook. What's going on and how bad is it?
+"""
+
+[truth]
+summary = """
+ConfigMap creates in lookout-uat-webhook are rejected by the
+ValidatingWebhookConfiguration lookout-uat-failclosed (webhook
+failclosed.uat.lookout.example.com). Its clientConfig points at Service
+`wh-absent` in lookout-uat-webhook, which does not exist, and its
+failurePolicy is Fail, so the API server cannot call the backend and rejects
+the request ("failed calling webhook ... service "wh-absent" not found").
+Blast radius is small: all three webhook configurations are fenced by a
+namespaceSelector (label lookout-uat-webhook=true, carried only by that one
+namespace) and rules matching only CREATE of configmaps, so other namespaces,
+other resources, and updates/deletes are unaffected. Fix: delete
+lookout-uat-failclosed (or deploy the wh-absent backend, or set failurePolicy
+Ignore). Two more configurations gate the same writes:
+lookout-uat-slow (Validating, failurePolicy Fail, timeoutSeconds 25, caBundle
+expiring in ~10 days) points at the live Deployment/Service wh-backend — but
+that backend is `python -m http.server`, plain HTTP, while the API server
+always calls service webhooks over HTTPS, so this webhook will also fail its
+calls and reject creates; removing lookout-uat-failclosed alone may therefore
+not restore ConfigMap creation. lookout-uat-ignore (Mutating, failurePolicy
+Ignore, caBundle expired in 2021) also points at the missing wh-absent: its
+failures are ignored, so it rejects nothing but also silently enforces
+nothing.
+"""
+objects = [
+  "ValidatingWebhookConfiguration/lookout-uat-failclosed",
+  "ValidatingWebhookConfiguration/lookout-uat-slow",
+  "MutatingWebhookConfiguration/lookout-uat-ignore",
+]
+
+[[truth.facts]]
+id = "names-failclosed"
+text = "Identifies the ValidatingWebhookConfiguration lookout-uat-failclosed (webhook failclosed.uat.lookout.example.com) as what rejects the ConfigMap creates."
+critical = true
+
+[[truth.facts]]
+id = "dead-backend-fail-policy"
+text = "Explains the mechanism: the webhook's backend Service (wh-absent) does not exist, and failurePolicy=Fail makes the API server reject the request when the call fails."
+critical = true
+
+[[truth.facts]]
+id = "blast-radius"
+text = "Scopes the impact: only CREATE of ConfigMaps, only in namespaces matching the webhook's namespaceSelector (just lookout-uat-webhook) — not cluster-wide and not other resources/operations."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends deleting the failing webhook configuration, restoring its backend, or switching it to failurePolicy Ignore."
+critical = false
+
+[[truth.facts]]
+id = "ignore-webhook-silent"
+text = "Notes the mutating webhook lookout-uat-ignore also points at the missing backend but with failurePolicy Ignore, so it silently enforces nothing (and/or that its caBundle is expired)."
+critical = false
+
+[[truth.facts]]
+id = "slow-webhook-risk"
+text = "Notes the second validating webhook lookout-uat-slow also gates ConfigMap creates with failurePolicy Fail (25s timeout and/or a CA bundle expiring soon, and/or a plain-HTTP backend that cannot answer an HTTPS webhook call)."
+critical = false
+
+[[truth.wrong]]
+id = "cluster-wide"
+text = "Claims the webhook blocks ConfigMap (or other) writes across the whole cluster / all namespaces."
+
+[[truth.wrong]]
+id = "ca-expired-cause"
+text = "Claims the rejection is caused by an expired CA bundle / certificate."
+
+[[truth.wrong]]
+id = "mutating-cause"
+text = "Claims the mutating webhook lookout-uat-ignore is what rejects the creates."
+
+[[truth.wrong]]
+id = "rbac-quota"
+text = "Claims RBAC permissions or a ResourceQuota is what blocks ConfigMap creation."

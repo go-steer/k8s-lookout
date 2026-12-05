@@ -1,0 +1,69 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "crashloop"
+tags = ["pod", "workload-rollout"]
+prompt = """
+Something keeps restarting in the lookout-demo namespace — find it and tell me why.
+"""
+
+[truth]
+summary = """
+The worker Deployment in lookout-demo was patched so its container command is
+`python -c "import time; time.sleep(2); raise SystemExit(1)"`: the process exits
+with code 1 about two seconds after starting, so kubelet restarts it and the new
+pod sits in CrashLoopBackOff with a climbing restart count. It is an application
+exit, not a resource or image problem. Because the Deployment rolls out with
+maxSurge, the previous worker pod (old ReplicaSet, the long-running tick loop)
+is still Running; the rollout is stuck on the new revision. The fix is to revert
+the command change (e.g. `kubectl rollout undo deployment/worker`).
+"""
+objects = ["Deployment/lookout-demo/worker"]
+
+[[truth.facts]]
+id = "names-worker"
+text = "Identifies the worker Deployment (or its pods) as the thing that keeps restarting."
+critical = true
+
+[[truth.facts]]
+id = "exit-nonzero"
+text = "Says the container's process exits on its own with a non-zero exit code (exit code 1 / SystemExit(1)) shortly after start — an application exit, not a kill."
+critical = true
+
+[[truth.facts]]
+id = "command-change"
+text = "Ties the failure to a recent change of the container command (the patched `python -c ... SystemExit(1)` command / new ReplicaSet revision)."
+critical = false
+
+[[truth.facts]]
+id = "old-pod-running"
+text = "Notes the rollout is stuck: the previous worker pod from the old ReplicaSet is still Running while the new one crashloops."
+critical = false
+
+[[truth.facts]]
+id = "fix-revert"
+text = "Recommends reverting the command change / rolling back the Deployment."
+critical = false
+
+[[truth.wrong]]
+id = "oom"
+text = "Claims the container is OOMKilled or hitting its memory limit."
+
+[[truth.wrong]]
+id = "probe-kill"
+text = "Claims a liveness/readiness probe failure is what kills or restarts the container."
+
+[[truth.wrong]]
+id = "image-problem"
+text = "Claims an image pull or bad image is the cause."

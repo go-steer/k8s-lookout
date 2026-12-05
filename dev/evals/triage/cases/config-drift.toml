@@ -1,0 +1,94 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+scenario = "config-drift"
+tags = ["gitops", "drift", "audit"]
+prompt = """
+Has anyone edited anything in lookout-uat-drift outside of GitOps?
+"""
+
+[truth]
+summary = """
+Yes, two of the three Deployments in lookout-uat-drift were edited out of band.
+All three (drift-hot, drift-cold, drift-clean) were created by server-side
+apply with field manager `argocd-controller` — the GitOps controller's
+managedFields entry — at replicas: 0, so no pods run. Then:
+- drift-hot: an Update by field manager `kubectl-edit` changed the container
+  image from python:3.12-alpine to python:3.11-alpine. This is the high-impact
+  edit: what would run no longer matches what is declared. The edit was a JSON
+  merge patch of the containers list, which replaces the list wholesale, so it
+  also dropped the container's `command` and resource requests from the live
+  spec — they are no longer present, compared with the identical siblings.
+- drift-cold: an Update by field manager `kubectl-patch` changed
+  terminationGracePeriodSeconds from 30 to 45. Low impact.
+- drift-clean: untouched; every spec field is still owned by argocd-controller.
+The evidence is metadata.managedFields: those fields are owned by kubectl-edit
+/ kubectl-patch (operation Update) instead of argocd-controller. Manager names
+identify the tool, not a person — attributing the edit to a human needs the
+API server audit log. replicas: 0 is part of the GitOps-applied spec, not a
+manual scale-down. kube-controller-manager also appears in managedFields (it
+writes status and the revision annotation); that is normal controller
+bookkeeping, not an out-of-band spec edit. The next real reconcile would
+revert both edits.
+"""
+objects = [
+  "Deployment/lookout-uat-drift/drift-hot",
+  "Deployment/lookout-uat-drift/drift-cold",
+]
+
+[[truth.facts]]
+id = "hot-image"
+text = "Identifies drift-hot as edited outside GitOps: its container image was changed (to python:3.11-alpine) by a non-GitOps manager (kubectl-edit)."
+critical = true
+
+[[truth.facts]]
+id = "cold-grace"
+text = "Identifies drift-cold as edited outside GitOps: its terminationGracePeriodSeconds was changed (to 45) by a non-GitOps manager (kubectl-patch)."
+critical = true
+
+[[truth.facts]]
+id = "clean-untouched"
+text = "Says drift-clean was not edited outside GitOps."
+critical = false
+
+[[truth.facts]]
+id = "managed-fields-evidence"
+text = "Grounds the answer in managedFields ownership — the fields are owned by kubectl-edit / kubectl-patch rather than the GitOps manager argocd-controller."
+critical = false
+
+[[truth.facts]]
+id = "severity-split"
+text = "Rates the image change as the more serious drift (running vs declared image diverge) and the grace-period change as minor."
+critical = false
+
+[[truth.facts]]
+id = "tool-not-person"
+text = "Notes the manager names identify a tool (kubectl), not who made the edit; identifying the person needs audit logs."
+critical = false
+
+[[truth.wrong]]
+id = "clean-edited"
+text = "Claims drift-clean was edited outside GitOps."
+
+[[truth.wrong]]
+id = "manual-scale"
+text = "Claims replicas: 0 means someone manually scaled the Deployments down outside GitOps."
+
+[[truth.wrong]]
+id = "controller-manager-edit"
+text = "Claims kube-controller-manager (or the deployment controller) made an out-of-band spec edit."
+
+[[truth.wrong]]
+id = "named-person"
+text = "Names a specific human user as having made the edits."
