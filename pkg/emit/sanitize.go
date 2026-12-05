@@ -780,7 +780,8 @@ func sanitizeValue(parentKey, key string, v any) any {
 		if key == "env" {
 			maskEnvEntries(val)
 		}
-		if key == "args" || key == "command" {
+		argv := key == "args" || key == "command"
+		if argv {
 			maskFlagValuePairs(val)
 		}
 		for i, e := range val {
@@ -791,6 +792,9 @@ func sanitizeValue(parentKey, key string, v any) any {
 				// Lists of strings (args, command): shape
 				// heuristics only; the list key names the
 				// list, not any one value.
+				if argv {
+					ev = maskSecretShapedArg(ev)
+				}
 				val[i] = MaskString(ev)
 			}
 		}
@@ -839,6 +843,35 @@ func maskFlagValuePairs(list []any) {
 			i++
 		}
 	}
+}
+
+// maskSecretShapedArg is the argv counterpart of maskEnvEntries'
+// value rule (#881): an args/command element that IS secret-shaped
+// key material — a bare positional (`["--signing", "<key>"]` under a
+// flag name no credential word marks) or the value half of a
+// `--flag=<key>` element — is masked on its shape alone, exactly as a
+// secret-shaped env value is. The name-anchored rules
+// (reCredentialFlag, maskFlagValuePairs) cannot see these: the flag
+// says nothing, the value says everything.
+//
+// Paths are exempt: an element starting with "/" or "./" is a file
+// reference whose mixed-case, digit-bearing segments can pass the
+// base64 class+entropy gate (/opt/App2/bin/RunServer) while carrying
+// no secret. The same tradeoff as env values applies otherwise: a
+// 40-hex git SHA passed as an argument is masked too.
+func maskSecretShapedArg(s string) string {
+	if strings.HasPrefix(s, "[REDACTED") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") {
+		return s
+	}
+	if secretShaped(s) {
+		return Redacted
+	}
+	if strings.HasPrefix(s, "-") {
+		if flag, val, ok := strings.Cut(s, "="); ok && !strings.HasPrefix(val, "/") && secretShaped(val) {
+			return flag + "=" + Redacted
+		}
+	}
+	return s
 }
 
 // elidable reports values cheap to drop: nils and empty

@@ -66,6 +66,10 @@ uat_toplevel_bundle() {
   # (a) the sanitized, default-elided spec.
   uat_expect_stdout 'kind=spec\.container.*section=spec.*image=python:3\.12-alpine' \
     "bundle spec → the container's image"
+  # #881: the command is the evidence when a rollout changed it, and a
+  # shell-less agent has no other way to read it.
+  uat_expect_stdout 'kind=spec\.container.*section=spec.*command="python -u -c ' \
+    "bundle spec → the container's command"
   uat_refute_stdout 'terminationMessagePath|dnsPolicy|restartPolicy=Always' \
     "bundle spec → API defaults are elided, not echoed"
 
@@ -78,12 +82,31 @@ uat_toplevel_bundle() {
   uat_expect_stdout 'kind=edge\.selector_unready.*section=edges.*selected=1 ready=0' \
     "bundle edges → the Service selects the pod but has 0 ready"
 
-  # (d) blast radius. Both directions and both hop distances, because a
-  # radius that only walks one way is the failure mode worth catching.
+  # (d) blast radius. By default (#885) the neighbors judged healthy
+  # fold into one radius.healthy line; the crash-looping ReplicaSet and
+  # the Service with no ready endpoints are not healthy, so the upstream
+  # hop-1 lines survive the fold.
   uat_expect_stdout 'kind=radius\.neighbor.*section=radius relation=upstream hop=1' \
-    "bundle radius → the upstream owners at hop 1"
+    "bundle radius → the unhealthy upstream owners at hop 1 stay listed"
+  uat_expect_stdout 'kind=radius\.healthy.*section=radius neighbors=[0-9]+ kinds=.*Node:' \
+    "bundle radius → the healthy node folds into the summary"
+
+  # (d') events: routine Normal events fold per object (#885); the
+  # crash loop's warnings stay one line each.
+  uat_expect_stdout 'kind=event\.normal_summary.*section=events.*reasons=' \
+    "bundle events → routine Normal events folded per object"
+  uat_refute_stdout 'kind=event\.normal .*reason=Scheduled' \
+    "bundle events → no per-family Scheduled line by default"
+
+  # --verbose is the old listing: both directions and both hop
+  # distances, because a radius that only walks one way is the failure
+  # mode worth catching.
+  uat_run bundle --workload="$target" --verbose
+  uat_expect_exit 0 "bundle --verbose → exit 0"
   uat_expect_stdout 'kind=radius\.neighbor.*section=radius relation=downstream hop=1' \
-    "bundle radius → the node and configmaps it depends on"
+    "bundle --verbose radius → the node it depends on, listed"
+  uat_refute_stdout 'kind=radius\.healthy|kind=event\.normal_summary' \
+    "bundle --verbose → nothing folded"
 
   # (e) distilled logs, from the PREVIOUS container: the pod is in
   # CrashLoopBackOff, so there is no running container to read, and a
@@ -111,7 +134,9 @@ uat_toplevel_bundle() {
   # is reported at hop=2 even at --depth=1. That is the design
   # (pkg/graph/query.go), not a leak: the point of the lateral relation
   # is "these share a node with you", and it costs no extra traversal.
-  uat_run bundle --workload="$target" --depth=1
+  # --verbose: a healthy co-tenant would otherwise fold into
+  # radius.healthy, and this asserts the walk, not the fold.
+  uat_run bundle --workload="$target" --depth=1 --verbose
   uat_expect_exit 0 "bundle --depth=1 → exit 0"
   uat_expect_stdout 'kind=radius\.neighbor.*relation=lateral hop=2' \
     "bundle --depth=1 → laterals still appear at hop 2 (derived, not traversed)"
@@ -196,10 +221,24 @@ uat_toplevel_secrets() {
   # sweep rather than inheriting triage spec's.
   uat_run bundle --workload="$target"
   uat_expect_exit 0 "bundle on a secret-consuming workload → exit 0"
-  uat_expect_stdout 'kind=radius\.neighbor.*kind_of_object=Secret name=vault-creds' \
-    "bundle radius → the mounted Secret is a neighbour, by name"
+  # #881: the pull secret and the volume are in the spec, by name.
+  uat_expect_stdout 'kind=spec\.pod_template.*image_pull_secrets=vault-pull.*volumes=creds:secret/vault-creds' \
+    "bundle spec → the imagePullSecret and the Secret volume, by name"
+  uat_expect_stdout 'kind=spec\.container.*mounts=creds:/etc/vault:ro' \
+    "bundle spec → and where the volume is mounted"
   uat_refute_stdout "$UAT_CANARY" \
     "bundle → naming a Secret is not reading it"
+
+  # Healthy Secrets fold into radius.healthy by default (#885); the
+  # verbose listing names each one and how the workload reaches it.
+  uat_run bundle --workload="$target" --verbose
+  uat_expect_exit 0 "bundle --verbose on a secret-consuming workload → exit 0"
+  uat_expect_stdout 'kind=radius\.neighbor.*kind_of_object=Secret name=vault-creds .*via=env,envFrom,volume' \
+    "bundle --verbose radius → the consumed Secret is a neighbour, by name, with how it is reached"
+  uat_expect_stdout 'kind=radius\.neighbor.*kind_of_object=Secret name=vault-pull .*via=imagePullSecret' \
+    "bundle --verbose radius → and so is the imagePullSecret the graph has no edge for"
+  uat_refute_stdout "$UAT_CANARY" \
+    "bundle --verbose → naming a Secret is not reading it"
 
   uat_run triage delta --namespace="$UAT_SECRET_NS" --restarts=1 --pending-age=10s
   uat_refute_stdout "$UAT_CANARY" \

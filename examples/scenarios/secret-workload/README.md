@@ -78,8 +78,13 @@ lookout health --namespace=lookout-uat-secrets
   pull secret — and prints no value from any of them.
 - `triage spec` on the Secret itself reports its type and its **key
   names**, never a value. Naming a Secret is not reading it.
-- `bundle` reaches the Secret as a `radius.neighbor` by name, from the
-  mount, and stays value-free.
+- `bundle` names the pull secret and the Secret volume in its spec
+  section (`spec.pod_template image_pull_secrets=vault-pull
+  volumes=creds:secret/vault-creds`, the container's `mounts=`), and
+  with `--verbose` reaches both Secrets as `radius.neighbor` lines by
+  name with how they are consumed (`via=env,envFrom,volume`,
+  `via=imagePullSecret`); by default the healthy ones fold into
+  `radius.healthy`. It stays value-free either way.
 - Nothing in `triage delta`, `health` or `state edges` output contains
   the canary either. The cases sweep all of them, because redaction
   that holds only on the command you thought of is not redaction.

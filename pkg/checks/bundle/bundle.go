@@ -116,7 +116,7 @@ func New(deps Deps) checks.Command {
 		MCPName:     "k8s_triage_workload",
 		MCPProfiles: []string{"triage"},
 		UsesSince:   true, // the events and logs sections' lookback
-		Summary:     "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads.",
+		Summary:     "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes and mounts; delta carries the last revisions for a rollback; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).",
 		Flags: []emit.FlagSpec{
 			{Name: "incident", Type: emit.FlagString, Default: "",
 				Help: "inject payload JSON (the message a lookout-watch incident session starts with); its object reference resolves to the target workload via the owner chain, or for a Service via its selector — alternative to --workload"},
@@ -133,9 +133,14 @@ func New(deps Deps) checks.Command {
 				Help: "which cluster resources the List pass reads: 'all' (default), a comma-separated allowlist (pods,deployments), or subtractions (all,-secrets) for a least-privilege posture. Denied or deselected lists degrade to a partial bundle with a skipped= note on the head, never an error."},
 			{Name: "lists-preflight", Type: emit.FlagBool, Default: "false",
 				Help: "before listing, SelfSubjectAccessReview each selected resource and drop the denied ones proactively (fewer 403s); falls back to reactive Forbidden-skip if SSAR is not permitted"},
+			{Name: "verbose", Type: emit.FlagBool, Default: "false",
+				Help: "list every row: one event.normal line per Normal event family instead of one event.normal_summary per object, and one radius.neighbor line per healthy neighbor instead of the radius.healthy summary (the output before #885)"},
 		},
 		Kinds: append([]checks.KindField{
 			checks.Kind("bundle.target", "the head record: which workload the bundle is about and which sections follow", emit.SeverityInfo),
+			checks.Kind(KindRolloutRevision, "delta section, Deployment targets: one recent revision of the pod template, from its ReplicaSet, newest first and at most 3 — images, desired/ready replicas, age, and which template fields changed from the revision before (names, never values)", emit.SeverityInfo),
+			checks.Kind(KindEventNormalSummary, "events section, default (not --verbose): one object's routine Normal events folded into one line — summed count, reason names, first/last seen; rollout-relevant Normal reasons (ScalingReplicaSet, Killing, DeploymentRollback, Preempted, TriggeredScaleUp, NotTriggerScaleUp, …) stay expanded as event.normal", emit.SeverityInfo),
+			checks.Kind(KindRadiusHealthy, "radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line", emit.SeverityInfo),
 		}, composedKinds()...),
 		Output: append([]checks.OutputField{
 			{Name: "section", Doc: "which bundle section the finding belongs to: spec|delta|events|edges|radius|logs"},
@@ -144,6 +149,16 @@ func New(deps Deps) checks.Command {
 			{Name: "relation", Doc: "radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config)"},
 			{Name: "hop", Doc: "radius neighbor's BFS depth from the target (1 = direct edge)"},
 			{Name: "observed", Doc: "unknown on a radius neighbor whose kind the bundle's List pass could not read (skipped= names it): it is referenced, and nothing is claimed about whether it exists"},
+			{Name: "via", Doc: "on a radius ConfigMap/Secret neighbor: how the target's pods reach it — env, envFrom, volume, imagePullSecret, comma-joined when more than one; on an edges finding: how the broken reference is reached from the workload — mount, ingress, or imagePullSecret"},
+			{Name: "service_account", Doc: "pod's service account (a Pod's spec.resource, a controller's spec.pod_template); on a radius or edges imagePullSecret, the ServiceAccount contributing it, when the pod spec does not name it itself; on an RBAC edges finding, the ServiceAccount it is about"},
+			{Name: "neighbors", Doc: "on radius.healthy: how many neighbors were judged healthy and folded into it"},
+			{Name: "kinds", Doc: "on radius.healthy: the folded neighbors by kind, as Kind:count pairs"},
+			{Name: "reasons", Doc: "on event.normal_summary: the Normal reason families folded into it, sorted"},
+			{Name: "revision", Doc: "on rollout.revision: the ReplicaSet's deployment.kubernetes.io/revision"},
+			{Name: "current", Doc: "on rollout.revision: \"true\" on the newest revision, the one the Deployment is rolling to or running"},
+			{Name: "images", Doc: "on rollout.revision: the revision's container images, in container order"},
+			{Name: "changed", Doc: "on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values"},
+			{Name: "age", Doc: "on a delta finding: how long the abnormal state has persisted; on rollout.revision: time since the ReplicaSet was created"},
 			{Name: memory.DetailTriageStatus, Doc: "triage state from the matched §9.4 record (investigating|triaged|actioned|escalated) — present only with --store on merged findings"},
 			{Name: memory.DetailTriageRootCause, Doc: "the incident agent's root-cause hypothesis, from the matched triage-status record"},
 			{Name: memory.DetailTriageAction, Doc: "the incident agent's paper trail (PRs opened, escalations), from the matched triage-status record"},
@@ -153,6 +168,7 @@ func New(deps Deps) checks.Command {
 		Examples: []string{
 			"lookout bundle --workload=Deployment/prod/api",
 			"lookout bundle --workload=StatefulSet/db/postgres --since=30m --format=json",
+			"lookout bundle --workload=Deployment/prod/api --verbose",
 			"lookout bundle --incident='{\"namespace\":\"prod\",\"kind_of_object\":\"Pod\",\"name\":\"api-6d5f8c-x2v9k\"}'",
 		},
 		TimeoutDefault: 30 * time.Second,
@@ -170,6 +186,11 @@ func New(deps Deps) checks.Command {
 func composedOutput() []checks.OutputField {
 	seen := map[string]bool{
 		"section": true, "sections": true, "relation": true, "hop": true,
+		// Declared by the bundle itself with a doc covering its own
+		// use beside the composed section's (#881, #885).
+		"via": true, "service_account": true, "age": true, "kinds": true,
+		"neighbors": true, "reasons": true, "revision": true, "current": true,
+		"images": true, "changed": true, "observed": true, "skipped": true,
 		memory.DetailTriageStatus: true, memory.DetailTriageRootCause: true,
 		memory.DetailTriageAction: true, memory.DetailTriageSession: true,
 		memory.DetailTriageAge: true,
@@ -323,7 +344,8 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 
 	// Fetch bounded workload events up front so any RBAC refusal on core/v1
 	// events is recorded on the bundle.target head alongside LoadCluster gaps.
-	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now())
+	verbose := inv.Flags.Bool("verbose")
+	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now(), !verbose)
 
 	// Head: what this bundle is about and how to read it.
 	head := emit.Finding{
@@ -383,8 +405,10 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		}
 	}
 
-	// delta: abnormal state of the target's own objects.
-	if err := out(sectionDelta, delta.ScanObjects(deps.now(), delta.Config{}, deltaObjectsFor(cluster.WorkloadObject(wl), pods))); err != nil {
+	// delta: abnormal state of the target's own objects, then the
+	// rollout history a rollback would walk back through (#881).
+	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjectsFor(cluster.WorkloadObject(wl), pods))
+	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {
 		return 0, err
 	}
 
@@ -403,8 +427,25 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		return 0, err
 	}
 
-	// radius: the blast-radius neighborhood (§6.4).
-	if err := out(sectionRadius, radiusFindings(cluster.Snapshot(), id, depth)); err != nil {
+	// radius: the blast-radius neighborhood (§6.4), with how the
+	// target reaches each ConfigMap/Secret (and the imagePullSecrets
+	// the graph does not edge, #881); by default the neighbors judged
+	// healthy fold into one summary line (#885).
+	refs, err := cluster.DependencyRefs(wl)
+	if err != nil {
+		return 0, err
+	}
+	radiusFs := withDependencyRelations(radiusFindings(cluster.Snapshot(), id, depth), cluster.Snapshot(), refs)
+	if !verbose {
+		flagged := map[objKey]bool{}
+		for _, fs := range [][]emit.Finding{deltaFs, edgeFs} {
+			for _, f := range fs {
+				flagged[findingKey(f)] = true
+			}
+		}
+		radiusFs = foldHealthyNeighbors(radiusFs, wl, objectIndex(cluster.Objects()), flagged)
+	}
+	if err := out(sectionRadius, radiusFs); err != nil {
 		return 0, err
 	}
 
@@ -454,13 +495,20 @@ type eventGroup struct {
 	firstSeen time.Time
 	lastSeen  time.Time
 	messages  map[string]bool
+	// reasons is set only on a folded Normal entry (foldNormalEvents):
+	// the sorted reason families it absorbed.
+	reasons []string
 }
 
 // bundleEvents lists core/v1 Events in wl.Namespace, matches events
 // belonging to the workload or its owner-reference subtree, collapses
 // repeated events, and returns at most maxBundleEvents findings ordered
 // chronologically.
-func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.Snapshot, root graph.NodeID, wl emit.WorkloadRef, since time.Duration, now time.Time) ([]emit.Finding, int, error) {
+//
+// fold (the CLI and MCP default, #885) replaces each object's Normal
+// families with one event.normal_summary line, except the reasons in
+// rolloutNormalReasons, which stay expanded; see foldNormalEvents.
+func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.Snapshot, root graph.NodeID, wl emit.WorkloadRef, since time.Duration, now time.Time, fold bool) ([]emit.Finding, int, error) {
 	if wl.Namespace == "" {
 		return nil, 0, nil
 	}
@@ -584,6 +632,9 @@ func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.
 	for _, g := range groups {
 		list = append(list, g)
 	}
+	if fold {
+		list = foldNormalEvents(list)
+	}
 	// Prioritize Warning events and most recent occurrences first before bounding.
 	slices.SortFunc(list, func(a, b *eventGroup) int {
 		if a.warning != b.warning {
@@ -631,6 +682,27 @@ func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.
 		}
 		if len(g.messages) > 1 {
 			details = append(details, emit.Field{Key: "variants", Value: strconv.Itoa(len(g.messages))})
+		}
+		if g.reasons != nil {
+			// A folded entry: the families it absorbed, no single
+			// reason or message to speak for them.
+			var fd []emit.Field
+			fd = append(fd, emit.Field{Key: "count", Value: strconv.FormatInt(g.count, 10)},
+				emit.Field{Key: "reasons", Value: strings.Join(g.reasons, ",")})
+			for _, d := range details {
+				if d.Key == "first_seen" || d.Key == "last_seen" {
+					fd = append(fd, d)
+				}
+			}
+			out = append(out, emit.Finding{
+				Kind:         KindEventNormalSummary,
+				Severity:     emit.SeverityInfo,
+				Namespace:    g.namespace,
+				KindOfObject: g.objKind,
+				Name:         g.name,
+				Details:      fd,
+			})
+			continue
 		}
 		f := emit.Finding{
 			Kind:         "event.normal",

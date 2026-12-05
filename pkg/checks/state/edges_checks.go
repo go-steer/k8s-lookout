@@ -636,6 +636,66 @@ var pullSecretTypes = map[corev1.SecretType]bool{
 	corev1.SecretTypeDockercfg:        true,
 }
 
+// pullSource is one imagePullSecret reference and where it comes from.
+type pullSource struct {
+	secret         string
+	serviceAccount string // "" when named by the pod spec itself
+}
+
+// pullSecretSources enumerates the imagePullSecrets the workload's
+// pods are pulled with — each pod's own list, then the ones its
+// ServiceAccount contributes — deduped by (secret, source) in first-
+// seen order, with how many pods carry each. A workload with no pods
+// (scaled to zero) is read from its template instead, as checkRBAC
+// does. It is the one enumeration behind both the edge check below
+// and the bundle's radius relation (Cluster.DependencyRefs), so the
+// two cannot disagree about which Secrets a workload pulls with.
+func pullSecretSources(ix *index, pods []*corev1.Pod, wl emit.WorkloadRef) ([]pullSource, map[pullSource]int) {
+	// Deduped by (secret, source): identical breakage across replicas
+	// is one finding, exactly as checkRefs folds its own.
+	seen := map[pullSource]int{}
+	var order []pullSource
+	record := func(s pullSource) {
+		if _, ok := seen[s]; !ok {
+			order = append(order, s)
+		}
+		seen[s]++
+	}
+
+	collect := func(ns string, podSpec []string, sa string) {
+		for _, name := range podSpec {
+			record(pullSource{secret: name})
+		}
+		if acct := ix.serviceAccounts[key(ns, sa)]; acct != nil {
+			for _, r := range acct.ImagePullSecrets {
+				record(pullSource{secret: r.Name, serviceAccount: sa})
+			}
+		}
+	}
+	for _, p := range pods {
+		names := make([]string, 0, len(p.Spec.ImagePullSecrets))
+		for _, r := range p.Spec.ImagePullSecrets {
+			names = append(names, r.Name)
+		}
+		sa := p.Spec.ServiceAccountName
+		if sa == "" {
+			sa = "default"
+		}
+		collect(p.Namespace, names, sa)
+	}
+	if len(pods) == 0 {
+		// Scaled to zero: read the template, same as checkRBAC does.
+		if tpl, ok := ix.templates[wl.Kind+"/"+key(wl.Namespace, wl.Name)]; ok {
+			sa := tpl.serviceAccount
+			if sa == "" {
+				sa = "default"
+			}
+			collect(wl.Namespace, tpl.imagePullSecrets, sa)
+		}
+	}
+	return order, seen
+}
+
 // checkImagePullSecrets validates the registry credentials a pod will
 // be pulled with. `triage delta` reports pod.imagepull — the symptom,
 // "this pod cannot pull its image". This reports the cause, and the
@@ -651,52 +711,7 @@ func (e *edgeScan) checkImagePullSecrets() {
 	if e.unread("", "secrets") {
 		return
 	}
-	type source struct {
-		secret         string
-		serviceAccount string // "" when named by the pod spec itself
-	}
-	// Deduped by (secret, source): identical breakage across replicas
-	// is one finding, exactly as checkRefs folds its own.
-	seen := map[source]int{}
-	var order []source
-	record := func(s source) {
-		if _, ok := seen[s]; !ok {
-			order = append(order, s)
-		}
-		seen[s]++
-	}
-
-	collect := func(ns string, podSpec []string, sa string) {
-		for _, name := range podSpec {
-			record(source{secret: name})
-		}
-		if acct := e.ix.serviceAccounts[key(ns, sa)]; acct != nil {
-			for _, r := range acct.ImagePullSecrets {
-				record(source{secret: r.Name, serviceAccount: sa})
-			}
-		}
-	}
-	for _, p := range e.pods {
-		names := make([]string, 0, len(p.Spec.ImagePullSecrets))
-		for _, r := range p.Spec.ImagePullSecrets {
-			names = append(names, r.Name)
-		}
-		sa := p.Spec.ServiceAccountName
-		if sa == "" {
-			sa = "default"
-		}
-		collect(p.Namespace, names, sa)
-	}
-	if len(e.pods) == 0 {
-		// Scaled to zero: read the template, same as checkRBAC does.
-		if tpl, ok := e.ix.templates[e.wl.Kind+"/"+key(e.wl.Namespace, e.wl.Name)]; ok {
-			sa := tpl.serviceAccount
-			if sa == "" {
-				sa = "default"
-			}
-			collect(e.wl.Namespace, tpl.imagePullSecrets, sa)
-		}
-	}
+	order, seen := pullSecretSources(e.ix, e.pods, e.wl)
 
 	for _, s := range order {
 		details := []emit.Field{

@@ -18,7 +18,14 @@ spec:
         app: payments
     spec:
       containers:
-      - env:
+      - args:
+        - --hmac
+        - '[REDACTED]'
+        - --signing-material=[REDACTED]
+        - --log-level=debug
+        command:
+        - /opt/App2/bin/RunServer
+        env:
         - name: SIGNING_KEY
           value: '[REDACTED]'
         - name: LEGACY_CONFIG

@@ -104,6 +104,7 @@ func fixturePod() *corev1.Pod {
 		Spec: corev1.PodSpec{
 			NodeName:           "gke-prod-pool-1-8f2a",
 			ServiceAccountName: "payments",
+			ImagePullSecrets:   []corev1.LocalObjectReference{{Name: "registry-pull"}},
 			Volumes: []corev1.Volume{
 				{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{Name: "payments-config"}}}},
@@ -117,8 +118,16 @@ func fixturePod() *corev1.Pod {
 				Env:   []corev1.EnvVar{{Name: "MIGRATE_DB_TOKEN", Value: leakMarker + "_INIT"}},
 			}},
 			Containers: []corev1.Container{{
-				Name:  "api",
-				Image: "registry.example.com/payments:v1.4.2",
+				Name:    "api",
+				Image:   "registry.example.com/payments:v1.4.2",
+				Command: []string{"/app/payments"},
+				// #881: args render, and a two-element credential flag
+				// is masked in them exactly as in the sanitized object.
+				Args: []string{"serve", "--api-token", leakMarker + "_PAIRARG", "--motd", "hello world"},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "config", MountPath: "/etc/payments", ReadOnly: true},
+					{Name: "tls", MountPath: "/etc/tls/tls.crt", SubPath: "tls.crt"},
+				},
 				Ports: []corev1.ContainerPort{{Name: "https", ContainerPort: 8443, Protocol: corev1.ProtocolTCP}},
 				Env: []corev1.EnvVar{
 					{Name: "DB_PASSWORD", Value: leakMarker + "_ENV"},
@@ -223,11 +232,23 @@ func TestSpecDeploymentGolden(t *testing.T) {
 				},
 			},
 			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{Containers: []corev1.Container{{
-					Name:  "api",
-					Image: "registry.example.com/payments:v1.4.2",
-					Env:   []corev1.EnvVar{{Name: "SIGNING_KEY", Value: leakMarker + "_TEMPLATE"}},
-				}}},
+				Spec: corev1.PodSpec{
+					// #881: the pod-level template fields get their own
+					// spec.pod_template finding.
+					ServiceAccountName: "payments",
+					ImagePullSecrets:   []corev1.LocalObjectReference{{Name: "registry-pull"}},
+					Volumes: []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{
+						Secret: &corev1.SecretVolumeSource{SecretName: "payments-creds"}}}},
+					Containers: []corev1.Container{{
+						Name:  "api",
+						Image: "registry.example.com/payments:v1.4.2",
+						// A secret-shaped positional under a flag no
+						// credential word marks: masked on shape.
+						Args:         []string{"--hmac", "x9Qz" + leakMarker + "argK2pq"},
+						Env:          []corev1.EnvVar{{Name: "SIGNING_KEY", Value: leakMarker + "_TEMPLATE"}},
+						VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/creds", ReadOnly: true}},
+					}},
+				},
 			},
 		},
 		Status: appsv1.DeploymentStatus{
