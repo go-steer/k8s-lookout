@@ -55,6 +55,17 @@ type scanner struct {
 
 	findings []emit.Finding
 
+	// Event evidence (evidence.go). deferEvidence makes checkPod set
+	// aside, in deferred, the pods whose verdict may turn on their
+	// events; evidence is what the Events read found (nil: no read).
+	deferEvidence bool
+	deferred      []corev1.Pod
+	evidence      *evidence
+	// young counts pods left unjudged by the --pending-age grace
+	// alone; heldByGrace is checkPod's per-pod scratch for it.
+	young       int
+	heldByGrace bool
+
 	// nodes are the listed Nodes, kept for the scale-up explanation's
 	// per-pool counts; nodesRead says the list ran and was not refused.
 	nodes     []corev1.Node
@@ -91,7 +102,9 @@ func (s *scanner) view() clusterView {
 // for hpa. A
 // list fetched only as auxiliary input (pods when just the nodes
 // class needs per-node occupancy) is not counted — the summary
-// reflects what was assessed, not what was downloaded.
+// reflects what was assessed, not what was downloaded. The same goes
+// for the pods class's Events read: it is evidence about pods already
+// counted, not objects assessed in their own right.
 func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 	s.client = kube.WrapClient(ctx, s.client)
 	s.ctx = ctx
@@ -155,11 +168,14 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 
 	if s.classes[classPods] || nodesOn {
 		findingsBase := len(s.findings)
+		s.deferEvidence = s.classes[classPods]
 		err := streamPods(ctx, s.client, s.ns, func() {
 			podScanned = 0
 			s.findings = s.findings[:findingsBase]
 			pendingCandidates = pendingCandidates[:0]
 			scheduledPods = scheduledPods[:0]
+			s.deferred = s.deferred[:0]
+			s.young = 0
 			clear(occupancy)
 		}, func(p *corev1.Pod) {
 			podScanned++
@@ -180,8 +196,29 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 				recordPodOccupancy(occupancy, p)
 			}
 		})
+		s.deferEvidence = false
+		if err == nil && len(s.deferred) > 0 {
+			// The pods status alone could not judge: one Events read
+			// for all of them, then the verdicts (evidence.go).
+			if err := s.readEvidence(ctx); err != nil && !s.refuse(err, PartEvents) {
+				prefetchWG.Wait()
+				return 0, nil, err
+			}
+			for i := range s.deferred {
+				p := &s.deferred[i]
+				prevLen := len(s.findings)
+				s.checkPod(p)
+				if len(s.findings) > prevLen &&
+					s.findings[len(s.findings)-1].Kind == "pod.pending" &&
+					s.findings[len(s.findings)-1].Severity == emit.SeverityCritical {
+					pendingCandidates = append(pendingCandidates, *p)
+				}
+			}
+			s.deferred = nil
+		}
 		if err != nil {
 			s.findings = s.findings[:findingsBase]
+			s.deferred, s.young = nil, 0
 			var parts []string
 			if s.classes[classPods] {
 				parts = append(parts, PartPods)
@@ -313,12 +350,16 @@ const (
 	PartPDB       = "pdb"
 	PartQuota     = "quota"
 	PartHPA       = "hpa"
+	// PartEvents is the pods class's Events read (evidence.go). Losing
+	// it loses no class: the pods it would have judged fall back to
+	// the --pending-age grace, and readiness flapping goes unchecked.
+	PartEvents = "events"
 )
 
 // partOrder and partCost name, per part, what a refused List cost the
 // answer — the tail of its read.unavailable record.
 var (
-	partOrder = []string{PartPods, PartWorkloads, PartNodes, PartSystem, PartPDB, PartQuota, PartHPA}
+	partOrder = []string{PartPods, PartWorkloads, PartNodes, PartSystem, PartPDB, PartQuota, PartHPA, PartEvents}
 	partCost  = map[string]string{
 		PartPods:      "pod.* findings not checked",
 		PartWorkloads: "workload.*, job.* and cron.* findings not checked",
@@ -327,6 +368,7 @@ var (
 		PartPDB:       "pdb.* findings not checked",
 		PartQuota:     "quota.* findings not checked",
 		PartHPA:       "hpa.* findings not checked",
+		PartEvents:    kindProbeFlap + " not checked, and pods inside the --pending-age grace judged by age alone (counted in young=)",
 	}
 )
 
@@ -434,6 +476,39 @@ func streamPods(ctx context.Context, c kubernetes.Interface, ns string, reset fu
 		return fmt.Errorf("listing pods: %w", err)
 	}
 	return nil
+}
+
+// readEvidence lists the Events of the deferred pods' scope once,
+// keeping only those about a deferred pod that the pods class reads.
+// The field selector narrows the server's answer to Pod events; the
+// filter here does the rest (and is the whole filter under a fake
+// clientset, which ignores field selectors). s.evidence is set even on
+// error, empty, so the deferred pods are judged by age alone.
+func (s *scanner) readEvidence(ctx context.Context) error {
+	want := make(map[podKey]bool, len(s.deferred))
+	for i := range s.deferred {
+		want[podKey{s.deferred[i].Namespace, s.deferred[i].Name}] = true
+	}
+	ev := &evidence{}
+	err := kube.ListPagesStream(ctx, func(ctx context.Context, opts metav1.ListOptions) ([]corev1.Event, string, error) {
+		opts.FieldSelector = "involvedObject.kind=Pod"
+		l, err := s.client.CoreV1().Events(s.ns).List(ctx, opts)
+		if err != nil {
+			return nil, "", fmt.Errorf("listing events: %w", err)
+		}
+		return l.Items, l.Continue, nil
+	}, func() {
+		ev = &evidence{}
+	}, func(e *corev1.Event) {
+		if want[eventPodKey(e)] {
+			ev.add(e)
+		}
+	})
+	if err != nil {
+		ev = &evidence{}
+	}
+	s.evidence = ev
+	return err
 }
 
 func listNodes(ctx context.Context, c kubernetes.Interface) ([]corev1.Node, error) {

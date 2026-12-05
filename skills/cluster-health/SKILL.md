@@ -76,6 +76,11 @@ scanned=15 findings=24 elapsed=100ms autoscaler="unavailable: provider \"none\" 
 - Exit code is `0` whenever the scan ran — degraded is data, not an error.
   `findings=0` cannot happen for `health` (the scorecard always emits);
   a missing summary line means the invocation itself failed.
+- `young=<n>` on the summary line: n pods were too new to judge (inside
+  the 5-minute pending grace, with no Warning event saying they are
+  stuck), so a healthy `pending` or `crashloops` line has not seen them
+  yet. For a fault that may be minutes old, `lookout triage delta
+  --only=pods --pending-age=0` judges them now.
 
 ## Drilling into a degraded category
 

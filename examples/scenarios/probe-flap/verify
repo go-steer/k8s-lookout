@@ -70,3 +70,11 @@ if [[ "$reactive_sid" != "$leading_sid" ]]; then
   exit 1
 fi
 echo "  ✓ reactive event and probe_flap landed in the same session"
+
+# Read-path (#880): a one-shot read calls the same pod flapping, not
+# down. Status alone shows ready=0 on about half the polls; the
+# kubelet's Unhealthy event, read against the probe period and the
+# Ready condition, is what says it keeps coming back.
+echo "▸ read-path: triage delta reports readiness flapping"
+await_finding 120 'kind=pod\.probe_flap.*name=flapper-' \
+  -- triage delta --namespace="$DEMO_NS" --only=pods

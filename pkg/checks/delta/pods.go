@@ -93,6 +93,24 @@ func (s *scanner) checkPod(pod *corev1.Pod) {
 		return
 	}
 
+	// A pod whose verdict may turn on its events (evidence.go) waits
+	// for them: the streaming pass sets aside the pods it cannot judge
+	// from status alone, lists their events once, and judges them
+	// after.
+	if s.deferEvidence && needsEvidence(pod, s.now) {
+		s.deferred = append(s.deferred, *pod)
+		return
+	}
+	before := len(s.findings)
+	s.heldByGrace = false
+	defer func() {
+		// Counted only when the grace was the pod's sole reason for
+		// silence: a pod that produced any finding is not unjudged.
+		if s.heldByGrace && len(s.findings) == before {
+			s.young++
+		}
+	}()
+
 	// Pending, Running, and Unknown pods: judge per container
 	// first — a Pending pod in ImagePullBackOff or with a
 	// crashlooping init container has a concrete diagnosis, and
@@ -113,11 +131,17 @@ func (s *scanner) checkPod(pod *corev1.Pod) {
 }
 
 // checkPending flags pods stuck in Pending past the threshold, with
-// the scheduler's verdict when it has one.
+// the scheduler's verdict when it has one — and at any age when a
+// fresh Warning event says the pod is failing rather than starting
+// (#879). The event rides along as event= either way.
 func (s *scanner) checkPending(pod *corev1.Pod) {
 	pendingFor := s.now.Sub(pod.CreationTimestamp.Time)
-	if pendingFor < s.th.pendingAge {
-		return // young Pending is nominal scheduling latency
+	ev, explained := s.explainPending(pod)
+	if pendingFor < s.th.pendingAge && !explained {
+		// Young Pending with nothing saying otherwise is nominal
+		// scheduling latency — and counted (young=), not called clean.
+		s.heldByGrace = true
+		return
 	}
 	f := emit.Finding{
 		Kind:         "pod.pending",
@@ -139,14 +163,22 @@ func (s *scanner) checkPending(pod *corev1.Pod) {
 			f.Severity = emit.SeverityCritical
 		}
 	}
+	if explained {
+		// The reason stays the status's: the §8 fingerprint hashes it,
+		// and it must not move when the pod crosses the grace.
+		if f.Message == "" {
+			f.Message = ev.message
+		}
+		f.Details = append(f.Details, emit.Field{Key: "event", Value: ev.family})
+	}
 	s.add(f)
 }
 
 // checkContainer emits at most one finding per container, worst
 // state first: crashloop > image pull > other waiting error >
 // OOM history > crashloop the kubelet has not relabelled yet >
-// crashloop restarted and briefly running > restart churn > not
-// ready. It reports whether it emitted, so
+// crashloop restarted and briefly running > restart churn > readiness
+// flapping > not ready. It reports whether it emitted, so
 // checkPod can suppress the generic aged-pending fallback when a
 // container already carries the diagnosis.
 func (s *scanner) checkContainer(pod *corev1.Pod, cs corev1.ContainerStatus, prefix string) bool {
@@ -268,23 +300,46 @@ func (s *scanner) checkContainer(pod *corev1.Pod, cs corev1.ContainerStatus, pre
 		return true
 	}
 
-	// Not-ready in a pod that claims Running: flagged only past
-	// the grace window and never for terminating pods (their
-	// containers go not-ready by design on the way down).
-	if !cs.Ready && prefix == "" && pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
+	// Readiness in a pod that claims Running, never for terminating
+	// pods (their containers go not-ready by design on the way down).
+	if prefix != "" || pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
+		return false
+	}
+
+	// Flapping beats not-ready: a container whose readiness keeps
+	// failing and recovering reads not-ready on half the polls and
+	// healthy on the other half, and either reading alone is wrong
+	// (#880). Not held back by the grace: the evidence is a history,
+	// not an age.
+	if f, ok := s.probeFlap(pod, cs); ok {
+		s.add(f)
+		return true
+	}
+
+	// Not-ready: flagged past the grace window, or inside it when the
+	// pod had been Ready and a fresh readiness failure took it down
+	// (#879).
+	if !cs.Ready {
 		started := pod.CreationTimestamp.Time
 		if pod.Status.StartTime != nil {
 			started = pod.Status.StartTime.Time
 		}
-		if s.now.Sub(started) >= s.th.pendingAge {
-			f := base
-			f.Kind = "pod.notready"
-			f.Severity = emit.SeverityWarning
-			f.Reason = "ContainersNotReady"
-			f.Details = details(restarts, emit.Field{Key: "age", Value: s.age(started)})
-			s.add(f)
-			return true
+		ev, explained := s.explainNotReady(pod, cs)
+		if s.now.Sub(started) < s.th.pendingAge && !explained {
+			s.heldByGrace = true
+			return false
 		}
+		f := base
+		f.Kind = "pod.notready"
+		f.Severity = emit.SeverityWarning
+		f.Reason = "ContainersNotReady"
+		f.Details = details(restarts, emit.Field{Key: "age", Value: s.age(started)})
+		if explained {
+			f.Message = ev.message
+			f.Details = append(f.Details, emit.Field{Key: "event", Value: ev.family})
+		}
+		s.add(f)
+		return true
 	}
 	return false
 }

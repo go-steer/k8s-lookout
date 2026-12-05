@@ -536,7 +536,8 @@ func TestUsageErrors(t *testing.T) {
 		{"empty only", []string{"--only="}, "no classes selected"},
 		{"workload unsupported", []string{"--workload=Deployment/prod/api"}, "--workload is not supported"},
 		{"restarts zero", []string{"--restarts=0"}, "--restarts must be at least 1"},
-		{"pending-age zero", []string{"--pending-age=0s"}, "--pending-age must be positive"},
+		// Zero is "no grace" (#879), so only a negative is a mistake.
+		{"pending-age negative", []string{"--pending-age=-1s"}, "--pending-age must not be negative"},
 		{"quota-warn out of range", []string{"--quota-warn=101"}, "--quota-warn must be a percentage"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

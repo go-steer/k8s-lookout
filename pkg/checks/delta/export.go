@@ -45,6 +45,10 @@ type Config struct {
 	// PendingAge is the age past which a Pending pod (or a
 	// not-ready container in a Running pod) is flagged (default 5m).
 	PendingAge time.Duration
+	// NoPendingGrace judges every pod as it stands, whatever its age:
+	// `triage delta --pending-age=0`. Needed because a zero PendingAge
+	// already means the default.
+	NoPendingGrace bool
 	// QuotaWarn is the used/hard percentage that warns (default 90).
 	QuotaWarn int
 	// CronGrace is how late a CronJob activation may be before it
@@ -64,7 +68,10 @@ func (c Config) thresholds() thresholds {
 	if th.restarts == 0 {
 		th.restarts = 5
 	}
-	if th.pendingAge == 0 {
+	switch {
+	case c.NoPendingGrace:
+		th.pendingAge = 0
+	case th.pendingAge == 0:
 		th.pendingAge = 5 * time.Minute
 	}
 	if th.quotaWarn == 0 {
@@ -92,6 +99,11 @@ type Objects struct {
 	Nodes        []corev1.Node
 	PDBs         []policyv1.PodDisruptionBudget
 	Quotas       []corev1.ResourceQuota
+	// Events are the caller's pod Events — those WantsEvent accepts
+	// are enough. With them the pods class reports a young pod a fresh
+	// Warning event explains and readiness flapping (pod.probe_flap);
+	// without them it judges from status alone, as it always did.
+	Events []corev1.Event
 	// SystemAddons additionally runs the kube-system add-on checks
 	// over Deployments/DaemonSets (addon.degraded); when false those
 	// objects get the plain workload treatment. `bundle` scopes to
@@ -130,6 +142,9 @@ type Partial struct {
 	Findings []emit.Finding
 	// Unavailable maps each dropped part to why.
 	Unavailable map[string]string
+	// Young counts the pods the --pending-age grace alone left
+	// unjudged: delta's young= summary note.
+	Young int
 	// view is what the pass listed, for ExplainUnschedulable.
 	view clusterView
 }
@@ -186,13 +201,16 @@ func scanCluster(ctx context.Context, client kubernetes.Interface, ns string, no
 		return Partial{}, err
 	}
 	sortFindings(findings)
-	return Partial{Scanned: scanned, Findings: findings, Unavailable: s.unavailable, view: s.view()}, nil
+	return Partial{Scanned: scanned, Findings: findings, Unavailable: s.unavailable, Young: s.young, view: s.view()}, nil
 }
 
 // ScanObjects derives the delta findings from objs at time now,
 // sorted critical-first exactly like `triage delta` emits them.
 func ScanObjects(now time.Time, cfg Config, objs Objects) []emit.Finding {
-	s := &scanner{now: now, th: cfg.thresholds()}
+	s := &scanner{now: now, th: cfg.thresholds(), evidence: &evidence{}}
+	for i := range objs.Events {
+		s.evidence.add(&objs.Events[i])
+	}
 	s.checkPods(objs.Pods)
 	s.checkWorkloads(objs.Deployments, objs.StatefulSets, objs.DaemonSets, objs.SystemAddons)
 	s.checkJobs(objs.Jobs)

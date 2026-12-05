@@ -33,7 +33,10 @@ examples/scenarios/config-storm/revert
   names `shared-config` as the broken reference, and `verify` asks all
   four separately. (`state edges` traces the edges *of* a target and
   rejects a bare `--namespace`.) `<ns>` is this run's namespace — see
-  below.
+  below. `lookout triage delta --namespace=<ns>` reports each stuck pod
+  as `pod.pending … event=FailedMount` although it is younger than the
+  5m `--pending-age` grace: the Warning event says it is stuck, not
+  starting.
 - **On revert** — restoring the ConfigMap clears the aggregate:
   `kind=resolved` at storm altitude, one fix for four symptoms.
 
