@@ -423,12 +423,46 @@ func resultText(res *mcp.CallToolResult) (string, error) {
 	return tc.Text, nil
 }
 
+// lineWriter is an io.Writer that hands each write (one access-log
+// record; AccessLog serializes its writes) to ch, so a test can wait on
+// a record instead of sleeping. It never blocks the server: a record
+// that finds ch full is dropped.
+type lineWriter chan string
+
+func (w lineWriter) Write(p []byte) (int, error) {
+	select {
+	case w <- string(p):
+	default:
+	}
+	return len(p), nil
+}
+
+// waitForLogLine blocks until a record containing want arrives on
+// lines, failing the test after 5s. Records that do not match are
+// dropped.
+func waitForLogLine(t *testing.T, lines <-chan string, want string) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case line := <-lines:
+			if strings.Contains(line, want) {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("no access-log record containing %q within 5s", want)
+		}
+	}
+}
+
 // Item 5 (#867) end-to-end stdio test: over the real stdio transport,
 // calls past a cluster's per-cluster concurrency cap queue until a slot
 // opens (without failing fast), do not block other clusters, and honor
 // cancellation without leaking slots.
 func TestStdioPerClusterQueueing(t *testing.T) {
-	_, dir, reg := multiClusterServer(t, nil) // 3 clusters -> per-cluster cap 2
+	logLines := make(chan string, 64)
+	accessLog := NewAccessLog(lineWriter(logLines))
+	_, dir, reg := multiClusterServer(t, accessLog) // 3 clusters -> per-cluster cap 2
 	started := make(chan string, 16)
 	release := make(chan struct{})
 	release2 := make(chan struct{})
@@ -460,7 +494,7 @@ func TestStdioPerClusterQueueing(t *testing.T) {
 		},
 	})
 
-	srv := New(r, "test", WithClusters(dir))
+	srv := New(r, "test", WithClusters(dir), WithAccessLog(accessLog))
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
 	serveCtx, cancelServe := context.WithCancel(t.Context())
@@ -538,6 +572,15 @@ func TestStdioPerClusterQueueing(t *testing.T) {
 	if !errors.Is(cancelErr, context.DeadlineExceeded) && !errors.Is(cancelErr, context.Canceled) {
 		t.Errorf("canceled queued call err = %v, want context cancellation/deadline", cancelErr)
 	}
+	// The client returns at its deadline, but the server only learns of
+	// the cancel from a notifications/cancelled message that go-sdk sends
+	// asynchronously, best effort. Releasing dev's slots before the
+	// server has seen it races the canceled waiter against the queued
+	// one for a freed slot. Wait for the waiter's own exit: its
+	// access-log line, exit=1 (nothing else on k8s_slow fails before the
+	// release). go-sdk registers a request before reading the next
+	// message, so the cancel always finds the waiter.
+	waitForLogLine(t, logLines, "tool=k8s_slow exit=1 ")
 
 	// Meanwhile, another cluster is NOT blocked by dev's full slots.
 	otherRes, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
