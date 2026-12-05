@@ -23,9 +23,14 @@ require_examples_context
 echo "▸ verify broken-workloads"
 NS=lookout-uat-broken
 
-await_finding 120 'kind=health.category category=crashloops status=degraded' \
+# Same patterns as the UAT case: `.*` leaves room for fields health
+# adds between kind and category (severity= arrived after this was
+# written and silently broke an exact match). stuck lands under
+# rollouts, not pending: pending holds its verdict for --pending-age,
+# so a two-minute-old unschedulable pod still scores pending=healthy.
+await_finding 120 'kind=health\.category.*category=crashloops status=degraded' \
   -- health --namespace="$NS"
-await_finding 120 'kind=health.category category=pending status=degraded' \
+await_finding 120 'kind=health\.category.*category=rollouts status=degraded total=2' \
   -- health --namespace="$NS"
 
 # The negative control, checked once rather than polled: the assertion
