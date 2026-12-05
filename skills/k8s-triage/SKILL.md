@@ -25,7 +25,13 @@ daemon's permission gate, on the operator's say-so.
 **No target yet? Start with `scan`.** When the question is "something is
 wrong with this cluster" and nothing names a workload, one call runs
 every target-free incident check and drills into the dependency edges of
-whatever it flags:
+whatever it flags. It also sweeps the edges no workload owns: a Service
+selecting nothing, an Ingress backend that resolves to nothing, and
+every `kubernetes.io/tls` Secret whose certificate is expired or inside
+`--cert-warn` (default 720h), whether or not anything mounts it.
+`referenced_by=none` on an `edge.cert_*` finding means nothing in the
+cluster references that Secret, so its consumer is outside, for example
+a cloud load balancer:
 
 ```lookout
 lookout scan
@@ -103,7 +109,7 @@ MCP tool with the same payload:
 | what is even *in* this namespace? | `lookout triage list --namespace=prod` | kubectl get across every kind at once, one line per object, each leading with the `<Kind>/<namespace>/<name>` target every other command takes — run it before you guess an object's name, and to catch what is *missing* (a workload with no Service, a Service with no Endpoints) |
 | anything wrong in this cluster / namespace? | `lookout triage delta` | whole cluster by default; `--namespace=X` to scope; `--only=pods,nodes,pdb,system,quota,hpa` to trim classes |
 | what is this container actually logging? | `lookout triage logs --workload=Deployment/prod/api --since=30m` | Drain-clustered templates with counts, not raw lines; `--previous` reads what a crashed container said before it died |
-| is its config/dependency wiring broken? | `lookout state edges --workload=Deployment/prod/api` | verifies ConfigMap/Secret keys, Service selectors + endpoints, Ingress backends, RBAC refs, TLS expiry — emits only broken edges (`lookout state edges -A` or `--namespace=prod` sweeps every workload in scope) |
+| is its config/dependency wiring broken? | `lookout state edges --workload=Deployment/prod/api` | verifies ConfigMap/Secret keys, Service selectors + endpoints, Ingress backends, RBAC refs, TLS expiry — emits only broken edges (`lookout state edges -A` or `--namespace=prod` sweeps every workload in scope, plus every `kubernetes.io/tls` Secret for expiry, referenced or not, with `referenced_by=` saying what uses it) |
 | what exactly is this object's spec? | `lookout triage spec Deployment/prod/api` | kubectl describe, but token-dense and secret-safe; accepts kubectl aliases (`po`, `deploy`, `svc`, `cm`, …) and CRDs via discovery |
 | what changed before it broke? | `lookout triage changes Deployment/prod/api --since=30m` | rollouts, config/secret updates, rescales, node ops in the target's graph neighborhood, chronological — see "What changed before onset" |
 | what has the *system* done to it lately? | `lookout triage events --workload=Deployment/prod/api --since=1h` | deduped event timeline over the whole owner-reference tree, with HPA-thrash detection — see "Event timeline vs logs" |

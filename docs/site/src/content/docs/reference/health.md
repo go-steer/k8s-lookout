@@ -178,7 +178,9 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `endpoints` | total endpoints across the Service's EndpointSlices |
 | `slices` | how many EndpointSlices back the Service |
 | `pod` | pod named by an orphaned endpoint targetRef |
-| `via` | how the broken reference is reached from the workload: mount, ingress, or imagePullSecret |
+| `sans` | TLS certificate subject alternative names (DNS, then IP, URI, email), comma-separated, the first 5 then +N more; omitted when the certificate has none |
+| `referenced_by` | on a certificate finding from the target-free TLS Secret sweep: what in the Secret's namespace references it, as \<Kind>/\<name> — workloads by pod template, pods no workload owns, Ingresses by tls — the first 5 then +N more. none = no pod volume, projected volume, env, envFrom or Ingress tls names it (its consumer is outside the cluster, or a Gateway listener, which this pass does not read); unknown = a List those references come from was refused |
+| `via` | how the broken reference is reached from the workload: mount, ingress, or imagePullSecret; absent on the TLS Secret sweep's findings, which carry referenced_by instead |
 | `ingress` | Ingress referencing the TLS secret, or the unserved Ingress itself |
 | `host` | Ingress rule host of the broken backend (empty for the default backend) |
 | `path` | Ingress rule path of the broken backend |

@@ -52,7 +52,10 @@
 //     `state edges` dependency checks, bounded by --max-drilldown; then
 //     a target-free sweep asks the edge questions no workload owns —
 //     a Service selecting nothing, an Ingress backend or class that
-//     resolves to nothing, a certificate about to expire. The sweep
+//     resolves to nothing, a certificate about to expire — any
+//     kubernetes.io/tls Secret in scope, including one nothing in the
+//     cluster mounts (#882: the cert an external load balancer serves
+//     was invisible to the whole read path). The sweep
 //     exists because the drill-down explains workloads something else
 //     already flagged, so a fault whose only symptom is on an edge was
 //     structurally unreachable: traffic black-holing while every
@@ -243,7 +246,7 @@ func New(deps Deps) checks.Command {
 		MCPName:                 "k8s_scan",
 		MCPProfiles:             []string{"triage", "audit"},
 		InapplicableCommonFlags: []string{"workload"},
-		Summary:                 "Start here when you know something is wrong but not what: one call runs every target-free incident check across the cluster — broken workloads, dead admission webhooks, stuck volumes and PVCs, rejected Gateway routes, config drift — then drills into the dependency edges of whatever it flagged. Needs no target. Opt-in groups answer other questions: `--include=cloud` for quota headroom, zone capacity stockouts, subnet IP space and orphaned disks or static IPs; `--include=audit` for security and reliability posture; `--include=perf` for control-plane latency.",
+		Summary:                 "Start here when you know something is wrong but not what: one call runs every target-free incident check across the cluster — broken workloads, dead admission webhooks, stuck volumes and PVCs, rejected Gateway routes, config drift — then drills into the dependency edges of whatever it flagged and sweeps for edge faults no workload owns, including every TLS Secret whose certificate is expired or expiring (referenced or not). Needs no target. Opt-in groups answer other questions: `--include=cloud` for quota headroom, zone capacity stockouts, subnet IP space and orphaned disks or static IPs; `--include=audit` for security and reliability posture; `--include=perf` for control-plane latency.",
 		// One invocation is a dozen checks and two List passes; the
 		// single-check budget would abort a healthy scan of a large
 		// cluster.
@@ -254,7 +257,7 @@ func New(deps Deps) checks.Command {
 			{Name: "max-drilldown", Type: emit.FlagInt, Default: "20",
 				Help: "cap the stage-2 dependency-edge drill-down at this many workloads, worst severity first (0 disables it); the number dropped is reported as truncated= in the summary"},
 			{Name: "cert-warn", Type: emit.FlagDuration, Default: "720h",
-				Help: "report TLS certificates expiring within this window (drill-down stage; same meaning as `state edges --cert-warn`)"},
+				Help: "report TLS certificates expiring within this window (stage 2: the drill-down and the TLS Secret sweep; same meaning as `state edges --cert-warn`)"},
 		},
 		Kinds:    kindLedger(deps.registry()),
 		Output:   outputGlossary(deps.registry()),
@@ -275,6 +278,7 @@ func ownFields() []checks.OutputField {
 		{Name: "skipped", Doc: "summary-line note: opt-in groups this scan did NOT run (switch one on with --include=<group>) — stated so a quiet scan is never mistaken for a complete one"},
 		{Name: "drilldown", Doc: "summary-line note: workloads the stage-2 dependency-edge drill-down covered"},
 		{Name: "truncated", Doc: "summary-line note: drill-down candidates dropped by --max-drilldown"},
+		{Name: "unavailable", Doc: "summary-line note: the checks that ran but could not answer in full — each emitted an explicit *.unavailable record saying why — comma-separated; `state edges` here means stage 2 could not list Secrets, so the TLS Secret expiry sweep did not run"},
 		{Name: "autopilot_idle_folded", Doc: "summary-line note: webhook findings folded under cluster.autopilot_idle — GKE-managed webhooks whose backend cannot run because the idle Autopilot cluster has, by design, no node"},
 		{Name: "drilldown_skipped", Doc: "summary-line note: comma-separated resources the drill-down's List pass was refused (RBAC forbidden — under the built-in view role: nodes, secrets and the RBAC kinds, plus ingressclasses and storageclasses) or found not served. The edge checks that need them did not run and stay silent rather than calling every reference missing, so a quiet drill-down under this note is not a clean one. Kept concise on purpose: each listed resource needs `list` granted via a ClusterRole (lookout's shipped ClusterRole grants every one), and `lookout state edges --workload=<a flagged workload>` prints the full reason per resource — refused verb, scope, whether the built-in view role grants it, and the grant that fixes it — as read.unavailable records"},
 	}
@@ -327,10 +331,12 @@ func kindLedger(reg *checks.Registry) []checks.KindField {
 	}
 	// Stage 2 is `state edges` called in memory, past the registry —
 	// same reason outputGlossary reaches for the constructor directly.
-	// Its validity ledger only: read.unavailable is the standalone
-	// command's record of its own List pass, which the drill-down
-	// never emits.
+	// Its validity ledger, plus read.unavailable for the one List gap
+	// stage 2 records as a finding rather than only in the
+	// drilldown_skipped note: a refused Secrets List, which leaves the
+	// TLS Secret expiry sweep unrun (#882).
 	add(state.EdgeKinds())
+	add([]checks.KindField{state.UnreadKind()})
 	return out
 }
 
@@ -744,9 +750,10 @@ func (s *scanner) flushStageResults(inv emit.Invocation) error {
 // drilldown is stage 2: one List pass, then the `state edges`
 // dependency checks in memory for each workload stage 1 flagged,
 // followed by the target-free sweep for the edge faults no workload
-// owns. The gap analysis worried about an unbounded fan-out of List
-// calls; there is exactly one, and both halves run over the objects it
-// already returned.
+// owns — including every kubernetes.io/tls Secret in scope judged for
+// certificate expiry, referenced or not (#882). The gap analysis
+// worried about an unbounded fan-out of List calls; there is exactly
+// one, and both halves run over the objects it already returned.
 func drilldown(ctx context.Context, deps Deps, inv emit.Invocation, s *scanner, maxDrill int, certWarn time.Duration) (drilled, truncated, scanned int, skipped string) {
 	s.stage = "state edges"
 	_ = inv.Out.Stamp("check", "state edges")
@@ -781,6 +788,14 @@ func drilldown(ctx context.Context, deps Deps, inv emit.Invocation, s *scanner, 
 	}
 	scanned = cluster.Scanned()
 	skipped = cluster.SkippedNote()
+	// The TLS Secret sweep below is a claim about every certificate in
+	// scope, so its absence is a finding, not just a word in the
+	// drilldown_skipped note: under a role that may not list Secrets
+	// (the built-in view) this says so, with the grant that fixes it
+	// (#882). The observe tap then names `state edges` in unavailable=.
+	for _, f := range cluster.UnreadFindings(state.CertSweepUnverified) {
+		_ = inv.Out.Emit(f)
+	}
 
 	targets, truncated := resolveTargets(cluster, s.subjects, maxDrill)
 	now := deps.now()
@@ -791,6 +806,11 @@ func drilldown(ctx context.Context, deps Deps, inv emit.Invocation, s *scanner, 
 	// is the more useful of the two — so it is deduplicated on the
 	// subject rather than on the message.
 	claimed := map[string]bool{}
+	// Secrets the attributed half already reported a certificate
+	// finding for. The sweep judges every TLS Secret in scope, including
+	// the ones a flagged workload mounts; the attributed finding names
+	// the workload, so it wins (state.CertSubjectKey).
+	certs := map[string]bool{}
 	for _, wl := range targets {
 		if ctx.Err() != nil {
 			break
@@ -814,6 +834,9 @@ func drilldown(ctx context.Context, deps Deps, inv emit.Invocation, s *scanner, 
 			if f.Kind == kindSelectorEmpty {
 				claimed[subjectKey(f)] = true
 			}
+			if k, ok := state.CertSubjectKey(f); ok {
+				certs[k] = true
+			}
 			_ = inv.Out.Emit(f)
 		}
 	}
@@ -826,6 +849,9 @@ func drilldown(ctx context.Context, deps Deps, inv emit.Invocation, s *scanner, 
 			continue
 		}
 		if f.Kind == kindSelectorEmpty && claimed[subjectKey(f)] {
+			continue
+		}
+		if k, ok := state.CertSubjectKey(f); ok && certs[k] {
 			continue
 		}
 		seen[edgeKey(f)] = true

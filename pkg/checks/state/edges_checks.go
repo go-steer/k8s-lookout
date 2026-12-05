@@ -28,12 +28,10 @@ package state
 // here to drift.
 //
 // No secret material can appear here: cert findings carry only
-// subject/notAfter/days-left, and the pkg/emit sanitizer additionally
+// subject/SANs/notAfter/days-left, and the pkg/emit sanitizer additionally
 // masks every emitted value (§6.5) — but nothing below relies on it.
 
 import (
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"math"
 	"sort"
@@ -50,6 +48,7 @@ import (
 	"github.com/go-steer/k8s-lookout/pkg/checks"
 	"github.com/go-steer/k8s-lookout/pkg/emit"
 	"github.com/go-steer/k8s-lookout/pkg/graph"
+	"github.com/go-steer/k8s-lookout/pkg/tlscert"
 )
 
 // EdgeKinds is the finding-kind ledger of the edge checks. It is
@@ -70,9 +69,9 @@ func EdgeKinds() []checks.KindField {
 		checks.Kind("edge.endpoints_orphaned", "an endpoint targetRef names a pod that no longer exists", emit.SeverityWarning),
 		checks.Kind("edge.endpoints_unready", "the endpoint ready-count disagrees with the selected pods (stale or lagging slices); critical at zero ready", emit.SeverityCritical, emit.SeverityWarning),
 		checks.Kind("edge.backend_missing", "an Ingress backend service, or the port it names, does not exist", emit.SeverityCritical),
-		checks.Kind("edge.cert_expired", "a TLS certificate's NotAfter is in the past", emit.SeverityCritical),
-		checks.Kind("edge.cert_expiring", "a TLS certificate expires within --cert-warn", emit.SeverityWarning),
-		checks.Kind("edge.cert_invalid", "tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls", emit.SeverityWarning),
+		checks.Kind(kindCertExpired, "a TLS certificate's NotAfter is in the past (a bundle is judged by its earliest-expiring certificate); warning instead of critical when the target-free TLS Secret sweep finds nothing in the cluster referencing the Secret (referenced_by=none)", emit.SeverityCritical, emit.SeverityWarning),
+		checks.Kind(kindCertExpiring, "a TLS certificate expires within --cert-warn — one a workload or Ingress reaches, or, in the target-free sweep, any kubernetes.io/tls Secret in scope, referenced or not", emit.SeverityWarning),
+		checks.Kind(kindCertInvalid, "tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret", emit.SeverityWarning, emit.SeverityInfo),
 		checks.Kind("edge.rbac_dangling", "a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role", emit.SeverityWarning),
 	}
 }
@@ -152,7 +151,9 @@ func (e *edgeScan) run() []emit.Finding {
 //
 // The checks it runs are exactly the ones whose subject is not the
 // workload — a Service selecting nothing, an Ingress backend or class
-// that does not resolve, an expiring TLS certificate. Each of those is
+// that does not resolve, an expiring TLS certificate (every
+// kubernetes.io/tls Secret in scope, referenced or not, #882; see
+// checkSecretCerts). Each of those is
 // unreachable from a workload-first drill-down when every workload is
 // healthy, which is the whole of #331: a Service can black-hole
 // traffic while `kubectl get deploy` looks perfect, and the drill-down
@@ -173,6 +174,7 @@ func (e *edgeScan) runSweep() []emit.Finding {
 	e.checkSelectors()
 	e.checkIngresses()
 	e.checkCerts()
+	e.checkSecretCerts()
 	return e.findings
 }
 
@@ -1596,61 +1598,312 @@ func (e *edgeScan) checkCerts() {
 			continue // non-TLS mounted secrets have no cert to check
 		}
 
-		block, _ := pem.Decode(s.Data[corev1.TLSCertKey])
-		var cert *x509.Certificate
-		if block != nil && block.Type == "CERTIFICATE" {
-			cert, _ = x509.ParseCertificate(block.Bytes)
-		}
-		if cert == nil {
-			e.add(emit.Finding{
-				Kind:         "edge.cert_invalid",
-				Severity:     emit.SeverityWarning,
-				Namespace:    s.Namespace,
-				KindOfObject: "Secret",
-				Name:         s.Name,
-				Reason:       "InvalidCertificate",
-				Message:      "tls.crt does not contain a parseable X.509 certificate",
-				Details:      baseDetails(),
-			})
+		v, bad := e.judgeCert(s)
+		if !bad {
 			continue
 		}
+		e.add(emit.Finding{
+			Kind:         v.findingKind,
+			Severity:     v.severity,
+			Namespace:    s.Namespace,
+			KindOfObject: "Secret",
+			Name:         s.Name,
+			Reason:       v.reason,
+			Message:      v.message,
+			Details:      append(baseDetails(), v.fields...),
+		})
+	}
+}
 
-		subject := cert.Subject.CommonName
-		if subject == "" {
-			subject = cert.Subject.String()
-		}
-		days := int(math.Floor(cert.NotAfter.Sub(e.now).Hours() / 24))
-		certDetails := func() []emit.Field {
-			return append(baseDetails(),
-				emit.Field{Key: "subject", Value: subject},
-				emit.Field{Key: "not_after", Value: cert.NotAfter.UTC().Format(time.RFC3339)},
-				emit.Field{Key: "days_left", Value: strconv.Itoa(days)})
-		}
-		switch {
-		case cert.NotAfter.Before(e.now):
-			e.add(emit.Finding{
-				Kind:         "edge.cert_expired",
-				Severity:     emit.SeverityCritical,
-				Namespace:    s.Namespace,
-				KindOfObject: "Secret",
-				Name:         s.Name,
-				Reason:       "CertificateExpired",
-				Message:      fmt.Sprintf("certificate expired %dd ago", -days),
-				Details:      certDetails(),
-			})
-		case cert.NotAfter.Sub(e.now) <= e.certWarn:
-			e.add(emit.Finding{
-				Kind:         "edge.cert_expiring",
-				Severity:     emit.SeverityWarning,
-				Namespace:    s.Namespace,
-				KindOfObject: "Secret",
-				Name:         s.Name,
-				Reason:       "CertificateExpiringSoon",
-				Message:      fmt.Sprintf("certificate expires in %dd", days),
-				Details:      certDetails(),
-			})
+// Certificate verdict kinds, shared by the reachable-cert check and the
+// TLS Secret sweep.
+const (
+	kindCertExpired  = "edge.cert_expired"
+	kindCertExpiring = "edge.cert_expiring"
+	kindCertInvalid  = "edge.cert_invalid"
+)
+
+// certVerdict is what one kubernetes.io/tls Secret's tls.crt says:
+// the kind, severity, reason and message of the finding it earns, and
+// the certificate facts (subject, sans, not_after, days_left) that go
+// in its details. Never any certificate or key bytes.
+type certVerdict struct {
+	findingKind, severity, reason, message string
+	fields                                 []emit.Field
+}
+
+// maxSANs bounds the sans= detail: a wildcard-heavy or multi-tenant
+// certificate can carry hundreds of names, and the finding only needs
+// enough of them to recognize the certificate.
+const maxSANs = 5
+
+// judgeCert judges a kubernetes.io/tls Secret against the --cert-warn
+// window. The second return is false when the certificate is healthy.
+// Parsing is pkg/tlscert's — the watch path's expiry source uses the
+// same function — so a bundle is judged by the certificate in it that
+// expires first, on both paths.
+func (e *edgeScan) judgeCert(s *corev1.Secret) (certVerdict, bool) {
+	cert := tlscert.Earliest(s.Data[corev1.TLSCertKey])
+	if cert == nil {
+		return certVerdict{
+			findingKind: kindCertInvalid,
+			severity:    emit.SeverityWarning,
+			reason:      "InvalidCertificate",
+			message:     "tls.crt does not contain a parseable X.509 certificate",
+		}, true
+	}
+	days := int(math.Floor(cert.NotAfter.Sub(e.now).Hours() / 24))
+	fields := []emit.Field{{Key: "subject", Value: tlscert.Subject(cert)}}
+	if sans := capList(tlscert.SANs(cert), maxSANs); sans != "" {
+		fields = append(fields, emit.Field{Key: "sans", Value: sans})
+	}
+	fields = append(fields,
+		emit.Field{Key: "not_after", Value: cert.NotAfter.UTC().Format(time.RFC3339)},
+		emit.Field{Key: "days_left", Value: strconv.Itoa(days)})
+	switch {
+	case cert.NotAfter.Before(e.now):
+		return certVerdict{
+			findingKind: kindCertExpired,
+			severity:    emit.SeverityCritical,
+			reason:      "CertificateExpired",
+			message:     fmt.Sprintf("certificate expired %dd ago", -days),
+			fields:      fields,
+		}, true
+	case cert.NotAfter.Sub(e.now) <= e.certWarn:
+		return certVerdict{
+			findingKind: kindCertExpiring,
+			severity:    emit.SeverityWarning,
+			reason:      "CertificateExpiringSoon",
+			message:     fmt.Sprintf("certificate expires in %dd", days),
+			fields:      fields,
+		}, true
+	}
+	return certVerdict{}, false
+}
+
+// capList joins items with commas, keeping the first max and saying
+// how many it dropped ("a,b,c,+4 more"). "" for no items.
+func capList(items []string, max int) string {
+	if len(items) <= max {
+		return strings.Join(items, ",")
+	}
+	return strings.Join(items[:max], ",") + ",+" + strconv.Itoa(len(items)-max) + " more"
+}
+
+// maxReferrers bounds the referenced_by= detail the same way maxSANs
+// bounds sans=.
+const maxReferrers = 5
+
+// referrerLists are the Lists secretReferrers reads references from.
+// When any of them was skipped, an empty referrer set is not evidence
+// that nothing references a Secret.
+var referrerLists = []ListRequirement{
+	{"", "pods"},
+	{"apps", "deployments"},
+	{"apps", "replicasets"},
+	{"apps", "statefulsets"},
+	{"apps", "daemonsets"},
+	{"batch", "jobs"},
+	{"batch", "cronjobs"},
+	{"networking.k8s.io", "ingresses"},
+}
+
+// checkSecretCerts is the TLS Secret sweep (#882), run only in the
+// target-free pass: every kubernetes.io/tls Secret the List pass read,
+// judged for expiry whether or not anything references it.
+//
+// checkCerts reaches a certificate only through a workload's mounts or
+// an Ingress, so a cert nothing in the cluster mounts — the one an
+// external load balancer serves, or one staged for a future Gateway —
+// was invisible to the whole read path while the watch path's expiry
+// source, which sweeps namespaces, caught it. This closes that gap
+// without a second List: LoadCluster already reads every Secret in
+// scope (values trimmed per page to tls.crt, see trimEdgeSecret), so
+// the sweep filters by type over the objects it already holds.
+//
+// Secrets checkCerts already judged in this pass (the Ingress-reached
+// ones) are skipped, and callers that also ran the workload pass drop
+// the sweep's verdict on a Secret that pass reported (CertSubjectKey),
+// so one certificate is one finding.
+//
+// Each finding says what references the Secret: referenced_by= lists
+// the workloads (by pod template), bare pods and Ingresses that name
+// it, or "none". "none" is a claim about what this pass reads — pod
+// volumes, projected volumes, env and envFrom, and Ingress tls — and
+// Gateway listener certificateRefs are not among them.
+//
+// An unreferenced certificate is judged one step lower where the
+// difference matters: expired is a warning rather than critical,
+// because nothing in the cluster is serving it and a long-dead leftover
+// is the commonest shape; unparseable is info, because a placeholder
+// nothing mounts breaks nothing yet. Expiring stays a warning — that is
+// the case the sweep exists for: the cert still works, and whoever
+// consumes it outside the cluster has the --cert-warn window to renew
+// it.
+func (e *edgeScan) checkSecretCerts() {
+	if e.unread("", "secrets") {
+		return // the caller's read.unavailable record says so
+	}
+	referrers := e.secretReferrers()
+	var blind []string
+	for _, r := range referrerLists {
+		if e.unread(r.Group, r.Resource) {
+			blind = append(blind, r.String())
 		}
 	}
+	for _, k := range sortedKeys(e.ix.secrets) {
+		s := e.ix.secrets[k]
+		if s.Type != corev1.SecretTypeTLS {
+			continue
+		}
+		if _, judged := e.ingressTLS[k]; judged {
+			continue
+		}
+		v, bad := e.judgeCert(s)
+		if !bad {
+			continue
+		}
+		refs := referrers[k]
+		referencedBy := capList(refs, maxReferrers)
+		switch {
+		case len(refs) > 0:
+		case len(blind) > 0:
+			// A referrer may sit in a List this pass was refused, so
+			// "none" would be invented from a permission gap: say
+			// unknown and keep the referenced severity.
+			referencedBy = "unknown"
+			v.message += "; whether anything references this Secret is unknown: " + strings.Join(blind, ", ") + " not read"
+		default:
+			referencedBy = "none"
+			switch v.findingKind {
+			case kindCertExpired:
+				v.severity = emit.SeverityWarning
+			case kindCertInvalid:
+				v.severity = emit.SeverityInfo
+			}
+			v.message += "; nothing in the cluster references this Secret (pod volumes and env, Ingress tls), so its consumer, if any, is outside what lookout reads: an external load balancer or a Gateway listener"
+		}
+		e.add(emit.Finding{
+			Kind:         v.findingKind,
+			Severity:     v.severity,
+			Namespace:    s.Namespace,
+			KindOfObject: "Secret",
+			Name:         s.Name,
+			Reason:       v.reason,
+			Message:      v.message,
+			Details:      append([]emit.Field{{Key: "referenced_by", Value: referencedBy}}, v.fields...),
+		})
+	}
+}
+
+// secretReferrers maps each Secret (ns/name) to what references it, as
+// sorted <Kind>/<name> entries in the Secret's namespace: workloads by
+// their pod template (so a CronJob between runs, or a Deployment scaled
+// to zero, still counts) and by their pods, pods no workload owns, and
+// Ingresses by their tls entries. A workload's pods are represented by
+// its outermost controller, and an owned ReplicaSet or Job by its
+// Deployment or CronJob.
+func (e *edgeScan) secretReferrers() map[string][]string {
+	sets := map[string]map[string]bool{}
+	add := func(ns, secret, who string) {
+		k := key(ns, secret)
+		if sets[k] == nil {
+			sets[k] = map[string]bool{}
+		}
+		sets[k][who] = true
+	}
+	for _, tk := range sortedKeys(e.ix.templates) {
+		kind, rest, ok := strings.Cut(tk, "/")
+		if !ok {
+			continue
+		}
+		ns, name, ok := strings.Cut(rest, "/")
+		if !ok || e.ownedByWorkload(kind, ns, name) {
+			continue
+		}
+		for _, sec := range e.ix.templates[tk].secrets {
+			add(ns, sec, kind+"/"+name)
+		}
+	}
+	// Pods too, not only templates: a pod can carry a reference its
+	// template does not (a volume an admission webhook injected).
+	for _, pk := range sortedKeys(e.ix.pods) {
+		p := e.ix.pods[pk]
+		who := e.outermostOwner(p)
+		for _, r := range podRefs(p) {
+			if r.kind == graph.KindSecret {
+				add(p.Namespace, r.name, who)
+			}
+		}
+	}
+	for _, ing := range e.ix.ingresses {
+		for i := range ing.Spec.TLS {
+			if sec := ing.Spec.TLS[i].SecretName; sec != "" {
+				add(ing.Namespace, sec, "Ingress/"+ing.Name)
+			}
+		}
+	}
+	out := make(map[string][]string, len(sets))
+	for k, set := range sets {
+		out[k] = sortedKeys(set)
+	}
+	return out
+}
+
+// outermostOwner names a pod's outermost observed workload controller
+// as <Kind>/<name> — the Deployment above its ReplicaSet — or the pod
+// itself when no workload owns it.
+func (e *edgeScan) outermostOwner(p *corev1.Pod) string {
+	out := "Pod/" + p.Name
+	id, ok := e.snap.Lookup(graph.KindPod, p.Namespace, p.Name)
+	if !ok {
+		return out
+	}
+	// OwnerChain is immediate-owner-first, so the last workload-kind
+	// entry is the outermost controller (as in Cluster.TopWorkload).
+	for _, owner := range e.snap.OwnerChain(id) {
+		ref, resolved := e.snap.Resolve(owner)
+		if !resolved || !ref.Observed {
+			continue
+		}
+		if _, isWorkload := workloadKinds[ref.Kind.String()]; isWorkload {
+			out = ref.Kind.String() + "/" + ref.Name
+		}
+	}
+	return out
+}
+
+// templateSecrets names the Secrets a pod template references (env,
+// envFrom, plain and projected volumes), sorted and deduplicated.
+func templateSecrets(spec corev1.PodSpec) []string {
+	set := map[string]bool{}
+	for _, r := range podRefs(&corev1.Pod{Spec: spec}) {
+		if r.kind == graph.KindSecret {
+			set[r.name] = true
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return sortedKeys(set)
+}
+
+// CertSubjectKey identifies the Secret a TLS-certificate finding
+// (edge.cert_expired, edge.cert_expiring, edge.cert_invalid) judges;
+// ok is false for every other finding. A composition that runs the
+// workload pass and then the target-free sweep (`state edges -A`,
+// `lookout scan` stage 2) drops a sweep certificate finding whose key
+// the workload pass already emitted: the two describe one certificate
+// in different words (via=mount against referenced_by=), and the
+// workload pass's, which names the workload, is the more useful one.
+func CertSubjectKey(f emit.Finding) (string, bool) {
+	switch f.Kind {
+	case kindCertExpired, kindCertExpiring, kindCertInvalid:
+		if f.KindOfObject == "Secret" {
+			return key(f.Namespace, f.Name), true
+		}
+	}
+	return "", false
 }
 
 // ---------------------------------------------------------------------------
