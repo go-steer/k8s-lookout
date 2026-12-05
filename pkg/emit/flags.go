@@ -346,8 +346,30 @@ func ParseWorkload(s string) (WorkloadRef, error) {
 		return WorkloadRef{}, nil
 	}
 	parts := strings.Split(s, "/")
+	if len(parts) == 2 && parts[1] != "" && isNodeKind(parts[0]) {
+		// The natural way to name a node, and no workload-scoped
+		// command takes one. Rather than only restating the syntax,
+		// say which reads do answer for a node (#883: an eval agent
+		// asked for a bundle of Node/<name> and got the bare syntax
+		// error back). The MCP names ride along because the same
+		// message reaches an MCP client, which knows tools, not
+		// commands.
+		return WorkloadRef{}, fmt.Errorf("invalid workload %q: a Node is cluster-scoped, not a workload (want <Kind>/<namespace>/<name>). "+
+			"For the node itself: triage spec Node/%s (k8s_resource_spec); its conditions, pressure, taints and cordon: triage delta with -A (k8s_triage_delta); "+
+			"its usage against allocatable: triage top with -A (k8s_resource_top)", s, parts[1])
+	}
 	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 		return WorkloadRef{}, fmt.Errorf("invalid workload %q (want <Kind>/<namespace>/<name>)", s)
 	}
 	return WorkloadRef{Kind: parts[0], Namespace: parts[1], Name: parts[2]}, nil
+}
+
+// isNodeKind reports whether a --workload kind token names a Node, in
+// the spellings kubectl accepts.
+func isNodeKind(kind string) bool {
+	switch strings.ToLower(kind) {
+	case "node", "nodes", "no":
+		return true
+	}
+	return false
 }

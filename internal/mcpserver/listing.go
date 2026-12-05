@@ -33,24 +33,24 @@ import (
 // `--profile=triage --list-tools` sees the actual number the model
 // pays on every turn, not an assurance that it went down.
 func ToolListing(reg *checks.Registry, tools map[string]bool) string {
-	return toolListing(reg, tools, nil, false)
+	return toolListing(reg, tools, nil, false, nil)
 }
 
 // MultiClusterToolListing is ToolListing for a multi-cluster endpoint
 // (#700): every schema carries the cluster argument, and
 // k8s_list_clusters is advertised too.
 func MultiClusterToolListing(reg *checks.Registry, tools map[string]bool) string {
-	return toolListing(reg, tools, nil, true)
+	return toolListing(reg, tools, nil, true, nil)
 }
 
 // ToolListingFor renders the advertised surface taking configured
-// server-scoped path flags into account (#867), matching what New
-// serves.
-func ToolListingFor(reg *checks.Registry, tools map[string]bool, flags ServerFlags, multi bool) string {
-	return toolListing(reg, tools, &flags, multi)
+// server-scoped path flags (#867) and the selected profiles' views of
+// each tool (#884) into account, matching what New serves.
+func ToolListingFor(reg *checks.Registry, tools map[string]bool, flags ServerFlags, multi bool, v Views) string {
+	return toolListing(reg, tools, &flags, multi, v)
 }
 
-func toolListing(reg *checks.Registry, tools map[string]bool, flags *ServerFlags, multi bool) string {
+func toolListing(reg *checks.Registry, tools map[string]bool, flags *ServerFlags, multi bool, v Views) string {
 	var b strings.Builder
 	var cmds []checks.Command
 	if flags != nil {
@@ -72,7 +72,7 @@ func toolListing(reg *checks.Registry, tools map[string]bool, flags *ServerFlags
 		count++
 	}
 	for _, c := range cmds {
-		n := toolBytes(c, multi)
+		n := toolBytes(c, multi, v)
 		fmt.Fprintf(&b, "%-26s %7d  %s\n", c.MCPName, n, c.Name)
 		total += n
 	}
@@ -84,15 +84,16 @@ func toolListing(reg *checks.Registry, tools map[string]bool, flags *ServerFlags
 // SchemaBytes is the total tools/list payload a selection advertises.
 // It is the number the profile flags exist to move, so it is
 // available to anything that wants to assert on it rather than
-// buried in the listing's formatting.
-func SchemaBytes(reg *checks.Registry, tools map[string]bool) int {
+// buried in the listing's formatting. v are the profiles whose views
+// of each tool (#884) are measured; nil measures every tool in full.
+func SchemaBytes(reg *checks.Registry, tools map[string]bool, v Views) int {
 	total := 0
 	cmds := Advertised(reg, tools)
 	if gc := glossaryCommands(cmds); len(gc) > 0 {
 		total += marshaledBytes(explainFieldsTool(gc))
 	}
 	for _, c := range cmds {
-		total += toolBytes(c, false)
+		total += toolBytes(c, false, v)
 	}
 	return total
 }
@@ -102,11 +103,11 @@ func SchemaBytes(reg *checks.Registry, tools map[string]bool) int {
 // annotations. Marshaling the real mcp.Tool rather than measuring the
 // pieces means the number tracks the wire shape even if the SDK
 // changes it.
-func toolBytes(c checks.Command, multi bool) int {
+func toolBytes(c checks.Command, multi bool, v Views) int {
 	return marshaledBytes(&mcp.Tool{
 		Name:        c.MCPName,
-		Description: toolDescription(c),
-		InputSchema: toolSchema(c, multi),
+		Description: toolDescription(c, v),
+		InputSchema: toolSchema(c, multi, v),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: !c.Writes},
 	})
 }

@@ -242,9 +242,20 @@ func (d Deps) now() time.Time {
 // have finished — calls this and registers the result.
 func New(deps Deps) checks.Command {
 	return checks.Command{
-		Name:                    "scan",
-		MCPName:                 "k8s_scan",
-		MCPProfiles:             []string{"triage", "audit"},
+		Name:        "scan",
+		MCPName:     "k8s_scan",
+		MCPProfiles: []string{"triage", "audit"},
+		// An incident agent that is offered --include takes it: 16 of
+		// 73 scan calls in an eval opted into audit mid-incident, each
+		// about 50 KB of posture findings with nothing about the fault
+		// in them (#884). The triage profile does not advertise it; the
+		// audit profile, which exists for that question, still does.
+		MCPProfileViews: map[string]checks.MCPProfileView{
+			"triage": {
+				Hide:    []string{"include"},
+				Summary: "Start here when you know something is wrong but not what: one call runs every target-free incident check across the cluster — broken workloads, dead admission webhooks, stuck volumes and PVCs, rejected Gateway routes, config drift — then drills into the dependency edges of whatever it flagged. Needs no target. Security and reliability posture is a different question, served by the audit profile (`lookout mcp --profile=audit`).",
+			},
+		},
 		InapplicableCommonFlags: []string{"workload"},
 		Summary:                 "Start here when you know something is wrong but not what: one call runs every target-free incident check across the cluster — broken workloads, dead admission webhooks, stuck volumes and PVCs, rejected Gateway routes, config drift — then drills into the dependency edges of whatever it flagged and sweeps for edge faults no workload owns, including every TLS Secret whose certificate is expired or expiring (referenced or not). Needs no target. Opt-in groups answer other questions: `--include=cloud` for quota headroom, zone capacity stockouts, subnet IP space and orphaned disks or static IPs; `--include=audit` for security and reliability posture; `--include=perf` for control-plane latency.",
 		// One invocation is a dozen checks and two List passes; the

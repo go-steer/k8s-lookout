@@ -146,6 +146,21 @@ func TestGoldenLogfmtWorkload(t *testing.T) {
 	}
 }
 
+// A --namespace that agrees with the workload's is the same request,
+// not a usage error (#883): the answer is byte-identical.
+func TestWorkloadWithItsOwnNamespace(t *testing.T) {
+	cs, logs := checkoutFixture()
+	bare := checktest.Run(t, New(deps(cs, logs)), "--workload=Deployment/shop/checkout")
+	cs, logs = checkoutFixture()
+	both := checktest.Run(t, New(deps(cs, logs)), "--workload=Deployment/shop/checkout", "--namespace=shop")
+	if both.Code != emit.ExitData {
+		t.Fatalf("exit = %d, stderr: %s", both.Code, both.Stderr)
+	}
+	if both.Stdout != bare.Stdout {
+		t.Errorf("an agreeing --namespace changed the answer:\n got: %q\nwant: %q", both.Stdout, bare.Stdout)
+	}
+}
+
 func TestFetchOptionsPropagate(t *testing.T) {
 	cs, logs := checkoutFixture()
 	res := checktest.Run(t, New(deps(cs, logs)),
@@ -268,7 +283,8 @@ func TestScopeAndFlagValidation(t *testing.T) {
 		{"no scope", nil, "scope required"},
 		{"pod without namespace", []string{"--pod=x"}, "--pod requires --namespace"},
 		{"pod with workload", []string{"--pod=x", "--workload=Deployment/shop/checkout"}, "mutually exclusive"},
-		{"workload with namespace", []string{"--workload=Deployment/shop/checkout", "--namespace=shop"}, "carries its own namespace"},
+		{"workload with a contradicting namespace", []string{"--workload=Deployment/shop/checkout", "--namespace=prod"}, "--namespace=prod contradicts --workload namespace shop"},
+		{"workload with -A", []string{"--workload=Deployment/shop/checkout", "-A"}, "-A does not combine with --workload"},
 		{"bad kind", []string{"--workload=CronJob/shop/x"}, "unsupported workload kind"},
 		{"zero cap", []string{"--namespace=shop", "--max-templates=0"}, "--max-templates must be positive"},
 		{"negative tail", []string{"--namespace=shop", "--tail=-1"}, "--tail must not be negative"},

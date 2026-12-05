@@ -36,7 +36,7 @@ func TestInputSchema_GraphBackedGetsHistoryFlags(t *testing.T) {
 		Run:     func(context.Context, emit.Invocation) (int, error) { return 0, nil },
 	}
 
-	live := inputSchema(base)
+	live := inputSchema(base, nil)
 	for _, prop := range []string{"at", "store"} {
 		if _, ok := live.Properties[prop]; ok {
 			t.Errorf("live-only schema must not expose %q", prop)
@@ -45,7 +45,7 @@ func TestInputSchema_GraphBackedGetsHistoryFlags(t *testing.T) {
 
 	gb := base
 	gb.GraphBacked = true
-	schema := inputSchema(gb)
+	schema := inputSchema(gb, nil)
 	for _, prop := range []string{"at", "store_cluster"} {
 		if _, ok := schema.Properties[prop]; !ok {
 			t.Errorf("graph-backed schema missing %q", prop)
@@ -57,7 +57,7 @@ func TestInputSchema_GraphBackedGetsHistoryFlags(t *testing.T) {
 
 	// argv mapping accepts client-safe history flags (`at`, `store_cluster`)
 	// and rejects host-path `--store`.
-	args, err := argv(gb, []byte(`{"at":"20m","store_cluster":"prod-east"}`))
+	args, err := argv(gb, []byte(`{"at":"20m","store_cluster":"prod-east"}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +65,11 @@ func TestInputSchema_GraphBackedGetsHistoryFlags(t *testing.T) {
 	if len(args) != len(want) || args[0] != want[0] || args[1] != want[1] {
 		t.Errorf("argv = %v, want %v", args, want)
 	}
-	if _, err := argv(gb, []byte(`{"store":"/var/lib/lookout/lookout.db"}`)); err == nil {
+	if _, err := argv(gb, []byte(`{"store":"/var/lib/lookout/lookout.db"}`), nil); err == nil {
 		t.Error("graph-backed argv must reject server-scoped store property")
 	}
 	// ...and rejects them for live-only commands.
-	if _, err := argv(base, []byte(`{"at":"20m"}`)); err == nil {
+	if _, err := argv(base, []byte(`{"at":"20m"}`), nil); err == nil {
 		t.Error("live-only argv must reject the at property")
 	}
 }

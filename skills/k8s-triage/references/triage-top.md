@@ -4,7 +4,7 @@
 
 Point-in-time CPU/memory saturation vs limits: kubectl top, but judged — usage-vs-limit percent per container with the OOM asymmetry built in (memory ≥95% of limit is critical, CPU caps at warning: it throttles, it does not kill); -A adds node usage vs allocatable. Trends/ETAs live in the sentinel's saturation source; --history adds window stats via the cloud provider.
 
-MCP tool: `k8s_resource_top`
+MCP tool: `k8s_resource_top` (MCP profile: `triage`)
 
 ## Usage
 

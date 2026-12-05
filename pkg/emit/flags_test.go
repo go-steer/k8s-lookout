@@ -17,6 +17,7 @@ package emit
 import (
 	"flag"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,6 +44,22 @@ func TestParseWorkload(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("ParseWorkload(%q) = %+v, want %+v", tt.in, got, tt.want)
 		}
+	}
+	// A node named the natural way is still refused, but the error
+	// points at the reads that do take a node (#883).
+	for _, in := range []string{"Node/gke-pool-1-abc", "nodes/gke-pool-1-abc", "no/gke-pool-1-abc"} {
+		_, err := ParseWorkload(in)
+		if err == nil {
+			t.Fatalf("ParseWorkload(%q) accepted a node", in)
+		}
+		for _, want := range []string{"cluster-scoped", "triage spec Node/gke-pool-1-abc", "k8s_triage_delta", "k8s_resource_top"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("ParseWorkload(%q) = %v, want it to mention %q", in, err, want)
+			}
+		}
+	}
+	if _, err := ParseWorkload("Deployment/api"); err == nil || strings.Contains(err.Error(), "Node") {
+		t.Errorf("a two-part workload that is not a node got the node pointer: %v", err)
 	}
 	if s := (WorkloadRef{"Deployment", "prod", "api"}).String(); s != "Deployment/prod/api" {
 		t.Errorf("String() = %q", s)

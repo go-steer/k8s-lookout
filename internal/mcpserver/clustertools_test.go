@@ -133,7 +133,7 @@ func TestMultiClusterToolList(t *testing.T) {
 // pins the whole list).
 func TestSingleClusterSchemaUnchanged(t *testing.T) {
 	c := targetEchoCommand("triage echolabelled", "k8s_echo_labelled", true)
-	if !reflect.DeepEqual(toolSchema(c, false), inputSchema(c)) {
+	if !reflect.DeepEqual(toolSchema(c, false, nil), inputSchema(c, nil)) {
 		t.Error("toolSchema(c, false) differs from inputSchema(c)")
 	}
 }

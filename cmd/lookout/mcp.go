@@ -401,6 +401,14 @@ in the model's accuracy at choosing among near-identical options — the
 full surface is well over a hundred kilobytes of JSON schema. Serve
 the smallest surface that answers the questions the agent asks.
 
+A profile also leaves out of its tools' schemas the parameters that
+serve a different job: triage does not advertise k8s_scan include
+(posture is the audit profile's job) or tuning knobs such as
+k8s_triage_workload lists. A client that passes one is still served
+as before. A parameter stays advertised if any selected profile the
+tool belongs to shows it, and a tool reached through no selected
+profile is shown in full.
+
 With no flags the transport is stdio: JSON-RPC on stdin/stdout, the
 transport a daemon uses when it spawns "lookout mcp" as a child
 process. Diagnostics go to stderr only.
@@ -647,7 +655,7 @@ func mcpMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if *listTools {
-		fmt.Fprint(stdout, mcpserver.ToolListingFor(reg, selected, serverFlags, multiCluster))
+		fmt.Fprint(stdout, mcpserver.ToolListingFor(reg, selected, serverFlags, multiCluster, mcpserver.ResolveViews(*profile, *tools)))
 		return 0
 	}
 
@@ -737,6 +745,7 @@ func mcpMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		mcpserver.WithQueuePerCluster(*listen == "" && *wf.listen == ""),
 		mcpserver.WithMaxResponseBytes(*maxResponseBytes),
 		mcpserver.WithTools(selected),
+		mcpserver.WithViews(mcpserver.ResolveViews(*profile, *tools)),
 		mcpserver.WithAccessLog(log),
 		mcpserver.WithSelection(*kubeconfig, *contextName),
 		mcpserver.WithGoogleAuthMode(*googleAuth),

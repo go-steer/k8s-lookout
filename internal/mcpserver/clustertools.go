@@ -57,8 +57,8 @@ const (
 // which store file a call reads (store_cluster), and the cluster label
 // findings diff binds rows to (its own cluster flag), which the server
 // sets to the canonical name.
-func toolSchema(c checks.Command, multi bool) *jsonschema.Schema {
-	s := inputSchema(c)
+func toolSchema(c checks.Command, multi bool, v Views) *jsonschema.Schema {
+	s := inputSchema(c, v)
 	if !multi {
 		return s
 	}

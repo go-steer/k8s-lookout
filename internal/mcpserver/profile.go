@@ -16,6 +16,7 @@ package mcpserver
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -57,6 +58,89 @@ func (f ServerFlags) satisfies(c checks.Command) bool {
 	default:
 		return false
 	}
+}
+
+// Views are the curated profiles a --profile/--tools selection names,
+// and so whose presentation of each tool applies on the server
+// (checks.Command.MCPProfileViews, #884). A profile's view hides
+// parameters that belong to a different job than the profile's; a
+// tool is presented that way only when every selected profile it
+// belongs to agrees:
+//
+//   - A tool reached through no selected profile — the full surface,
+//     `all`, or a tool named one by one — is presented in full.
+//   - A tool in several selected profiles shows a parameter if any of
+//     them does. `--profile=triage --tools=audit` serves the audit
+//     profile too, and the audit profile is what `scan --include=audit`
+//     is for, so there it is advertised.
+//
+// The rule is that a selection never hides a parameter from an agent
+// whose surface was chosen for the job that parameter serves.
+type Views []string
+
+// ResolveViews returns the profiles a --profile and --tools selection
+// adds, in order, or nil when it presents every tool in full (no
+// profile named, or `all`/`full` among the additions). Removals do not
+// count: `-triage` takes tools away and presents nothing.
+func ResolveViews(profile, tools string) Views {
+	var out Views
+	for _, raw := range strings.Split(profile+","+tools, ",") {
+		tok := strings.TrimSpace(raw)
+		switch {
+		case tok == "" || strings.HasPrefix(tok, "-"):
+		case tok == "all" || tok == checks.ProfileFull:
+			return nil
+		case checks.MCPProfileSummary(tok) != "" && !slices.Contains(out, tok):
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+// of returns the selected profiles c belongs to: the ones whose view of
+// it applies.
+func (v Views) of(c checks.Command) []string {
+	var out []string
+	for _, p := range v {
+		if c.InMCPProfile(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// hides reports whether every selected profile c belongs to hides flag.
+func (v Views) hides(c checks.Command, flag string) bool {
+	ps := v.of(c)
+	if len(ps) == 0 {
+		return false
+	}
+	for _, p := range ps {
+		if !c.MCPHides(p, flag) {
+			return false
+		}
+	}
+	return true
+}
+
+// summary is the Summary c leads its description with: a view's
+// replacement when every selected profile c belongs to has the same
+// one, the declared Summary otherwise.
+func (v Views) summary(c checks.Command) string {
+	ps := v.of(c)
+	if len(ps) == 0 {
+		return c.Summary
+	}
+	s := c.MCPView(ps[0]).Summary
+	for _, p := range ps[1:] {
+		if c.MCPView(p).Summary != s {
+			return c.Summary
+		}
+	}
+	if s == "" {
+		return c.Summary
+	}
+	return s
 }
 
 // ResolveTools returns the set of MCP tool names to advertise for a
@@ -214,7 +298,7 @@ func ProfileHelp(reg *checks.Registry) string {
 		if len(glossaryCommands(cmds)) > 0 {
 			n++ // k8s_explain_fields rides along with any tool that has a glossary
 		}
-		fmt.Fprintf(&b, "  %-8s %2d tools, %3d KB of schema\n", name, n, (SchemaBytes(reg, sel)+512)/1024)
+		fmt.Fprintf(&b, "  %-8s %2d tools, %3d KB of schema\n", name, n, (SchemaBytes(reg, sel, ResolveViews(name, ""))+512)/1024)
 		for _, l := range wrap(summary, 66) {
 			fmt.Fprintf(&b, "           %s\n", l)
 		}

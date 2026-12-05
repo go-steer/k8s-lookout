@@ -128,8 +128,18 @@ func runCheck(deps Deps) emit.CheckFunc {
 		if podName != "" && (!inv.Scope.Workload.IsZero() || inv.Scope.AllNamespaces) {
 			return 0, emit.UsageErrorf("--pod is mutually exclusive with --workload and -A")
 		}
-		if !inv.Scope.Workload.IsZero() && (inv.Scope.Namespace != "" || inv.Scope.AllNamespaces) {
-			return 0, emit.UsageErrorf("--workload carries its own namespace; drop --namespace/-A")
+		// A --namespace that names the workload's own namespace says the
+		// same thing twice, and every other workload-scoped command
+		// accepts it; only a contradiction is the caller's mistake. It
+		// was the MCP intake's most common rejection, 15 in one eval
+		// (#883).
+		if wl := inv.Scope.Workload; !wl.IsZero() {
+			if inv.Scope.AllNamespaces {
+				return 0, emit.UsageErrorf("-A does not combine with --workload: a workload's pods live in one namespace (%s)", wl.Namespace)
+			}
+			if inv.Scope.Namespace != "" && inv.Scope.Namespace != wl.Namespace {
+				return 0, emit.UsageErrorf("--namespace=%s contradicts --workload namespace %s", inv.Scope.Namespace, wl.Namespace)
+			}
 		}
 
 		cs, err := buildClient(ctx, deps)

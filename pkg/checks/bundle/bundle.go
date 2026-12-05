@@ -115,8 +115,19 @@ func New(deps Deps) checks.Command {
 		Name:        "bundle",
 		MCPName:     "k8s_triage_workload",
 		MCPProfiles: []string{"triage"},
-		UsesSince:   true, // the events and logs sections' lookback
-		Summary:     "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes and mounts; delta carries the last revisions for a rollback; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).",
+		// What an incident agent needs is the target. The rest are
+		// knobs it guesses at: an eval saw 7 calls rejected for
+		// invented --lists values. --cert-warn tunes one edge class;
+		// --store-cluster picks a file of a store the operator pinned,
+		// who can pin the per-cluster file instead (#884). Still
+		// accepted when passed. --incident stays advertised: it is how
+		// a watch incident session hands its opener to the bundle, and
+		// the playbooks (skills/playbooks) lead with it.
+		MCPProfileViews: map[string]checks.MCPProfileView{
+			"triage": {Hide: []string{"cert-warn", "store-cluster", "lists", "lists-preflight"}},
+		},
+		UsesSince: true, // the events and logs sections' lookback
+		Summary:   "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes and mounts; delta carries the last revisions for a rollback; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).",
 		Flags: []emit.FlagSpec{
 			{Name: "incident", Type: emit.FlagString, Default: "",
 				Help: "inject payload JSON (the message a lookout-watch incident session starts with); its object reference resolves to the target workload via the owner chain, or for a Service via its selector — alternative to --workload"},
@@ -145,6 +156,7 @@ func New(deps Deps) checks.Command {
 		Output: append([]checks.OutputField{
 			{Name: "section", Doc: "which bundle section the finding belongs to: spec|delta|events|edges|radius|logs"},
 			{Name: "sections", Doc: "on the bundle.target head finding: the sections that follow"},
+			{Name: "resolved_from", Doc: "on the bundle.target head finding: the target as it was given, when the bundle is about a different object — a Service resolves to the one workload its selector selects, and a Pod name that matches no pod resolves to the one workload of that name in that namespace"},
 			{Name: "skipped", Doc: "on the bundle.target head finding: comma-separated resources the List pass could not read (denied) or was told to omit (--lists) — the bundle is a documented partial, secret-free by default under a least-privilege role. When a List was refused, the head's message names each refusal, why this identity lacks it, and the grant that fixes it"},
 			{Name: "relation", Doc: "radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config)"},
 			{Name: "hop", Doc: "radius neighbor's BFS depth from the target (1 = direct edge)"},
@@ -185,7 +197,7 @@ func New(deps Deps) checks.Command {
 // they are registered, so the glossaries cannot drift apart.
 func composedOutput() []checks.OutputField {
 	seen := map[string]bool{
-		"section": true, "sections": true, "relation": true, "hop": true,
+		"section": true, "sections": true, "resolved_from": true, "relation": true, "hop": true,
 		// Declared by the bundle itself with a doc covering its own
 		// use beside the composed section's (#881, #885).
 		"via": true, "service_account": true, "age": true, "kinds": true,
@@ -297,7 +309,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	wl, err := resolveTarget(cluster, seed)
+	wl, resolvedFrom, err := resolveTarget(cluster, seed)
 	if err != nil {
 		return 0, err
 	}
@@ -359,6 +371,9 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 			{Key: "pods", Value: strconv.Itoa(len(pods))},
 			{Key: "sections", Value: strings.Join([]string{sectionSpec, sectionDelta, sectionEvents, sectionEdges, sectionRadius, sectionLogs}, ",")},
 		},
+	}
+	if resolvedFrom != "" {
+		head.Details = append(head.Details, emit.Field{Key: "resolved_from", Value: resolvedFrom})
 	}
 	note := cluster.SkippedNote()
 	// skipped= is the digest; a refused List also says why and which
@@ -815,10 +830,20 @@ var workloadNodeKinds = map[graph.NodeKind]bool{
 // A Service goes sideways rather than up: it owns nothing, so the
 // chain is empty, but its selector names the workload the signal is
 // actually about (issue #366).
-func resolveTarget(cluster *state.Cluster, s seed) (emit.WorkloadRef, error) {
+//
+// A --workload seed resolves too, but only where the answer is
+// unambiguous (resolveWorkload, #883); the second result is the target
+// as given when it did, for the head's resolved_from= field.
+func resolveTarget(cluster *state.Cluster, s seed) (emit.WorkloadRef, string, error) {
 	if !s.fromIncident {
-		return s.wl, nil
+		return resolveWorkload(cluster, s.wl)
 	}
+	wl, err := resolveIncident(cluster, s)
+	return wl, "", err
+}
+
+// resolveIncident is resolveTarget for an --incident seed.
+func resolveIncident(cluster *state.Cluster, s seed) (emit.WorkloadRef, error) {
 	if s.wl.Kind == "Service" {
 		if wl, ok := cluster.ServiceBackend(s.wl.Namespace, s.wl.Name); ok {
 			return wl, nil
