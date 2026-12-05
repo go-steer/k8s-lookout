@@ -301,6 +301,28 @@ func TestProbeFlapIsNotHeldBackByTheGrace(t *testing.T) {
 	assertFindings(t, got, []finding{{"pod.probe_flap", "flapper-7d4b9", "warning"}})
 }
 
+// TestProbeFlapAsTheKubeletRecordsIt is the probe-flap scenario as a
+// live kind cluster recorded it three minutes in. The kubelet's spam
+// filter had frozen the evidence at its first burst of 25 events: 4
+// startup failures (connection refused, before the app listened) and
+// 21 failed probes over the next minute, at a 2s period. That is 77% of
+// the probes in the span, and the first version of the unbroken-run
+// bound (three quarters) rejected it, so a real flap read as nothing
+// but young=1 (#880).
+func TestProbeFlapAsTheKubeletRecordsIt(t *testing.T) {
+	pod := flapperPod(false, 11*time.Second)
+	pod.CreationTimestamp = ago(178 * time.Second)
+	pod.Status.StartTime = ptr(ago(178 * time.Second))
+	pod.Status.ContainerStatuses[0].State.Running.StartedAt = ago(178 * time.Second)
+	startup := podEventFor(pod, corev1.EventTypeWarning, "Unhealthy",
+		`Readiness probe failed: Get "http://10.244.2.10:8080/": dial tcp 10.244.2.10:8080: connect: connection refused`,
+		"flapper", 4, 178*time.Second, 173*time.Second)
+	startup.Name = "flapper-7d4b9.startup"
+	flaps := podEventFor(pod, corev1.EventTypeWarning, "Unhealthy", flap503, "flapper", 21, 171*time.Second, 113*time.Second)
+	got, _ := runFindings(t, testCommand(pod, startup, flaps), "--only=pods")
+	assertFindings(t, got, []finding{{"pod.probe_flap", "flapper-7d4b9", "warning"}})
+}
+
 // TestProbeFlapLookAlikes holds each exclusion in probeFlap to a
 // fixture.
 func TestProbeFlapLookAlikes(t *testing.T) {

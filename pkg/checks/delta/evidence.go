@@ -427,10 +427,17 @@ func readinessProbe(pod *corev1.Pod, container string) *corev1.Probe {
 //     stayed down transitioned then, not later.
 //   - The failures are not one unbroken run. If every probe in the
 //     span from first to last failure had failed, there would be
-//     span/period + 1 of them; at most three quarters of that means
+//     span/period + 1 of them; at most nine tenths of that means
 //     probes kept passing in between. This is what excludes a pod
 //     that is simply starting: its readiness fails continuously until
-//     the first Ready.
+//     the first Ready. The bound is nine tenths, not lower, because
+//     the kubelet's spam filter freezes the evidence at its first
+//     burst of 25 events, and that window often opens with startup
+//     failures. The probe-flap scenario, live, read 4 startup failures
+//     plus 21 failed probes over 65s at a 2s period: 77% of probes,
+//     a real flap that a three-quarter bound rejected. An unbroken run
+//     reads 100% or more, the burst included, so nine tenths still
+//     excludes it.
 //   - The container has not restarted since the failures began, so
 //     every dip was readiness alone. A crash loop resets readiness on
 //     each restart, and it is pod.crashloop's to report (it is judged
@@ -439,7 +446,7 @@ func readinessProbe(pod *corev1.Pod, container string) *corev1.Probe {
 // Not excluded, and the limit of a single read: the kubelet's event
 // spam filter stops counting after a burst of 25 (then one per five
 // minutes), so a slow starter whose readiness failed continuously for
-// more than about thirty-three periods can pass the unbroken-run test
+// more than about twenty-eight periods (25 failures ÷ 0.9) can pass the unbroken-run test
 // for the few minutes after it first comes up. The watch path counts
 // flips and has no such blind spot.
 func (s *scanner) probeFlap(pod *corev1.Pod, cs corev1.ContainerStatus) (emit.Finding, bool) {
@@ -476,7 +483,7 @@ func (s *scanner) probeFlap(pod *corev1.Pod, cs corev1.ContainerStatus) (emit.Fi
 		s.now.Sub(last) > flapWindow,
 		s.now.Sub(transition) > flapWindow/flapFlips,
 		!transition.After(first.Add(time.Duration(threshold) * periodD)),
-		4*time.Duration(count)*periodD > 3*span,
+		10*time.Duration(count)*periodD > 9*span,
 		cs.State.Running.StartedAt.After(first):
 		return emit.Finding{}, false
 	}
