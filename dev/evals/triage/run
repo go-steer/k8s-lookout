@@ -40,7 +40,7 @@ from pathlib import Path
 
 import report
 from arms import ARMS, DEFAULT_ARMS, parse_arm_spec, system_prompt
-from cases import HERE, REPO_ROOT, CaseError, load_all, select
+from cases import CASE_SETS, HERE, REPO_ROOT, CaseError, load_every, load_set, select
 from cluster import Cluster, ClusterError, incident_prompt
 from grade import Judge
 from harness import HARNESSES, RunResult, RunSpec
@@ -118,8 +118,8 @@ class Runner:
         cdir = self.out / "cases" / case.name
         cdir.mkdir(parents=True, exist_ok=True)
         flog = cdir / "fixture.log"
-        log(f"case {case.name}" + (f" (scenario {case.scenario})" if case.scenario else " (no-fault control)"))
-        if case.scenario and not self.args.reuse_sentinel:
+        log(f"case {case.name} ({case.fixture_label})")
+        if case.has_fixture and not self.args.reuse_sentinel:
             try:
                 cluster.restart_sentinel()
             except ClusterError as e:
@@ -128,7 +128,7 @@ class Runner:
         mark = len(cluster.stub_lines())
         injected = False
         try:
-            if case.scenario:
+            if case.has_fixture:
                 injected = True
                 if not cluster.run_script(case, "inject", flog, self.args.fixture_timeout):
                     fixtures[case.name] = "inject failed (see fixture.log)"
@@ -173,7 +173,7 @@ class Runner:
 
 
 def cmd_run(args) -> int:
-    all_cases = load_all()
+    all_cases = load_set(args.case_set)
     allow = set(filter(None, args.allow.split(",")))
     cases, skipped = select(all_cases, list(filter(None, args.cases.split(","))), allow)
     arm_specs = [parse_arm_spec(s, args.harness) for s in filter(None, args.arms.split(","))]
@@ -190,7 +190,7 @@ def cmd_run(args) -> int:
         f"cap ${args.max_run_usd:.2f}/run" + (f", ${args.budget_usd:.2f} total" if args.budget_usd else ""))
     if args.dry_run:
         for c in cases:
-            print(f"{c.name:20} scenario={c.scenario or '-':18} incident={c.incident!s:5} "
+            print(f"{c.name:20} {c.fixture_label:28} incident={c.incident!s:5} "
                   f"facts={len(c.facts)} (critical {len(c.critical_ids)}) wrong={len(c.wrong)}")
         return 0
 
@@ -218,6 +218,7 @@ def cmd_run(args) -> int:
         "lookout_version": lookout_version, "context": ctx,
         "harness": ",".join(harnesses),
         "harness_version": "; ".join(f"{n}: {h.version()}" for n, h in harnesses.items()),
+        "case_set": args.case_set,
         "model": args.model, "judge_model": args.judge_model, "arms": arms, "reps": args.reps,
         "max_run_usd": args.max_run_usd, "timeout_s": args.timeout,
         "cases": {c.name: c.sha256[:12] for c in cases}, "skills_sha": git("rev-parse", "--short=12", "HEAD:skills"),
@@ -250,26 +251,27 @@ def cmd_run(args) -> int:
 
 
 def cmd_list(args) -> int:
-    for c in load_all():
-        print(f"{c.name:20} {c.scenario or '(control)':18} requires={','.join(sorted(c.requires)) or '-':12} "
+    for c in load_every():
+        print(f"{c.name:20} {c.fixture_label:28} requires={','.join(sorted(c.requires)) or '-':12} "
               f"incident={'y' if c.incident else 'n'} tags={','.join(c.tags)}")
     return 0
 
 
 def cmd_check(args) -> int:
     try:
-        cases = load_all()
+        load_every()
+        counts = {name: len(load_set(name)) for name in CASE_SETS}
     except CaseError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
-    print(f"{len(cases)} cases OK")
+    print("cases OK: " + ", ".join(f"{n} {name}" for name, n in counts.items()))
     return 0
 
 
 def cmd_grade(args) -> int:
     """Re-grade every run in an output dir (e.g. after editing a case's answer key)."""
     out = Path(args.out_dir)
-    by_name = {c.name: c for c in load_all()}
+    by_name = {c.name: c for c in load_every()}
     judge = Judge(args.judge_model)
     rows = report.load_rows(out / "results.jsonl")
     for r in rows:
@@ -299,7 +301,9 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="inject faults, run every arm, grade, report")
-    r.add_argument("--cases", default="", help="comma-separated case names (default: all runnable)")
+    r.add_argument("--case-set", default="core", choices=sorted(CASE_SETS),
+                   help="core: cases/ (lookout was tuned against these); heldout: heldout/ (written blind)")
+    r.add_argument("--cases", default="", help="comma-separated case names from the set (default: all runnable)")
     r.add_argument("--arms", default=",".join(DEFAULT_ARMS),
                    help=f"comma-separated [harness:]arm; arms: {', '.join(ARMS)}. "
                         "e.g. claude-code:kubectl,core-agent:mcp-only-triage")

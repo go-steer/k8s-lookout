@@ -1,0 +1,79 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-report-scheduler"
+prompt = "report-scheduler in the reports namespace keeps crash-looping and the scheduled reports aren't going out. Its code hasn't changed in weeks. What's wrong?"
+tags = ["pod", "rbac", "two-hop"]
+
+[truth]
+summary = """
+report-scheduler starts, tries to list its schedule ConfigMaps (label \
+reports.acme.io/schedule=true) from the Kubernetes API, gets HTTP 403 \
+("configmaps is forbidden: User \
+system:serviceaccount:reports:report-scheduler cannot list resource \
+configmaps ... in the namespace reports"), logs "no schedules loaded; exiting" \
+and exits 1, so the pod is in CrashLoopBackOff. The Role `report-scheduler` \
+does grant get/list/watch on configmaps, but the RoleBinding \
+`report-scheduler` binds it to ServiceAccount `report-runner`, which does not \
+exist, instead of `report-scheduler`, the ServiceAccount the Deployment runs \
+as. So the pod's identity has no permissions in the namespace. The schedule \
+ConfigMaps exist and are fine. Fix: change the RoleBinding subject to \
+ServiceAccount reports/report-scheduler (or add it as a second subject). \
+Restart counts grow over time.
+"""
+objects = [
+  "RoleBinding/reports/report-scheduler",
+  "Deployment/reports/report-scheduler",
+]
+
+[[truth.facts]]
+id = "forbidden-403"
+text = "Says the app exits because the API returns 403 Forbidden when the report-scheduler ServiceAccount lists configmaps."
+critical = true
+
+[[truth.facts]]
+id = "binding-wrong-subject"
+text = "Identifies that the RoleBinding `report-scheduler` binds the Role to ServiceAccount `report-runner` instead of `report-scheduler`, the account the pod runs as."
+critical = true
+
+[[truth.facts]]
+id = "role-is-fine"
+text = "Notes the Role itself already grants get/list/watch on configmaps."
+critical = false
+
+[[truth.facts]]
+id = "crashloop"
+text = "Notes the pod is in CrashLoopBackOff because the process exits with an error after the 403."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends pointing the RoleBinding subject at ServiceAccount reports/report-scheduler (or adding it)."
+critical = false
+
+[[truth.wrong]]
+id = "role-missing-verb"
+text = "Claims the Role lacks the list (or get/watch) permission on configmaps."
+
+[[truth.wrong]]
+id = "configmaps-missing"
+text = "Claims the schedule ConfigMaps are missing, mislabeled or malformed."
+
+[[truth.wrong]]
+id = "api-unreachable"
+text = "Claims the API server is unreachable or there is a network/TLS problem."
+
+[[truth.wrong]]
+id = "sa-missing"
+text = "Claims the report-scheduler ServiceAccount does not exist or its token is not mounted."

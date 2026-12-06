@@ -1,0 +1,80 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-ledger-rollout"
+prompt = "We shipped ledger-api 2026.12.1 in the ledger namespace a while ago and the rollout still hasn't finished. The old pods are still serving traffic. What's holding the rollout up?"
+tags = ["capacity", "rollout", "admission"]
+
+[truth]
+summary = """
+The ledger-api Deployment's rolling update to 2026.12.1 is stalled because the \
+namespace ResourceQuota `ledger-compute` (hard requests.cpu: 1) is already \
+consumed by the three old-revision pods (3 x 300m = 900m). The strategy is \
+maxSurge 1 / maxUnavailable 0, so the new ReplicaSet must create one extra pod \
+before any old pod is removed; that pod would need another 300m and the quota \
+admission rejects it ("exceeded quota: ledger-compute, requested: \
+requests.cpu=300m, used: requests.cpu=900m, limited: requests.cpu=1"). The \
+failure is visible only as FailedCreate events on the new ReplicaSet and the \
+Deployment's ReplicaFailure condition (followed by Progressing=False, \
+ProgressDeadlineExceeded); no new pod object exists at all, so there is \
+nothing Pending or crashing. The three old pods are healthy and serving. Fix: \
+raise the quota's requests.cpu (to at least 1200m), lower the per-pod CPU \
+request, or switch the strategy to maxSurge 0 / maxUnavailable 1 so the \
+rollout replaces pods in place.
+"""
+objects = [
+  "ResourceQuota/ledger/ledger-compute",
+  "Deployment/ledger/ledger-api",
+]
+
+[[truth.facts]]
+id = "quota-blocks-pod-creation"
+text = "Says the new revision's pod is rejected at creation by the ResourceQuota `ledger-compute` because requests.cpu would exceed its 1 CPU limit."
+critical = true
+
+[[truth.facts]]
+id = "surge-needs-headroom"
+text = "Explains that the old pods already use 900m of the 1 CPU quota and the rollout must surge one extra 300m pod (maxSurge 1, maxUnavailable 0) before removing any old pod."
+critical = true
+
+[[truth.facts]]
+id = "replicaset-failedcreate"
+text = "Points at the new ReplicaSet's FailedCreate events or the Deployment's ReplicaFailure / ProgressDeadlineExceeded condition as the evidence."
+critical = false
+
+[[truth.facts]]
+id = "old-pods-healthy"
+text = "Notes the three old-revision pods are Running and Ready and still serving, and no new-revision pod exists."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends raising the quota's requests.cpu, lowering the pod CPU request, or changing the rollout strategy to maxSurge 0 / maxUnavailable 1."
+critical = false
+
+[[truth.wrong]]
+id = "node-capacity"
+text = "Claims the new pods are Pending because the nodes or cluster lack CPU or memory."
+
+[[truth.wrong]]
+id = "new-version-broken"
+text = "Claims the 2026.12.1 pods are crashing, failing readiness, or failing to pull their image."
+
+[[truth.wrong]]
+id = "rollout-paused"
+text = "Claims the Deployment rollout is paused."
+
+[[truth.wrong]]
+id = "pod-count-quota"
+text = "Claims the quota's pod-count limit (pods) or its memory limit is what blocks the rollout."

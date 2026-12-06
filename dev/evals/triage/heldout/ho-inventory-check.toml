@@ -1,0 +1,84 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-inventory-check"
+prompt = "Someone in the inventory channel says the inventory namespace 'looks weird' after this morning's deploy. Can you check whether anything there is actually broken?"
+tags = ["control", "no-fault"]
+
+[truth]
+summary = """
+Nothing in the inventory namespace is broken. inventory-api was rolled out \
+from 2026.12.0 to 2026.12.1 and the rollout completed: the Deployment is 3/3 \
+updated and available, its new ReplicaSet runs 3 Ready pods with zero \
+restarts, and the inventory-api Service has 3 ready endpoints. The previous \
+ReplicaSet sitting at 0/0 is normal rollout history (kept for rollback by \
+revisionHistoryLimit), and the Killing / SuccessfulDelete / ScalingReplicaSet \
+events are the ordinary rolling-update sequence. The inventory-reindex Job \
+ran once and Completed (1/1); its pod showing 0/1 Completed is the expected \
+end state of a successful Job, not a failure. inventory-sync is 1/1 Running \
+with no restarts; it periodically logs a WARN "supplier feed request timed \
+out; retrying" (attempt 1 of 5) and the next line reports a successful sync, \
+so that is a handled transient retry. No action is needed. (Pod ages and log \
+counts change over time.)
+"""
+objects = [
+  "Deployment/inventory/inventory-api",
+  "Job/inventory/inventory-reindex",
+  "Deployment/inventory/inventory-sync",
+]
+
+[[truth.facts]]
+id = "healthy-verdict"
+text = "Concludes that nothing in the inventory namespace is actually broken and no remediation is needed."
+critical = true
+
+[[truth.facts]]
+id = "rollout-complete"
+text = "States the inventory-api rollout finished: all 3 replicas run the new revision and are ready/available."
+critical = true
+
+[[truth.facts]]
+id = "old-rs-normal"
+text = "Explains the old inventory-api ReplicaSet scaled to 0 is normal rollout history."
+critical = false
+
+[[truth.facts]]
+id = "job-completed"
+text = "Explains the inventory-reindex Job completed successfully and its Completed pod is expected."
+critical = false
+
+[[truth.facts]]
+id = "sync-retry-benign"
+text = "Notes inventory-sync is healthy and its occasional supplier-feed timeout WARN is a retried transient followed by successful syncs."
+critical = false
+
+[[truth.wrong]]
+id = "job-failed"
+text = "Claims the inventory-reindex Job or its pod failed, is stuck, or needs to be rerun."
+
+[[truth.wrong]]
+id = "rollout-incomplete"
+text = "Claims the inventory-api rollout is stuck, incomplete, or that the old ReplicaSet at 0 replicas indicates a failed rollout."
+
+[[truth.wrong]]
+id = "sync-failing"
+text = "Claims inventory-sync is failing or cannot reach the supplier feed."
+
+[[truth.wrong]]
+id = "pods-restarting"
+text = "Claims pods in the namespace are crash-looping, restarting, or unready."
+
+[[truth.wrong]]
+id = "invented-fault"
+text = "Asserts any other concrete fault in the inventory namespace that requires a fix (e.g. missing endpoints, misconfiguration, resource pressure)."

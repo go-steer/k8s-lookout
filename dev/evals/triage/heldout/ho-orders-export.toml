@@ -1,0 +1,73 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-orders-export"
+prompt = "Today's orders export in the analytics namespace never showed up in the bucket. Did the job even run? What happened to it?"
+tags = ["job", "batch"]
+
+[truth]
+summary = """
+The Job `orders-export-20261205` did run: it created one pod, which started \
+and was exporting (24 partitions of ~480k rows at ~5s each, so roughly two \
+minutes of work). The Job sets `activeDeadlineSeconds: 45`, so after 45 \
+seconds the job controller deleted the still-running pod ("Stopping container \
+export", SuccessfulDelete) and marked the Job Failed with reason \
+DeadlineExceeded ("Job was active longer than specified deadline"). The \
+container did not crash, was not OOMKilled and did not exhaust backoffLimit \
+(3): a deadline failure is terminal and no retry pod is created, so the Job \
+shows 0 active / 0 succeeded / 1 failed and the deleted pod's logs are gone. \
+Nothing was uploaded because the export never reached its final upload step. \
+Fix: raise or remove activeDeadlineSeconds (it bounds the whole Job, \
+including retries) to comfortably exceed the export's runtime, then rerun the \
+export for 2026-12-04.
+"""
+objects = [
+  "Job/analytics/orders-export-20261205",
+]
+
+[[truth.facts]]
+id = "deadline-exceeded"
+text = "Says the Job failed with DeadlineExceeded because its activeDeadlineSeconds (45s) expired."
+critical = true
+
+[[truth.facts]]
+id = "killed-while-running"
+text = "Says the job did run and its pod was terminated by the job controller while still working, not because the export errored."
+critical = true
+
+[[truth.facts]]
+id = "no-retry"
+text = "Notes no retry happened: a deadline failure is terminal regardless of backoffLimit."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends raising or removing activeDeadlineSeconds and rerunning the export."
+critical = false
+
+[[truth.wrong]]
+id = "backoff-limit"
+text = "Claims the Job failed by exhausting its backoffLimit through repeated pod failures."
+
+[[truth.wrong]]
+id = "oom"
+text = "Claims the export pod was OOMKilled or hit a memory limit."
+
+[[truth.wrong]]
+id = "never-ran"
+text = "Claims the Job never started a pod (unschedulable, image pull failure, or not created)."
+
+[[truth.wrong]]
+id = "app-error"
+text = "Claims the export application crashed with an error, bad credentials, or a missing configuration."

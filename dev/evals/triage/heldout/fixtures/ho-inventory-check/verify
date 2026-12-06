@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+ns=inventory
+deadline=$((SECONDS + 180))
+
+while true; do
+  api=$(kubectl -n "${ns}" get deployment inventory-api \
+    -o jsonpath='{.status.updatedReplicas}/{.status.availableReplicas}/{.status.replicas}' 2>/dev/null || true)
+  sync=$(kubectl -n "${ns}" get deployment inventory-sync -o jsonpath='{.status.availableReplicas}' 2>/dev/null || true)
+  job=$(kubectl -n "${ns}" get job inventory-reindex -o jsonpath='{.status.succeeded}' 2>/dev/null || true)
+  restarts=$(kubectl -n "${ns}" get pods \
+    -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.restartCount}{" "}{end}{end}' 2>/dev/null || true)
+  eps=$(kubectl -n "${ns}" get endpointslices -l kubernetes.io/service-name=inventory-api \
+    -o jsonpath='{range .items[*]}{range .endpoints[?(@.conditions.ready==true)]}{.addresses[0]}{" "}{end}{end}' 2>/dev/null || true)
+  nonzero=$(tr ' ' '\n' <<<"${restarts}" | grep -cv '^0\{0,1\}$' || true)
+  if [[ "${api}" == "3/3/3" && "${sync}" == "1" && "${job}" == "1" && "${nonzero}" == "0" ]] && (( $(wc -w <<<"${eps}") == 3 )); then
+    echo "verify: inventory healthy (api 3/3 on new revision, sync 1/1, reindex Complete, 0 restarts, 3 ready endpoints)"
+    exit 0
+  fi
+  if (( SECONDS > deadline )); then
+    echo "verify: timed out; api='${api}' sync='${sync}' job='${job}' restarts='${restarts}' endpoints='${eps}'" >&2
+    exit 1
+  fi
+  sleep 5
+done

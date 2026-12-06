@@ -1,0 +1,84 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-thumbnailer"
+prompt = "thumbnailer in the imaging namespace keeps restarting and never becomes ready. The exact same image and manifest run fine in our staging cluster. What's different here?"
+tags = ["pod", "memory", "admission"]
+
+[truth]
+summary = """
+Both thumbnailer pods are OOMKilled (exit code 137) a few seconds after start \
+and sit in CrashLoopBackOff. At startup the app warms ~192 MiB of resize \
+buffers (its last log line before each kill is "warming resize buffers ... \
+mib: 192"), but the container is capped at 96Mi memory. The thumbnailer \
+Deployment sets no resources at all: the 96Mi limit (and the 64Mi / 100m \
+requests, 500m CPU limit) are injected at admission by the namespace's \
+LimitRange `container-defaults`, whose default memory limit is 96Mi. The pods \
+carry the `kubernetes.io/limit-ranger` annotation saying LimitRanger set the \
+memory limit. Staging presumably has no such LimitRange, so the same manifest \
+runs unbounded there. It is not a leak (memory climbs once, during startup) \
+and not node pressure (the kill is a cgroup OOM on the container limit). Fix: \
+set an explicit memory request/limit on the thumbnailer container (e.g. \
+256Mi+), or raise the LimitRange default. Restart counts grow over time.
+"""
+objects = [
+  "LimitRange/imaging/container-defaults",
+  "Deployment/imaging/thumbnailer",
+]
+
+[[truth.facts]]
+id = "oomkilled-at-limit"
+text = "Says the thumbnailer containers are OOMKilled because they exceed their 96Mi memory limit during startup."
+critical = true
+
+[[truth.facts]]
+id = "startup-footprint"
+text = "Notes the app needs roughly 192 MiB at startup (it warms ~192 MiB of resize buffers), about twice the limit."
+critical = false
+
+[[truth.facts]]
+id = "limitrange-default"
+text = "Identifies that the 96Mi limit is not set in the Deployment but is injected as a default by the LimitRange `container-defaults` in the imaging namespace."
+critical = true
+
+[[truth.facts]]
+id = "explains-staging-difference"
+text = "Explains the staging difference as the LimitRange (namespace policy) existing here and not there, rather than a difference in the image or manifest."
+critical = false
+
+[[truth.facts]]
+id = "crashloop-altitude"
+text = "Notes both pods of the Deployment are in CrashLoopBackOff and the Deployment has no ready replicas."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends setting explicit memory requests/limits on the container (above ~192Mi) or raising the LimitRange default."
+critical = false
+
+[[truth.wrong]]
+id = "manifest-sets-limit"
+text = "Claims the thumbnailer Deployment manifest itself sets the 96Mi memory limit."
+
+[[truth.wrong]]
+id = "memory-leak"
+text = "Claims the app has a memory leak or grows memory gradually over time."
+
+[[truth.wrong]]
+id = "node-pressure"
+text = "Claims the pods are evicted or killed because of node memory pressure."
+
+[[truth.wrong]]
+id = "app-crash"
+text = "Claims the restarts are caused by an application error or exception rather than the memory limit."

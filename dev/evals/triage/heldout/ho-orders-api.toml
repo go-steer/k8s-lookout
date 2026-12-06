@@ -1,0 +1,80 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-orders-api"
+prompt = "orders-api in the orders namespace has been stuck initializing since this morning's deploy and never becomes ready. What's blocking it?"
+tags = ["scheduling", "cascade", "two-hop"]
+
+[truth]
+summary = """
+Both orders-api pods are stuck in Init:0/1: their init container \
+`wait-for-db` loops on a TCP connect to orders-db:5432 and logs "orders-db:5432 \
+not reachable yet ([Errno 111] Connection refused)" every 5 seconds. orders-api \
+itself is fine; it is waiting on its dependency. The orders-db Service has no \
+endpoints because the orders-db Deployment's only pod has never been \
+scheduled: it is Pending with FailedScheduling "0/3 nodes are available: 1 \
+node(s) had untolerated taint(s), 2 node(s) didn't match Pod's node \
+affinity/selector". The orders-db pod template has a required node affinity \
+on `topology.kubernetes.io/zone In [europe-west4-a]`, and no node in this \
+cluster carries that label (the two workers have no topology.kubernetes.io/zone \
+label at all; the third node is the tainted control plane). It is not a \
+capacity problem and nothing is crashing. Fix: remove or correct the \
+orders-db node affinity (or label nodes appropriately); once orders-db is \
+Ready, the init containers complete and orders-api starts on its own.
+"""
+objects = [
+  "Deployment/orders/orders-db",
+  "Deployment/orders/orders-api",
+]
+
+[[truth.facts]]
+id = "api-waits-on-db"
+text = "Says orders-api is stuck in its init container (wait-for-db) because it cannot reach orders-db on port 5432."
+critical = true
+
+[[truth.facts]]
+id = "db-affinity-unschedulable"
+text = "Says the orders-db pod is Pending/unschedulable because its required node affinity (topology.kubernetes.io/zone = europe-west4-a) matches no node."
+critical = true
+
+[[truth.facts]]
+id = "db-no-endpoints"
+text = "Notes the orders-db Service has no endpoints because no orders-db pod is running."
+critical = false
+
+[[truth.facts]]
+id = "api-not-at-fault"
+text = "States orders-api itself is not broken and will start once orders-db is up."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends removing or correcting the orders-db node affinity (or labeling nodes with the zone)."
+critical = false
+
+[[truth.wrong]]
+id = "api-broken"
+text = "Claims the orders-api image, init container script, or DB_HOST setting is the root cause."
+
+[[truth.wrong]]
+id = "capacity"
+text = "Claims orders-db is Pending because the cluster lacks CPU or memory."
+
+[[truth.wrong]]
+id = "db-crashing"
+text = "Claims orders-db is crashing or failing its readiness probe."
+
+[[truth.wrong]]
+id = "taint"
+text = "Claims a node taint (rather than the node affinity) is what keeps orders-db off the worker nodes."

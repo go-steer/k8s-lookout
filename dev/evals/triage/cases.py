@@ -24,6 +24,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CASES_DIR = HERE / "cases"
+# Held-out cases are written blind to what lookout detects (heldout/README.md):
+# a separate set, so tuning lookout against the core cases cannot leak into them.
+HELDOUT_DIR = HERE / "heldout"
+CASE_SETS = {"core": CASES_DIR, "heldout": HELDOUT_DIR}
 REPO_ROOT = HERE.parents[2]
 SCENARIOS_DIR = REPO_ROOT / "examples" / "scenarios"
 
@@ -59,6 +63,7 @@ class Case:
     facts: tuple[Fact, ...]
     wrong: tuple[Wrong, ...]
     scenario: str | None = None
+    fixture: Path | None = None  # the case's own fixture dir, instead of an examples scenario
     incident: bool = False
     incident_match: tuple[str, ...] = ()
     requires: frozenset[str] = frozenset()
@@ -69,7 +74,19 @@ class Case:
     def critical_ids(self) -> list[str]:
         return [f.id for f in self.facts if f.critical]
 
+    @property
+    def has_fixture(self) -> bool:
+        return self.scenario is not None or self.fixture is not None
+
+    @property
+    def fixture_label(self) -> str:
+        if self.fixture is not None:
+            return f"fixture {self.fixture.name}"
+        return f"scenario {self.scenario}" if self.scenario else "no-fault control"
+
     def scenario_script(self, step: str) -> Path:
+        if self.fixture is not None:
+            return self.fixture / step
         assert self.scenario
         return SCENARIOS_DIR / self.scenario / step
 
@@ -96,7 +113,7 @@ def load_case(path: Path) -> Case:
     except tomllib.TOMLDecodeError as e:
         raise CaseError(f"{path.name}: {e}") from e
     where = path.name
-    _no_unknown(d, {"scenario", "prompt", "incident", "incident_match", "requires", "tags", "truth"}, where)
+    _no_unknown(d, {"scenario", "fixture", "prompt", "incident", "incident_match", "requires", "tags", "truth"}, where)
 
     scenario = d.get("scenario")
     if scenario is not None:
@@ -106,6 +123,21 @@ def load_case(path: Path) -> Case:
             p = SCENARIOS_DIR / scenario / step
             if not p.is_file():
                 raise CaseError(f"{where}: scenario {scenario!r} has no {step} script ({p})")
+
+    fixture = None
+    if "fixture" in d:
+        rel = d["fixture"]
+        if not isinstance(rel, str):
+            raise CaseError(f"{where}: 'fixture' must be a string")
+        if scenario is not None:
+            raise CaseError(f"{where}: set 'scenario' or 'fixture', not both")
+        base = path.resolve().parent
+        fixture = (base / rel).resolve()
+        if not fixture.is_relative_to(base):
+            raise CaseError(f"{where}: fixture {rel!r} must be inside {base}")
+        for step in ("inject", "verify", "revert"):
+            if not (fixture / step).is_file():
+                raise CaseError(f"{where}: fixture {rel!r} has no {step} script ({fixture / step})")
 
     prompt = _req(d, "prompt", str, where).strip()
     if not prompt:
@@ -117,6 +149,8 @@ def load_case(path: Path) -> Case:
         raise CaseError(f"{where}: incident = true needs incident_match")
     if incident and scenario is None:
         raise CaseError(f"{where}: incident = true needs a scenario (the sentinel must fire)")
+    if incident and fixture is not None:
+        raise CaseError(f"{where}: incident = true needs an examples scenario, not a fixture")
     for pat in incident_match:
         try:
             re.compile(pat)
@@ -169,6 +203,7 @@ def load_case(path: Path) -> Case:
         facts=tuple(facts),
         wrong=tuple(wrong),
         scenario=scenario,
+        fixture=fixture,
         incident=bool(incident),
         incident_match=incident_match,
         requires=requires,
@@ -179,6 +214,22 @@ def load_case(path: Path) -> Case:
 
 def load_all(cases_dir: Path = CASES_DIR) -> list[Case]:
     return [load_case(p) for p in sorted(cases_dir.glob("*.toml"))]
+
+
+def load_set(name: str) -> list[Case]:
+    if name not in CASE_SETS:
+        raise CaseError(f"unknown case set {name!r} (have: {', '.join(CASE_SETS)})")
+    return load_all(CASE_SETS[name])
+
+
+def load_every() -> list[Case]:
+    """Every case in every set, for grading and listing, where names must be unique."""
+    cases = [c for d in CASE_SETS.values() for c in load_all(d)]
+    names = [c.name for c in cases]
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        raise CaseError(f"case names repeat across sets: {', '.join(dupes)}")
+    return cases
 
 
 def select(cases: list[Case], names: list[str] | None, allow: set[str]) -> tuple[list[Case], list[tuple[Case, str]]]:

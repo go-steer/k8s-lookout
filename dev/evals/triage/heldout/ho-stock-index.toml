@@ -1,0 +1,75 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-stock-index"
+prompt = "stock-index in the warehouse namespace keeps restarting and never goes ready, so stock lookups are failing. The logs don't show any errors. What's going on?"
+tags = ["pod", "probe"]
+
+[truth]
+summary = """
+stock-index loads a 2.1M-entry SKU index at startup and only opens its HTTP \
+listener on :8080 after the load finishes, which takes about a minute (12 \
+progress lines 5s apart, then ~3s of bloom-filter build). Its liveness probe \
+(GET /healthz on port http, initialDelaySeconds 10, periodSeconds 5, \
+failureThreshold 3) starts failing with "connect: connection refused" while \
+the index is still loading, so the kubelet kills the container after roughly \
+20 seconds ("Container stock-index failed liveness probe, will be \
+restarted"), every time, before it ever listens. The logs show steady \
+progress (reaching ~25-33%) and no error because the process is healthy and \
+just slow; there is no startupProbe to cover the load. The probe path and \
+port are correct: once loaded, the app serves /healthz on 8080. Both pods \
+cycle between Running and CrashLoopBackOff and the Deployment has no ready \
+replicas. Fix: add a startupProbe (e.g. failureThreshold 30, period 5s) or \
+raise the liveness initialDelaySeconds above ~70s. Restart counts grow over \
+time.
+"""
+objects = [
+  "Deployment/warehouse/stock-index",
+]
+
+[[truth.facts]]
+id = "liveness-kills-startup"
+text = "Says the liveness probe kills the container during its index-loading startup, before the app starts listening on port 8080."
+critical = true
+
+[[truth.facts]]
+id = "startup-too-slow-for-probe"
+text = "Says startup takes about a minute while the liveness probe allows only ~20-25 seconds (initialDelaySeconds 10, failureThreshold 3 x 5s) and there is no startupProbe."
+critical = true
+
+[[truth.facts]]
+id = "logs-show-progress"
+text = "Notes the logs show the index load progressing normally with no error before each kill."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends adding a startupProbe or raising the liveness initialDelaySeconds/failureThreshold."
+critical = false
+
+[[truth.wrong]]
+id = "wrong-port-path"
+text = "Claims the probe points at the wrong port or path (or that the app listens on a different port)."
+
+[[truth.wrong]]
+id = "app-crash"
+text = "Claims the application crashes or exits on its own with an error."
+
+[[truth.wrong]]
+id = "oom"
+text = "Claims the container is OOMKilled or limited by memory."
+
+[[truth.wrong]]
+id = "missing-snapshot"
+text = "Claims the snapshot file or a volume is missing."

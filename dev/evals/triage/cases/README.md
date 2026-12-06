@@ -12,6 +12,7 @@ reuse an `examples/scenarios/<name>` fault (`inject` / `verify` /
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `scenario` | no | `examples/scenarios/<scenario>`. The runner runs `inject`, then `verify` as the readiness gate (the fault must be observable before any agent starts), then every arm, then `revert`. Omit for a no-fault control case. |
+| `fixture` | no | Instead of `scenario`: a directory relative to the TOML holding the case's own `inject` / `verify` / `revert`. Used by the [held-out set](../heldout/README.md). Not with `scenario` or `incident`. |
 | `prompt` | yes | What the agent is asked. A **symptom, not a solution**: never name the cause, the fault, the scenario, or the lookout command that finds it. Usually the scenario README's "Agent-harness prompt to try". |
 | `incident` | no (`false`) | `true` when the question presumes a sentinel incident ("the sentinel opened an incident…"). The runner prepends the first sentinel `INJECT` body captured by the stub daemon since `inject`, exactly as a core-agent session would receive it. |
 | `incident_match` | with `incident` | Regexes, all of which must match the stub's `INJECT …` line to select it. Copy them from the scenario's `verify` (`await_inject` arguments). |
