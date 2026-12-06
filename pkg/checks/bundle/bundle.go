@@ -162,7 +162,10 @@ func New(deps Deps) checks.Command {
 			{Name: "hop", Doc: "radius neighbor's BFS depth from the target (1 = direct edge)"},
 			{Name: "observed", Doc: "unknown on a radius neighbor whose kind the bundle's List pass could not read (skipped= names it): it is referenced, and nothing is claimed about whether it exists"},
 			{Name: "via", Doc: "on a radius ConfigMap/Secret neighbor: how the target's pods reach it — env, envFrom, volume, imagePullSecret, comma-joined when more than one; on an edges finding: how the broken reference is reached from the workload — mount, ingress, or imagePullSecret"},
-			{Name: "service_account", Doc: "pod's service account (a Pod's spec.resource, a controller's spec.pod_template); on a radius or edges imagePullSecret, the ServiceAccount contributing it, when the pod spec does not name it itself; on an RBAC edges finding, the ServiceAccount it is about"},
+			{Name: "service_account", Doc: "pod's service account (a Pod's spec.resource, a controller's spec.pod_template); on a radius or edges imagePullSecret, the ServiceAccount contributing it, when the pod spec does not name it itself; on an RBAC edges finding, the ServiceAccount it is about; on a logs finding with reason APIForbidden, the ServiceAccount the API server refused (<namespace>/<name> when not the pod's namespace)"},
+			{Name: "sa_grants", Doc: "spec section, beside service_account: the RoleBindings (in the workload's namespace) and ClusterRoleBindings naming that ServiceAccount, as <BindingKind>/<name>-><RoleKind>/<name>, first 5 then +N more; (missing) marks a roleRef that does not exist, (group) a grant through the system:serviceaccounts groups (the bootstrap system:* group grants are left out). none = no binding names it; unknown = a binding List was refused (skipped= on the head). Role rules are not shown — set it beside a logs APIForbidden verb/resource. Omitted for the implicit default ServiceAccount when nothing binds it, unless the logs section has an APIForbidden line naming default"},
+			{Name: "sa_missing", Doc: "spec section: true when the ServiceAccount the pods run as does not exist; omitted when it exists or the ServiceAccounts List was not read"},
+			{Name: "resource", Doc: "on a delta quota finding: the ResourceQuota resource at or near its limit; on a logs finding with reason APIForbidden: the resource the API server refused, as resource[.group] (pods, deployments.apps, pods/log)"},
 			{Name: "neighbors", Doc: "on radius.healthy: how many neighbors were judged healthy and folded into it"},
 			{Name: "kinds", Doc: "on radius.healthy: the folded neighbors by kind, as Kind:count pairs"},
 			{Name: "reasons", Doc: "on event.normal_summary: the Normal reason families folded into it, sorted"},
@@ -201,6 +204,7 @@ func composedOutput() []checks.OutputField {
 		// Declared by the bundle itself with a doc covering its own
 		// use beside the composed section's (#881, #885).
 		"via": true, "service_account": true, "age": true, "kinds": true,
+		"sa_grants": true, "sa_missing": true, "resource": true,
 		"neighbors": true, "reasons": true, "revision": true, "current": true,
 		"images": true, "changed": true, "observed": true, "skipped": true,
 		memory.DetailTriageStatus: true, memory.DetailTriageRootCause: true,
@@ -410,12 +414,33 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		return 0, err
 	}
 
+	// The logs are distilled before the spec is rendered, though they
+	// are emitted last: an API refusal in them is what makes the
+	// grants of an implicit default ServiceAccount worth showing in
+	// the spec (#901).
+	getter := deps.Logs
+	if getter == nil {
+		getter = logs.ClientGetter(client)
+	}
+	var targets []logs.Target
+	for _, p := range pods {
+		targets = append(targets, logs.PodTargets(p)...)
+	}
+	lines, logFs, err := logs.Distill(ctx, getter, targets, logs.DistillOptions{
+		Since:        inv.Scope.Since,
+		MaxTemplates: maxTemplates,
+	})
+	if err != nil {
+		return 0, err
+	}
+
 	// spec: the sanitized target object, straight from the List pass.
 	if obj := cluster.WorkloadObject(wl); obj != nil {
 		specFs, err := checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, obj)
 		if err != nil {
 			return 0, err
 		}
+		specFs = withServiceAccountGrants(specFs, wl, obj, cluster, refusedServiceAccounts(logFs))
 		if err := out(sectionSpec, specFs); err != nil {
 			return 0, err
 		}
@@ -478,22 +503,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		return 0, err
 	}
 
-	// logs: the pods' streams, distilled.
-	getter := deps.Logs
-	if getter == nil {
-		getter = logs.ClientGetter(client)
-	}
-	var targets []logs.Target
-	for _, p := range pods {
-		targets = append(targets, logs.PodTargets(p)...)
-	}
-	lines, logFs, err := logs.Distill(ctx, getter, targets, logs.DistillOptions{
-		Since:        inv.Scope.Since,
-		MaxTemplates: maxTemplates,
-	})
-	if err != nil {
-		return 0, err
-	}
+	// logs: the pods' streams, distilled above.
 	if err := out(sectionLogs, logFs); err != nil {
 		return 0, err
 	}

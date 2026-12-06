@@ -151,6 +151,27 @@ kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet nam
 kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-b2 section=delta revision=2 images=registry.example.com/keeper:v3 desired=1 ready=1 age=3h changed=image_pull_secrets,keeper:image
 ```
 
+When the workload is refused by the Kubernetes API (a crash loop on
+`forbidden: User "system:serviceaccount:…" cannot list resource …`), the
+bundle carries the whole authz join in one call: `sa_grants=` on
+`spec.pod_template` lists the RoleBindings and ClusterRoleBindings naming
+the pods' ServiceAccount as `binding->role` pairs (`none` when nothing
+binds it, `sa_missing=true` when the ServiceAccount itself does not
+exist; the implicit `default` appears only when something binds it or a
+refusal in the logs names it), the logs template carries `reason=APIForbidden` with the refused
+`service_account`, `verb`, `resource` and `api_scope`, and when the
+ServiceAccount is unbound the edges section names any binding whose
+subject is a ServiceAccount that does not exist
+(`edge.rbac_subject_missing`, with `likely_service_account=`). A binding
+that exists and a Role that exists, beside a refused verb, means the Role
+lacks that rule; `none` beside a binding for a missing ServiceAccount
+means the binding names the wrong subject:
+
+```lookout-golden
+kind=spec.pod_template severity=info namespace=reports kind_of_object=Deployment name=scheduler section=spec service_account=scheduler sa_grants=none
+kind=edge.rbac_subject_missing severity=warning namespace=reports kind_of_object=RoleBinding name=schedule-reader reason=SubjectNotFound message="RoleBinding schedule-reader grants Role/schedule-reader to ServiceAccount report-runner, which does not exist; no binding names scheduler, which this workload runs as — probably the subject the binding meant" section=edges workload=Deployment/reports/scheduler service_account=report-runner role_ref=Role/schedule-reader likely_service_account=scheduler
+```
+
 **The default bundle is compact; `--verbose` (MCP `verbose=true`) is the
 full listing.** Routine Normal events (Scheduled, Pulled, Created,
 Started, …) fold into one `event.normal_summary` per object with the
@@ -184,6 +205,7 @@ MCP tool with the same payload:
 | pod stuck in ContainerCreating with Multi-Attach / FailedAttachVolume? | `lookout state volumes` | joins VolumeAttachment + PV/PVC + pods to name the exact conflict: RWO wanted on two nodes, attach errors with age, cross-zone PV locks |
 | KEDA-scaled workload stuck at one size / not scaling on its queue or metric? | `lookout state keda` | reports the broken link per ScaledObject/ScaledJob: target gone (renamed workload runs unscaled), missing TriggerAuthentication, or KEDA's own not-Ready reason; silent without KEDA installed |
 | Config Connector (`*.cnrm.cloud.google.com`) resource failing to reconcile or stuck deleting? | `lookout state kcc -A` | reports `UpdateFailed`, `DependencyNotReady`, `ManagementConflict`, `DeleteFailed`/stuck finalizers, and generation drift across installed KCC CRDs |
+| pod gets 403 `forbidden` from the Kubernetes API? | `lookout bundle --workload=Deployment/prod/api` | `sa_grants=` on `spec.pod_template` beside the logs' `reason=APIForbidden` `verb`/`resource`; `lookout state edges --namespace=prod` also lists every binding whose ServiceAccount subject does not exist (`edge.rbac_subject_missing`) |
 | GKE pod gets 403s / metadata-server errors calling GCP APIs? | `lookout state wi` | verifies the Workload Identity chain (KSA annotation → workloadIdentityUser binding) and reports only the broken links; vanilla clusters report an explicit unavailable |
 
 Concrete `state edges` output when a referenced ConfigMap key is missing

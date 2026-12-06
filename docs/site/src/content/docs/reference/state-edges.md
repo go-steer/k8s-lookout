@@ -60,6 +60,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `edge.cert_invalid` | warning, info | tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret |
 | `edge.rbac_dangling` | warning | a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role |
 | `edge.target_port_unresolved` | critical, warning, info | a Service port's targetPort does not resolve against the selected pods' container ports: a named targetPort no container declares with the port's protocol leaves those endpoints without the port — critical when the Service routes nowhere (it resolves on none of the pods and no other port of the Service reaches them all), warning when another port does (other_ports=resolved) or when it resolves on some pods; info, and only from a workload's own edges pass (never the target-free Service sweep), for a numeric targetPort none of the pods declares while their containers declare other ports (declaring ports is optional, so a hint) |
+| `edge.rbac_subject_missing` | warning, info | a RoleBinding or ClusterRoleBinding names a ServiceAccount that does not exist; warning when a workload in that namespace explicitly runs as a ServiceAccount no binding names (likely_service_account; an unbound implicit default does not count), the likely mixup — with --workload only that case is reported, and only for the target's own ServiceAccount; info otherwise, from the target-free sweep, since bindings are often created before their ServiceAccount |
 | `read.unavailable` | info | a resource this command reads was refused (RBAC forbidden, e.g. Nodes, Secrets or RBAC objects under the built-in view role) or is not served, so the checks that need it did not run and their silence is not a clean bill; everything else was still verified. The message names the refused verb and resource, whether it is cluster-scoped, whether the built-in view role grants it, and the grant that fixes it; resource= carries the refused resource as resource[.group] — an explicit degradation record, never silence |
 
 ## Output fields
@@ -97,8 +98,11 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `resolved` | on edge.target_port_unresolved with a named targetPort: how many of the selected pods have a container (or sidecar) port of that name and the Service port's protocol — the pods that receive this port's traffic; omitted for a numeric targetPort, which always routes |
 | `other_ports` | on edge.target_port_unresolved: resolved when this port reaches no pod but another port of the same Service routes to every selected pod — the Service still serves, so the finding is a warning rather than critical; omitted otherwise |
 | `container_ports` | on edge.target_port_unresolved: the distinct ports the selected pods' containers and sidecars declare, as name:number (bare number when unnamed, /UDP or /SCTP when not TCP), the first 5 then +N more; omitted when they declare none |
-| `service_account` | ServiceAccount the RBAC finding is about, or the one contributing an imagePullSecret |
-| `role_ref` | dangling roleRef as \<Kind>/\<name> |
+| `service_account` | ServiceAccount the RBAC finding is about (on edge.rbac_subject_missing, the one the binding names and that does not exist), or the one contributing an imagePullSecret |
+| `role_ref` | on edge.rbac_dangling, the dangling roleRef as \<Kind>/\<name>; on edge.rbac_subject_missing, the role the binding grants |
+| `subject_namespace` | on edge.rbac_subject_missing from a ClusterRoleBinding: the namespace of the missing ServiceAccount (a RoleBinding finding's own namespace is the subject's) |
+| `likely_service_account` | on a warning edge.rbac_subject_missing: the ServiceAccount(s) in the subject's namespace that a running workload uses and no RoleBinding or ClusterRoleBinding names directly — the binding probably meant one of them; first 3 then +N more |
+| `used_by` | on a target-free warning edge.rbac_subject_missing: the workloads running as likely_service_account, as \<Kind>/\<name>; first 3 then +N more |
 | `resource` | read.unavailable: the resource that could not be read, as resource[.group] |
 
 ## Output contract

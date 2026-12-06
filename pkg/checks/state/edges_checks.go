@@ -74,6 +74,7 @@ func EdgeKinds() []checks.KindField {
 		checks.Kind(kindCertInvalid, "tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret", emit.SeverityWarning, emit.SeverityInfo),
 		checks.Kind("edge.rbac_dangling", "a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role", emit.SeverityWarning),
 		targetPortKind(),
+		checks.Kind(kindRBACSubjectMissing, "a RoleBinding or ClusterRoleBinding names a ServiceAccount that does not exist; warning when a workload in that namespace explicitly runs as a ServiceAccount no binding names (likely_service_account; an unbound implicit default does not count), the likely mixup — with --workload only that case is reported, and only for the target's own ServiceAccount; info otherwise, from the target-free sweep, since bindings are often created before their ServiceAccount", emit.SeverityWarning, emit.SeverityInfo),
 	}
 }
 
@@ -144,6 +145,7 @@ func (e *edgeScan) run() []emit.Finding {
 	e.checkIngresses()
 	e.checkCerts()
 	e.checkRBAC()
+	e.checkRBACSubjects()
 	return e.findings
 }
 
@@ -1935,23 +1937,7 @@ func CertSubjectKey(f emit.Finding) (string, bool) {
 // ServiceAccount exist; do bindings naming it point at existing
 // roles) — permission *analysis* is deliberately out of scope.
 func (e *edgeScan) checkRBAC() {
-	sas := map[string]bool{}
-	for _, p := range e.pods {
-		sa := p.Spec.ServiceAccountName
-		if sa == "" {
-			sa = "default"
-		}
-		sas[sa] = true
-	}
-	if len(e.pods) == 0 {
-		if tpl, ok := e.ix.templates[e.wl.Kind+"/"+key(e.wl.Namespace, e.wl.Name)]; ok {
-			sa := tpl.serviceAccount
-			if sa == "" {
-				sa = "default"
-			}
-			sas[sa] = true
-		}
-	}
+	sas := e.serviceAccounts()
 
 	for _, sa := range sortedKeys(sas) {
 		if e.ix.serviceAccounts[key(e.wl.Namespace, sa)] == nil && !e.unread("", "serviceaccounts") {
