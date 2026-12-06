@@ -76,6 +76,21 @@ func DeltaObjectsFor(obj any, pods []*corev1.Pod) delta.Objects {
 	return deltaObjectsFor(obj, pods)
 }
 
+// NodesOf picks the Nodes out of a List pass's objects
+// (state.Cluster.Objects): what delta.Objects.PlacementNodes evaluates
+// an Unschedulable pod's placement against (#898). Nil when the pass
+// read no Nodes — refused or deselected, which the bundle head's
+// skipped= already names.
+func NodesOf(objs []any) []corev1.Node {
+	var out []corev1.Node
+	for _, o := range objs {
+		if n, ok := o.(*corev1.Node); ok {
+			out = append(out, *n)
+		}
+	}
+	return out
+}
+
 // EventFindings lists bounded Kubernetes Events matching wl and its owned
 // subtree for the bundle's events section. It renders every family one
 // line each — the CLI's --verbose form; the CLI and MCP default folds

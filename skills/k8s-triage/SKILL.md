@@ -117,7 +117,18 @@ What the spec section answers without a `kubectl get -o yaml`: each
 `spec.container` carries `command` and `args` (sanitized like env — a
 credential flag or a secret-shaped argument reads `[REDACTED]`) and its
 `mounts`; `spec.pod_template` names the ServiceAccount, the
-`image_pull_secrets` and every volume's ConfigMap/Secret/PVC. For a
+`image_pull_secrets`, every volume's ConfigMap/Secret/PVC, and the
+placement constraints that are set (`node_selector`, `node_affinity`,
+`tolerations`, `topology_spread`, `pod_affinity`, `pod_anti_affinity`,
+in label-selector syntax). A pod the scheduler declared Unschedulable
+(`pod.pending` critical, `reason=Unschedulable`) carries `placement=` in
+the delta section: its required terms evaluated against the current
+Nodes, each failing one with a node count and the values the nodes
+carry instead (`requires topology.kubernetes.io/zone in
+(europe-west4-a): 0/3 nodes match (node values: europe-west4-b,
+europe-west4-c)`), every taint it does not tolerate, and how many nodes
+pass them all. The scheduler's own message stays the finding's
+`message`. For a
 Deployment, the delta section ends with up to three `rollout.revision`
 lines, newest first — the second one's `images` is what a rollback
 restores, and `changed=` on the first names the template fields that
@@ -154,7 +165,7 @@ MCP tool with the same payload:
 | anything wrong in this cluster / namespace? | `lookout triage delta` | whole cluster by default; `--namespace=X` to scope; `--only=pods,nodes,pdb,system,quota,hpa` to trim classes |
 | what is this container actually logging? | `lookout triage logs --workload=Deployment/prod/api --since=30m` | Drain-clustered templates with counts, not raw lines; `--previous` reads what a crashed container said before it died |
 | is its config/dependency wiring broken? | `lookout state edges --workload=Deployment/prod/api` | verifies ConfigMap/Secret keys, Service selectors + endpoints, Ingress backends, RBAC refs, TLS expiry — emits only broken edges (`lookout state edges -A` or `--namespace=prod` sweeps every workload in scope, plus every `kubernetes.io/tls` Secret for expiry, referenced or not, with `referenced_by=` saying what uses it) |
-| what exactly is this object's spec? | `lookout triage spec Deployment/prod/api` | kubectl describe, but token-dense and secret-safe; accepts kubectl aliases (`po`, `deploy`, `svc`, `cm`, …) and CRDs via discovery |
+| what exactly is this object's spec? | `lookout triage spec Deployment/prod/api` | kubectl describe, but token-dense and secret-safe; accepts kubectl aliases (`po`, `deploy`, `svc`, `cm`, …) and CRDs via discovery. A workload's own spec is already in the bundle; reach for this (MCP `k8s_resource_spec`, in the `triage` profile) for an object the bundle names but does not join — a Node, a PVC or StorageClass, a custom resource |
 | what changed before it broke? | `lookout triage changes Deployment/prod/api --since=30m` | rollouts, config/secret updates, rescales, node ops in the target's graph neighborhood, chronological — see "What changed before onset" |
 | what has the *system* done to it lately? | `lookout triage events --workload=Deployment/prod/api --since=1h` | deduped event timeline over the whole owner-reference tree, with HPA-thrash detection — see "Event timeline vs logs" |
 | who else is affected? | `lookout triage radius Deployment/prod/api` | upstream routes, lateral co-tenants, downstream dependencies, with hop counts — see "Impact" |

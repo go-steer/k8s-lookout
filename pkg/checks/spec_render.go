@@ -158,12 +158,26 @@ func podDetails(u map[string]any) []emit.Field {
 	}
 	add("volumes", strings.Join(vols, ","))
 	add("image_pull_secrets", pullSecretNames(spec))
-	return out
+	return append(out, placementDetails(spec, platformToleration(ownerKind(u) == "DaemonSet"))...)
+}
+
+// ownerKind is the kind of the object's controlling owner, "" when
+// none.
+func ownerKind(u map[string]any) string {
+	for _, o := range subSlice(subMap(u, "metadata"), "ownerReferences") {
+		if om, ok := o.(map[string]any); ok {
+			if ctrl, _ := om["controller"].(bool); ctrl {
+				return str(om, "kind")
+			}
+		}
+	}
+	return ""
 }
 
 // podTemplateFinding is the pod-level half of a workload controller's
-// template (#881): the ServiceAccount, the imagePullSecrets, and the
-// volumes with their sources — the pod-spec fields a Pod's own head
+// template (#881): the ServiceAccount, the imagePullSecrets, the
+// volumes with their sources, and the placement constraints that are
+// set (#898, placement.go) — the pod-spec fields a Pod's own head
 // finding carries (podDetails) and a controller's head, which
 // describes the controller, does not. References only: a volume
 // names its ConfigMap/Secret/PVC, an imagePullSecret is a Secret
@@ -187,6 +201,7 @@ func podTemplateFinding(head emit.Finding, podSpec map[string]any) (emit.Finding
 		}
 	}
 	add("volumes", strings.Join(vols, ","))
+	details = append(details, placementDetails(podSpec, nil)...)
 	if len(details) == 0 {
 		return emit.Finding{}, false
 	}

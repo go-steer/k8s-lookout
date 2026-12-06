@@ -335,6 +335,13 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 		}
 	}
 
+	// Unschedulable pods: their own placement against the Nodes
+	// (placement.go). After every List, so it can reuse the Nodes the
+	// nodes class read.
+	if err := s.explainPlacements(ctx); err != nil {
+		return 0, nil, err
+	}
+
 	return scanned, s.findings, nil
 }
 
@@ -354,12 +361,17 @@ const (
 	// it loses no class: the pods it would have judged fall back to
 	// the --pending-age grace, and readiness flapping goes unchecked.
 	PartEvents = "events"
+	// PartPlacement is the Nodes read behind placement= on
+	// Unschedulable pods (placement.go): the nodes class's own List
+	// when it ran, otherwise one for this alone. Losing it loses no
+	// finding, only that detail.
+	PartPlacement = "placement"
 )
 
 // partOrder and partCost name, per part, what a refused List cost the
 // answer — the tail of its read.unavailable record.
 var (
-	partOrder = []string{PartPods, PartWorkloads, PartNodes, PartSystem, PartPDB, PartQuota, PartHPA, PartEvents}
+	partOrder = []string{PartPods, PartWorkloads, PartNodes, PartSystem, PartPDB, PartQuota, PartHPA, PartEvents, PartPlacement}
 	partCost  = map[string]string{
 		PartPods:      "pod.* findings not checked",
 		PartWorkloads: "workload.*, job.* and cron.* findings not checked",
@@ -369,6 +381,7 @@ var (
 		PartQuota:     "quota.* findings not checked",
 		PartHPA:       "hpa.* findings not checked",
 		PartEvents:    kindProbeFlap + " not checked, and pods inside the --pending-age grace judged by age alone (counted in young=)",
+		PartPlacement: "placement= not computed on Unschedulable pods",
 	}
 )
 

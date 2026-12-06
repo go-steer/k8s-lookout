@@ -127,7 +127,7 @@ func New(deps Deps) checks.Command {
 			"triage": {Hide: []string{"cert-warn", "store-cluster", "lists", "lists-preflight"}},
 		},
 		UsesSince: true, // the events and logs sections' lookback
-		Summary:   "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes and mounts; delta carries the last revisions for a rollback; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).",
+		Summary:   "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback and, for an Unschedulable pod, its placement checked against the nodes; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).",
 		Flags: []emit.FlagSpec{
 			{Name: "incident", Type: emit.FlagString, Default: "",
 				Help: "inject payload JSON (the message a lookout-watch incident session starts with); its object reference resolves to the target workload via the owner chain, or for a Service via its selector — alternative to --workload"},
@@ -169,7 +169,7 @@ func New(deps Deps) checks.Command {
 			{Name: "revision", Doc: "on rollout.revision: the ReplicaSet's deployment.kubernetes.io/revision"},
 			{Name: "current", Doc: "on rollout.revision: \"true\" on the newest revision, the one the Deployment is rolling to or running"},
 			{Name: "images", Doc: "on rollout.revision: the revision's container images, in container order"},
-			{Name: "changed", Doc: "on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values"},
+			{Name: "changed", Doc: "on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account, and placement: node_selector, node_affinity, tolerations, topology_spread, pod_affinity, pod_anti_affinity), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values"},
 			{Name: "age", Doc: "on a delta finding: how long the abnormal state has persisted; on rollout.revision: time since the ReplicaSet was created"},
 			{Name: memory.DetailTriageStatus, Doc: "triage state from the matched §9.4 record (investigating|triaged|actioned|escalated) — present only with --store on merged findings"},
 			{Name: memory.DetailTriageRootCause, Doc: "the incident agent's root-cause hypothesis, from the matched triage-status record"},
@@ -427,6 +427,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	// rollback would walk back through (#881).
 	deltaObjs := deltaObjectsFor(cluster.WorkloadObject(wl), pods)
 	deltaObjs.Events = podEvents
+	deltaObjs.PlacementNodes = NodesOf(cluster.Objects())
 	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjs)
 	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {
 		return 0, err

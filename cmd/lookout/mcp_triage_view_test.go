@@ -34,6 +34,7 @@ var triageHidden = map[string][]string{
 	"k8s_scan":            {"include"},
 	"k8s_triage_workload": {"cert_warn", "store_cluster", "lists", "lists_preflight"},
 	"k8s_triage_delta":    {"cron_grace", "hpa_grace"},
+	"k8s_resource_spec":   {"diff"},
 }
 
 func toolProps(t *testing.T, tool *mcp.Tool) map[string]any {
@@ -75,6 +76,16 @@ func TestTriageProfileView(t *testing.T) {
 	// The one tool in the profile that reads live usage (#884).
 	if triage["k8s_resource_top"] == nil {
 		t.Error("the triage profile does not serve k8s_resource_top")
+	}
+	// The long-tail fallback (#898): any one object in one call, and a
+	// description that sends the agent to the bundle first.
+	if tool := triage["k8s_resource_spec"]; tool == nil {
+		t.Error("the triage profile does not serve k8s_resource_spec")
+	} else if !strings.Contains(tool.Description, "AFTER k8s_triage_workload") {
+		t.Errorf("triage k8s_resource_spec description does not defer to the bundle:\n%s", tool.Description)
+	}
+	if strings.Contains(full["k8s_resource_spec"].Description, "AFTER k8s_triage_workload") {
+		t.Errorf("the full surface took the triage view's description:\n%s", full["k8s_resource_spec"].Description)
 	}
 	// The playbooks open an incident with `bundle --incident=<inject>`,
 	// so the incident agent's profile must keep advertising it.

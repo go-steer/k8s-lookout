@@ -4,7 +4,7 @@
 
 Read ONE resource's spec: kubectl describe, but token-dense, secret-safe, and default-elided — healthy conditions are omitted.
 
-MCP tool: `k8s_resource_spec`
+MCP tool: `k8s_resource_spec` (MCP profile: `triage`)
 
 ## Usage
 
@@ -43,7 +43,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | Kind | Severity | Claim |
 | --- | --- | --- |
 | `spec.resource` | info | the object itself: metadata, owner, and the kind-specific highlights (one per target) |
-| `spec.pod_template` | info | a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, and volumes with the ConfigMap/Secret/PVC each names — references only; omitted when the template sets none |
+| `spec.pod_template` | info | a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, volumes with the ConfigMap/Secret/PVC each names, and the placement constraints that are set (nodeSelector, node affinity, tolerations, topology spread, pod affinity and anti-affinity) — references only; omitted when the template sets none |
 | `spec.container` | info | one container of the target: image, command and args, resources, ports, probes, env, mounts (one per container) |
 | `spec.condition` | warning | a status condition of the target that is not in its nominal state |
 | `read.unavailable` | info | a resource this command reads was refused (RBAC forbidden, e.g. Nodes, Secrets or RBAC objects under the built-in view role) or is not served, so the checks that need it did not run and their silence is not a clean bill; everything else was still verified. The message names the refused verb and resource, whether it is cluster-scoped, whether the built-in view role grants it, and the grant that fixes it; resource= carries the refused resource as resource[.group] — an explicit degradation record, never silence (§11) |
@@ -61,6 +61,12 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `service_account` | pod's service account (a Pod's spec.resource, a controller's spec.pod_template) |
 | `volumes` | pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template |
 | `image_pull_secrets` | the pod spec's imagePullSecrets as Secret names, comma-separated — the ones inherited from the ServiceAccount are not in any spec (state edges checks those) |
+| `node_selector` | the pod spec's nodeSelector as sorted k=v pairs (a Pod's spec.resource, a controller's spec.pod_template); omitted when unset |
+| `node_affinity` | node affinity in label-selector syntax (key in (a,b), key notin (a), key for Exists, !key, key>n): `required <term> \| <term>` — alternatives, any one must hold, each term's requirements comma-joined and all required — then `preferred(<weight>) <term>` per preference, "; "-joined; omitted when unset |
+| `tolerations` | tolerations as key=value:Effect (Equal), key:Effect (Exists), * (Exists with no key: tolerates every taint), no :Effect when it matches every effect, (Ns) for tolerationSeconds; on a Pod the platform's defaults (the 300s not-ready/unreachable pair; a DaemonSet pod's node.kubernetes.io/* set) are left out; omitted when none |
+| `topology_spread` | topologySpreadConstraints as `<topologyKey> skew=<maxSkew> <whenUnsatisfiable>[ min_domains=n] <selector>`, "; "-joined; DoNotSchedule ones can keep a pod Pending; omitted when unset |
+| `pod_affinity` | pod affinity terms as `required <topologyKey> <selector>[ ns=…]` and `preferred(<weight>) <topologyKey> <selector>`, "; "-joined; omitted when unset |
+| `pod_anti_affinity` | pod anti-affinity terms, rendered like pod_affinity; a required term on kubernetes.io/hostname allows one such pod per node; omitted when unset |
 | `container` | container name (one spec.container finding per container) |
 | `init` | "true" when the container is an init container |
 | `image` | container image reference |

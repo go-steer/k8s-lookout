@@ -688,6 +688,7 @@ not advertise:
 | `k8s_scan` | `include` (the description points at `--profile=audit` instead) |
 | `k8s_triage_workload` | `cert_warn`, `store_cluster`, `lists`, `lists_preflight` |
 | `k8s_triage_delta` | `cron_grace`, `hpa_grace` |
+| `k8s_resource_spec` | `diff` (not implemented; the description also says to call it after `k8s_triage_workload`, for an object the bundle does not join) |
 
 They are left out of the schema, not removed: a client that passes one
 is served exactly as before, with the same validation. The schemas do

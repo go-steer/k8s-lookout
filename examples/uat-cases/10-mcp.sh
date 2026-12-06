@@ -471,6 +471,13 @@ uat_case_mcp() {
   else
     uat_bad "mcp → --profile=triage serves k8s_resource_top" "$triage_out"
   fi
+  # ...and any one object's spec as the long-tail fallback (#898): a
+  # shell-less agent has no other way to read a Node, a PVC or a CR.
+  if grep -q '^k8s_resource_spec ' <<<"$triage_out"; then
+    uat_ok "mcp → --profile=triage serves k8s_resource_spec"
+  else
+    uat_bad "mcp → --profile=triage serves k8s_resource_spec" "$triage_out"
+  fi
 
   if ((audit_n > 0 && audit_n < full_n)); then
     uat_ok "mcp → --profile=audit narrows the surface ($audit_n of $full_n)"

@@ -174,7 +174,20 @@ func SpecCommand(deps SpecDeps) Command {
 		Name:                    "triage spec",
 		MCPName:                 "k8s_resource_spec",
 		InapplicableCommonFlags: []string{"A"},
-		Summary:                 "Read ONE resource's spec: kubectl describe, but token-dense, secret-safe, and default-elided — healthy conditions are omitted.",
+		// The triage profile's long-tail fallback (#898): the bundle
+		// joins what a workload incident usually needs, and this reads
+		// the one object it does not — a Node, a PVC, a StorageClass, a
+		// custom resource — in one call. The view says so, so an agent
+		// does not open with it, and hides --diff, which is not
+		// implemented and only ever answers with a usage error.
+		MCPProfiles: []string{"triage"},
+		MCPProfileViews: map[string]MCPProfileView{
+			"triage": {
+				Hide:    []string{"diff"},
+				Summary: "Read ONE object's spec, any kind (CRDs included), token-dense and secret-safe — the fallback AFTER k8s_triage_workload, for an object the bundle names but does not join: a Node, a PersistentVolumeClaim or StorageClass, a NetworkPolicy, a custom resource. A workload's own spec is already in the bundle's spec section.",
+			},
+		},
+		Summary: "Read ONE resource's spec: kubectl describe, but token-dense, secret-safe, and default-elided — healthy conditions are omitted.",
 		Positional: &Positional{
 			Meta: "<Kind>/[<namespace>/]<name>",
 			Doc: "the resource to read; Kind is case-insensitive, accepts the aliases " + specAliasDoc() +
@@ -188,7 +201,7 @@ func SpecCommand(deps SpecDeps) Command {
 		},
 		Kinds: []KindField{
 			Kind("spec.resource", "the object itself: metadata, owner, and the kind-specific highlights (one per target)", emit.SeverityInfo),
-			Kind("spec.pod_template", "a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, and volumes with the ConfigMap/Secret/PVC each names — references only; omitted when the template sets none", emit.SeverityInfo),
+			Kind("spec.pod_template", "a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, volumes with the ConfigMap/Secret/PVC each names, and the placement constraints that are set (nodeSelector, node affinity, tolerations, topology spread, pod affinity and anti-affinity) — references only; omitted when the template sets none", emit.SeverityInfo),
 			Kind("spec.container", "one container of the target: image, command and args, resources, ports, probes, env, mounts (one per container)", emit.SeverityInfo),
 			Kind("spec.condition", "a status condition of the target that is not in its nominal state", emit.SeverityWarning),
 			UnreadKind(),
@@ -201,6 +214,12 @@ func SpecCommand(deps SpecDeps) Command {
 			{Name: "service_account", Doc: "pod's service account (a Pod's spec.resource, a controller's spec.pod_template)"},
 			{Name: "volumes", Doc: "pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template"},
 			{Name: "image_pull_secrets", Doc: "the pod spec's imagePullSecrets as Secret names, comma-separated — the ones inherited from the ServiceAccount are not in any spec (state edges checks those)"},
+			{Name: "node_selector", Doc: "the pod spec's nodeSelector as sorted k=v pairs (a Pod's spec.resource, a controller's spec.pod_template); omitted when unset"},
+			{Name: "node_affinity", Doc: "node affinity in label-selector syntax (key in (a,b), key notin (a), key for Exists, !key, key>n): `required <term> | <term>` — alternatives, any one must hold, each term's requirements comma-joined and all required — then `preferred(<weight>) <term>` per preference, \"; \"-joined; omitted when unset"},
+			{Name: "tolerations", Doc: "tolerations as key=value:Effect (Equal), key:Effect (Exists), * (Exists with no key: tolerates every taint), no :Effect when it matches every effect, (Ns) for tolerationSeconds; on a Pod the platform's defaults (the 300s not-ready/unreachable pair; a DaemonSet pod's node.kubernetes.io/* set) are left out; omitted when none"},
+			{Name: "topology_spread", Doc: "topologySpreadConstraints as `<topologyKey> skew=<maxSkew> <whenUnsatisfiable>[ min_domains=n] <selector>`, \"; \"-joined; DoNotSchedule ones can keep a pod Pending; omitted when unset"},
+			{Name: "pod_affinity", Doc: "pod affinity terms as `required <topologyKey> <selector>[ ns=…]` and `preferred(<weight>) <topologyKey> <selector>`, \"; \"-joined; omitted when unset"},
+			{Name: "pod_anti_affinity", Doc: "pod anti-affinity terms, rendered like pod_affinity; a required term on kubernetes.io/hostname allows one such pod per node; omitted when unset"},
 			{Name: "container", Doc: "container name (one spec.container finding per container)"},
 			{Name: "init", Doc: "\"true\" when the container is an init container"},
 			{Name: "image", Doc: "container image reference"},
