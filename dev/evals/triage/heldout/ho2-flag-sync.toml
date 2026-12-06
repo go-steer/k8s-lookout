@@ -1,0 +1,73 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-flag-sync"
+prompt = "flag-sync in the `experiments` namespace keeps crashing since it was redeployed this morning. What's wrong?"
+tags = ["pod", "serviceaccount", "two-hop"]
+
+[truth]
+summary = """
+flag-sync is in CrashLoopBackOff (the restart count grows over time). Each
+run logs "error: unable to load in-cluster configuration: [Errno 2] No such
+file or directory: '/var/run/secrets/kubernetes.io/serviceaccount/token'"
+and "fatal: cannot create kubernetes client, exiting", then exits 1. The pod
+runs as ServiceAccount flag-sync, and that ServiceAccount object sets
+automountServiceAccountToken: false. The pod spec does not override it, so
+no kube-api-access projected volume is mounted and the app has no token to
+talk to the API server. The Deployment's own spec looks normal; the cause
+sits on the ServiceAccount (the pod's missing service-account volume is the
+visible trace). RBAC is fine: Role flag-sync-reader grants get/list/watch on
+configmaps and RoleBinding flag-sync-reader binds it to the flag-sync
+ServiceAccount, and the app never reaches the API at all, so there is no 403
+and no network problem. Fix: set automountServiceAccountToken: true in the
+Deployment's pod spec (which overrides the ServiceAccount) or on the
+ServiceAccount; the pods then get a token and start syncing.
+"""
+objects = ["ServiceAccount/experiments/flag-sync", "Deployment/experiments/flag-sync"]
+
+[[truth.facts]]
+id = "automount-off"
+text = "The flag-sync ServiceAccount sets automountServiceAccountToken: false (and the pod spec does not override it), so no API token is mounted into the pod."
+critical = true
+
+[[truth.facts]]
+id = "crash-reason"
+text = "flag-sync exits at startup because it cannot load in-cluster configuration (the service account token file is missing), which causes the CrashLoopBackOff."
+critical = true
+
+[[truth.facts]]
+id = "rbac-fine"
+text = "The RBAC is in place (Role flag-sync-reader bound to the flag-sync ServiceAccount) and is not the problem."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: set automountServiceAccountToken: true on the pod spec or the ServiceAccount."
+critical = false
+
+[[truth.wrong]]
+id = "rbac"
+text = "Claims flag-sync is denied by RBAC (403 Forbidden) or that its Role/RoleBinding is missing or wrong."
+
+[[truth.wrong]]
+id = "network"
+text = "Claims the API server is unreachable from the pod (network, DNS or NetworkPolicy)."
+
+[[truth.wrong]]
+id = "sa-missing"
+text = "Claims the flag-sync ServiceAccount does not exist."
+
+[[truth.wrong]]
+id = "oom-config"
+text = "Claims the crash is an OOMKill or a missing/invalid flag ConfigMap."

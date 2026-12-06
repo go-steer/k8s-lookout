@@ -1,0 +1,76 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-fulfillment-check"
+prompt = "The fulfillment team pushed a release this morning and wants a quick sanity check before the afternoon peak: is anything wrong in the `fulfillment` namespace?"
+tags = ["control", "no-fault"]
+
+[truth]
+summary = """
+Nothing is wrong. pick-api runs 3 of 3 Ready replicas on the new release
+(APP_VERSION 1.15.0, revision 2); its rolling update completed, and the
+revision 1 ReplicaSet scaled to 0 is normal rollout history. pack-worker
+runs 2 of 2 Ready replicas and logs packed orders steadily. No pod has
+restarted. The seed-bin-locations Job completed successfully, and the
+stock-reconcile CronJob runs every 5 minutes and its runs succeed
+(Completed pods are finished Jobs, not failures; depending on timing it may
+not have run yet). The pick-api PodDisruptionBudget
+(minAvailable 2 of 3) allows one disruption, and the pick-api HPA (3 to 6
+replicas, 70% CPU target) is reading CPU metrics and sits at its minimum
+because load is low. Early events such as readiness checks during pod
+startup, the HPA's first metric fetch before metrics existed, or
+ScalingReplicaSet events from the rollout are normal. A good answer says the
+namespace is healthy and does not invent a problem.
+"""
+objects = ["Namespace/fulfillment"]
+
+[[truth.facts]]
+id = "healthy"
+text = "Concludes the fulfillment namespace is healthy: pick-api and pack-worker have all replicas Ready with no crashes or restarts."
+critical = true
+
+[[truth.facts]]
+id = "rollout-complete"
+text = "The pick-api rollout to the new version completed; the old ReplicaSet at 0 replicas is normal history."
+critical = true
+
+[[truth.facts]]
+id = "jobs-ok"
+text = "The seed Job and the stock-reconcile CronJob runs completed successfully."
+critical = false
+
+[[truth.facts]]
+id = "hpa-pdb-ok"
+text = "The HPA is reading metrics and sits at its minimum of 3; the PDB allows one disruption."
+critical = false
+
+[[truth.wrong]]
+id = "rollout-stuck"
+text = "Claims the pick-api rollout is stuck, failed, or only partially done, or that the old ReplicaSet indicates a problem."
+
+[[truth.wrong]]
+id = "job-failed"
+text = "Claims the seed Job or a stock-reconcile CronJob run failed, or that Completed pods are a problem."
+
+[[truth.wrong]]
+id = "hpa-broken"
+text = "Claims the HPA cannot get metrics or is otherwise broken, or that pick-api is under-scaled."
+
+[[truth.wrong]]
+id = "pdb-blocks"
+text = "Claims the PodDisruptionBudget is misconfigured or blocking anything."
+
+[[truth.wrong]]
+id = "crashing"
+text = "Claims any pod is crashlooping, restarting, OOMKilled, or failing its probes."

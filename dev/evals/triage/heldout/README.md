@@ -39,4 +39,11 @@ When a held-out run finds a lookout gap:
    write a replacement.
 
 The format is the core one plus `fixture = "fixtures/<name>"` in place of
-`scenario`. Held-out names start with `ho-`.
+`scenario`. Each blind set gets its own name prefix: `ho-`, then `ho2-`, and so on.
+
+## Sets
+
+| set | where | status |
+| --- | --- | --- |
+| `ho-*` (12) | `../cases/` | **Seen.** Written for #896. Its first run found the gaps in epic #897, and lookout was then fixed against them, so the set moved to core. |
+| `ho2-*` (12) | here | **Held out.** Written blind after #897 was designed, by a session with no repo access at all. It got the case format, the cluster facts, and the names and faults of every earlier case so it could avoid them. |

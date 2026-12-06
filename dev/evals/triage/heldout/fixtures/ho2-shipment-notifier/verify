@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=dispatch
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  cmd=$(kubectl -n "$NS" get deployment shipment-notifier -o jsonpath='{.spec.template.spec.containers[0].command}' 2>/dev/null || true)
+  ready=$(kubectl -n "$NS" get deployment shipment-notifier -o jsonpath='{.status.readyReplicas}/{.status.updatedReplicas}/{.status.replicas}' 2>/dev/null || true)
+  api=$(kubectl -n "$NS" get deployment shipment-api -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  if [[ "$cmd" == *sleep*infinity* && "$ready" == "1/1/1" && "$api" == "1" ]]; then
+    pod=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=shipment-notifier --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+    logs=$(kubectl -n "$NS" logs "$pod" 2>/dev/null || true)
+    if [[ -z "$logs" ]]; then
+      echo "shipment-notifier Running as $pod with command $cmd and empty logs"
+      exit 0
+    fi
+  fi
+  sleep 5
+done
+echo "timed out: cmd=$cmd ready=$ready api=$api" >&2
+exit 1

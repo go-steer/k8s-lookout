@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=fulfillment
+deadline=$((SECONDS + 240))
+while (( SECONDS < deadline )); do
+  pick=$(kubectl -n "$NS" get deployment pick-api -o jsonpath='{.status.readyReplicas}/{.status.updatedReplicas}/{.status.replicas}' 2>/dev/null || true)
+  pack=$(kubectl -n "$NS" get deployment pack-worker -o jsonpath='{.status.readyReplicas}/{.status.replicas}' 2>/dev/null || true)
+  seed=$(kubectl -n "$NS" get job seed-bin-locations -o jsonpath='{.status.succeeded}' 2>/dev/null || true)
+  hpa=$(kubectl -n "$NS" get hpa pick-api -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}' 2>/dev/null || true)
+  active=$(kubectl -n "$NS" get hpa pick-api -o jsonpath='{.status.conditions[?(@.type=="ScalingActive")].status}' 2>/dev/null || true)
+  restarts=$(kubectl -n "$NS" get pods -l 'app.kubernetes.io/name in (pick-api,pack-worker)' -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' 2>/dev/null | sort -u | tr -d '\n')
+  terminating=$(kubectl -n "$NS" get pods -o jsonpath='{range .items[?(@.metadata.deletionTimestamp)]}{.metadata.name}{" "}{end}' 2>/dev/null || true)
+  if [[ "$pick" == "3/3/3" && "$pack" == "2/2" && "$seed" == "1" && -n "$hpa" && "$active" == "True" && "$restarts" == "0" && -z "$terminating" ]]; then
+    echo "fulfillment healthy: pick-api $pick, pack-worker $pack, seed job done, HPA cpu ${hpa}%"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out: pick=$pick pack=$pack seed=$seed hpa=$hpa active=$active restarts=$restarts" >&2
+exit 1

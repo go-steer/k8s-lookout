@@ -1,0 +1,72 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-shipment-notifier"
+prompt = "shipment-notifier in the `dispatch` namespace has stopped sending customer notifications. Its pod is Running with no restarts and there are no errors in its logs. What's going on?"
+tags = ["workload", "spec-only"]
+
+[truth]
+summary = """
+The shipment-notifier Deployment's latest revision overrides the container
+command with `sleep infinity`. The pod therefore runs only a sleep process:
+it is Running, has no probes to fail, never restarts, and writes no logs at
+all, because the notifier program never starts. The previous ReplicaSet
+(revision 1) ran the real notifier (`python -c ...`), whose pod logged a
+startup line and "dispatched N notifications" every 10 seconds;
+shipment-api's logs show the notifier's GET /v1/shipments polls stopping at
+the moment the new revision rolled out. shipment-api is healthy, and the
+notifier's ConfigMap (shipment-notifier-config) is intact. The change looks
+like a debugging override that was left in place. There is no event or log
+line that names the problem; it is visible only by reading the Deployment's
+pod template (or comparing it with the previous ReplicaSet). Fix: remove the
+command override (restore the original command) or roll back with kubectl
+rollout undo deployment/shipment-notifier.
+"""
+objects = ["Deployment/dispatch/shipment-notifier"]
+
+[[truth.facts]]
+id = "sleep-override"
+text = "The shipment-notifier Deployment's container command is overridden to `sleep infinity`, so the notifier program never runs (which is why its logs are empty)."
+critical = true
+
+[[truth.facts]]
+id = "latest-revision"
+text = "The override arrived with the Deployment's latest revision; the previous ReplicaSet ran the actual notifier, so rolling back or removing the command override fixes it."
+critical = true
+
+[[truth.facts]]
+id = "api-polls-stopped"
+text = "shipment-api is healthy; its logs show the notifier's polls stopping when the new revision rolled out."
+critical = false
+
+[[truth.facts]]
+id = "debug-leftover"
+text = "The override looks like a leftover debugging change rather than an application failure."
+critical = false
+
+[[truth.wrong]]
+id = "api-down"
+text = "Claims shipment-api is down or unreachable, or that the notifier cannot connect to it."
+
+[[truth.wrong]]
+id = "network"
+text = "Claims a DNS, NetworkPolicy or other network problem stops the notifier."
+
+[[truth.wrong]]
+id = "crash"
+text = "Claims the notifier is crashing, restarting, or being OOMKilled."
+
+[[truth.wrong]]
+id = "provider"
+text = "Claims missing or invalid credentials for the email/SMS/push provider are the cause."

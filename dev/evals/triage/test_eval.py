@@ -116,7 +116,7 @@ class CasesTest(unittest.TestCase):
                 if name == "heldout":
                     # Held-out fixtures live outside lookout-demo, so not even the namespace may say it.
                     self.assertNotIn("lookout", c.prompt.lower(), f"{c.name}: prompt must not mention lookout")
-                    self.assertTrue(c.name.startswith("ho-"), f"{c.name}: held-out names start with ho-")
+                    self.assertRegex(c.name, r"^ho\d*-", f"{c.name}: held-out names start with ho-, or hoN- for later sets")
                     self.assertIsNotNone(c.fixture, f"{c.name}: held-out cases bring their own fixture")
         load_every()
 

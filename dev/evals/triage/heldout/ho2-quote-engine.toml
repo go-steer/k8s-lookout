@@ -1,0 +1,72 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-quote-engine"
+prompt = "We shipped quote-engine 2.8.1 in the `underwriting` namespace about half an hour ago, but every pod still reports 2.8.0 and none of them restarted. Why didn't the release go out?"
+tags = ["rollout", "spec-only"]
+
+[truth]
+summary = """
+The release did reach the cluster: the quote-engine Deployment's pod
+template carries APP_VERSION=2.8.1. But the Deployment is paused
+(spec.paused: true; its Progressing condition reads DeploymentPaused /
+"Deployment is paused"), so the controller has not created a new
+ReplicaSet for the changed template. The only ReplicaSet is the original
+one, whose three pods are Ready, never restarted, and log
+"quote-engine 2.8.0 serving on :8080". No new pod was created, so nothing
+is failing: there are no image-pull, scheduling, crash or probe problems,
+and no warning events. The pause leaves no event or log; it is visible only
+in the Deployment's spec and status. Fix: kubectl rollout resume
+deployment/quote-engine -n underwriting (after checking who paused it and
+why); the rolling update to 2.8.1 then proceeds. A rollout restart would
+not help while the Deployment is paused. rating-tables in the same
+namespace is healthy and unrelated.
+"""
+objects = ["Deployment/underwriting/quote-engine"]
+
+[[truth.facts]]
+id = "paused"
+text = "The quote-engine Deployment is paused (spec.paused: true), so the template change does not roll out."
+critical = true
+
+[[truth.facts]]
+id = "template-updated"
+text = "The Deployment's pod template already has APP_VERSION=2.8.1, but no new ReplicaSet was created; the running pods belong to the old 2.8.0 ReplicaSet."
+critical = true
+
+[[truth.facts]]
+id = "fix-resume"
+text = "Fix: resume the rollout (kubectl rollout resume deployment/quote-engine)."
+critical = false
+
+[[truth.facts]]
+id = "nothing-failing"
+text = "No new pods are failing; there are no crash, image-pull, scheduling or probe problems behind it."
+critical = false
+
+[[truth.wrong]]
+id = "new-pods-fail"
+text = "Claims new 2.8.1 pods are crashing, failing to pull an image, failing readiness, or unschedulable."
+
+[[truth.wrong]]
+id = "never-applied"
+text = "Claims the 2.8.1 change never reached the Deployment (for example that the pipeline failed to apply it)."
+
+[[truth.wrong]]
+id = "strategy"
+text = "Claims the Deployment's update strategy (maxSurge/maxUnavailable, Recreate) or a PodDisruptionBudget is what blocks the rollout."
+
+[[truth.wrong]]
+id = "restart-fix"
+text = "Claims the pods just need to be restarted (e.g. kubectl rollout restart or deleting pods) to pick up 2.8.1."

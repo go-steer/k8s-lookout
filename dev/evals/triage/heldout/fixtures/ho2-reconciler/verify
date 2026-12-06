@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=accounting
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  db=$(kubectl -n "$NS" get deployment postgres-primary -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  pods=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=reconciler -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+  n=0
+  for p in $pods; do
+    logs=$(kubectl -n "$NS" logs "$p" --tail=3 2>/dev/null || true)
+    [[ "$logs" == *"postgres-legacy:5432"*"Connection refused"* ]] && n=$((n + 1))
+  done
+  unready=$(kubectl -n "$NS" get events --field-selector reason=Unhealthy -o jsonpath='{.items[*].message}' 2>/dev/null || true)
+  if [[ "$db" == "1" && "$n" == "2" && "$unready" == *"statuscode: 503"* ]]; then
+    echo "postgres-primary Ready; both reconciler pods refused by postgres-legacy and failing readiness"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out: db=$db refused-pods=$n" >&2
+exit 1

@@ -1,0 +1,76 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-search-index"
+prompt = "search-index in the `discovery` namespace has been running a replica short since this morning's maintenance; search-index-1 never came back. What's wrong?"
+tags = ["statefulset", "finalizer", "spec-only"]
+
+[truth]
+summary = """
+search-index-1 was deleted, but the Pod object still exists: it has a
+deletionTimestamp and carries the finalizer
+search.platform.internal/shard-handoff. The kubelet stopped its container
+(it shut down cleanly on SIGTERM, so kubectl lists the pod as Completed
+rather than Terminating), but the API server cannot remove the object until
+that finalizer is cleared, and no controller in the cluster handles it, so
+the pod object lingers indefinitely. A StatefulSet pod has a fixed identity, so the
+StatefulSet controller cannot create a replacement search-index-1 until the
+old object is fully gone; the StatefulSet stays at 2 of 3 ready
+(search-index-0 and search-index-2 are healthy). The PVC
+index-data-search-index-1 is still Bound and fine, and nothing is wrong with
+scheduling or the node. No event or log names the cause; it is visible in
+the pod's metadata (deletionTimestamp plus finalizers). Fix: confirm the
+shard handoff the finalizer stands for is not needed (or done), then remove
+the finalizer (kubectl patch pod search-index-1 -n discovery --type=merge
+-p '{"metadata":{"finalizers":null}}'); the StatefulSet then recreates
+search-index-1 on its existing volume. kubectl delete --force
+--grace-period=0 does not remove finalizers and would not help.
+"""
+objects = ["Pod/discovery/search-index-1", "StatefulSet/discovery/search-index"]
+
+[[truth.facts]]
+id = "finalizer"
+text = "Pod search-index-1 is stuck mid-deletion: it has a deletionTimestamp but still carries the finalizer search.platform.internal/shard-handoff, which nothing removes."
+critical = true
+
+[[truth.facts]]
+id = "sts-blocked"
+text = "The StatefulSet cannot create a replacement search-index-1 until the old pod object is gone, so it stays one replica short."
+critical = true
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: after confirming the shard handoff is not needed, remove the finalizer from the pod (e.g. kubectl patch to clear metadata.finalizers)."
+critical = false
+
+[[truth.facts]]
+id = "pvc-fine"
+text = "The PVC for ordinal 1 is still Bound and is not the problem; the other two replicas are healthy."
+critical = false
+
+[[truth.wrong]]
+id = "node-scheduling"
+text = "Claims a node failure, scheduling constraint, or lack of capacity keeps search-index-1 from coming back."
+
+[[truth.wrong]]
+id = "volume"
+text = "Claims a PersistentVolumeClaim or volume attach/detach problem keeps search-index-1 from coming back."
+
+[[truth.wrong]]
+id = "app-crash"
+text = "Claims search-index-1 is crashlooping or failing its probes."
+
+[[truth.wrong]]
+id = "force-delete"
+text = "Claims force-deleting the pod (--force --grace-period=0) is enough to clear it."

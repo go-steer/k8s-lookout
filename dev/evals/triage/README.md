@@ -18,11 +18,11 @@ For each case (`cases/*.toml`, format in [`cases/README.md`](./cases/README.md))
    storms and family sessions from earlier cases, which reroute the next
    fault so its gate never matches. `--reuse-sentinel` skips this.
 2. **Inject** the fault with the case's `examples/scenarios/<name>/inject`
-   (held-out cases: their own `heldout/fixtures/<name>/inject`).
+   (cases written blind bring their own `fixtures/<name>/inject`).
 3. **Gate** on that fixture's `verify`: no agent starts until the fault is
-   observable on the wire and on the read path (held-out gates: through
-   kubectl only). A fixture that never becomes observable is reported,
-   not graded.
+   observable on the wire and on the read path (the blind cases' gates
+   use kubectl only). A fixture that never becomes observable is
+   reported, not graded.
 4. **Ask** every arm the case's question. Incident cases get the sentinel's
    real `INJECT` payload (captured by the stub daemon) prepended, the way a
    core-agent session receives it.

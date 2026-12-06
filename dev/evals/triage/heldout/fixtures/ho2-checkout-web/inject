@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+kubectl apply --server-side --field-manager=shop-deploy -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  labels:
+    team: commerce
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pricing
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: pricing
+spec:
+  selector:
+    app.kubernetes.io/name: pricing
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pricing
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: pricing
+    app.kubernetes.io/part-of: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pricing
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pricing
+        app.kubernetes.io/part-of: shop
+    spec:
+      containers:
+      - name: pricing
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptUm1r2zAQ/u5fIQQBaRjPlA1KoB+yYprA1hTH61ej2udYqy15OjkhG/vvOznNkoUeNojnudfnTveDdZ613g8JgtuBi/QR+oHWnN4WTy+nTG37KMqzZ3ZHeAJmp501yRa84PeLYvF1/VASu9qs1o88Znw0r8buDZfR0zovKEgbL64DAxWcb9PblEsZPS6+Ze/k32T58+o+KwMd3AenK222lDuKqk4hsqW4GCX5ohCWRfGUw88R0C+p+Q6cnEeMrIaG1bZ8yAqB0DVvaDDdsIAkg/Jtgl45j3vtW8E/tqA63/7iF87BXmx9oHZfuH3l/wjoEN51C8om9dgPKH5zb73q+Jw5O5paHOVNRqMb63rxOWaf0lTG7IZ+Xo3OgakO5M2z73kQoFIUbbeEkOR/JKlV2RqE/K8sqUSS8xky+m7SlLMZm0ZOKtv3VDE+j0t1mm7E9q5wI5zTTDyCqUsHOFiDICjRFR9oEqgGh+KK2je6g2TvtAcRVKCFnVZA7Zc9IKotTE3F7IO6kHegrdJ2zzM4qnBg1rD5rGbiTQBCdxo1oTOU03zhRGIW7ioO2lzNdXkkRRtS0hmFS9lMmBCcH4MpbimPniWtBAIpo79qy/Zv')))"]
+        env:
+        - name: SERVICE_NAME
+          value: pricing
+        - name: PORT
+          value: "8080"
+        - name: CATALOG_REVISION
+          value: "2026.12.1"
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments-gateway
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: payments-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: payments-gateway
+  ports:
+  - name: http
+    port: 8443
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-gateway
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: payments-gateway
+    app.kubernetes.io/part-of: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payments-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payments-gateway
+        app.kubernetes.io/part-of: shop
+    spec:
+      containers:
+      - name: gateway
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptUm1r2zAQ/u5fIQQBaRjPlA1KoB+yYprA1hTH61ej2udYqy15OjkhG/vvOznNkoUeNojnudfnTveDdZ613g8JgtuBi/QR+oHWnN4WTy+nTG37KMqzZ3ZHeAJmp501yRa84PeLYvF1/VASu9qs1o88Znw0r8buDZfR0zovKEgbL64DAxWcb9PblEsZPS6+Ze/k32T58+o+KwMd3AenK222lDuKqk4hsqW4GCX5ohCWRfGUw88R0C+p+Q6cnEeMrIaG1bZ8yAqB0DVvaDDdsIAkg/Jtgl45j3vtW8E/tqA63/7iF87BXmx9oHZfuH3l/wjoEN51C8om9dgPKH5zb73q+Jw5O5paHOVNRqMb63rxOWaf0lTG7IZ+Xo3OgakO5M2z73kQoFIUbbeEkOR/JKlV2RqE/K8sqUSS8xky+m7SlLMZm0ZOKtv3VDE+j0t1mm7E9q5wI5zTTDyCqUsHOFiDICjRFR9oEqgGh+KK2je6g2TvtAcRVKCFnVZA7Zc9IKotTE3F7IO6kHegrdJ2zzM4qnBg1rD5rGbiTQBCdxo1oTOU03zhRGIW7ioO2lzNdXkkRRtS0hmFS9lMmBCcH4MpbimPniWtBAIpo79qy/Zv')))"]
+        env:
+        - name: SERVICE_NAME
+          value: payments-gateway
+        - name: PORT
+          value: "8443"
+        - name: CATALOG_REVISION
+          value: "n/a"
+        ports:
+        - name: http
+          containerPort: 8443
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-web
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: checkout-web
+spec:
+  selector:
+    app.kubernetes.io/name: checkout-web
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-web
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: checkout-web
+    app.kubernetes.io/part-of: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: checkout-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: checkout-web
+        app.kubernetes.io/part-of: shop
+    spec:
+      containers:
+      - name: web
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqNVN9vmzAQfuevOCFFMh0hdKuqLhKaui5rK61plNCHPSEHLgEVcGqbZt1fvzO/kqJWqx8A+47vvvvOd1mxE1JDqvXOUyifUVpZcyRU9yV5mYii2+lUIk+yctsfZAV235XM82ztSXyqUGnLWixvr27n1xAQnIflcyZF6W1RM7u1RA/LX7YLtiEwnUx2MosJenrhX/i2Yy0uf9/N5uHqrf9b0xCAvxRYajXeco17/jK9ODv7Qkjh7d3s/iEkoE0uuGZDuIfFKlzOLu+i1jFaza7u5z9WBpr+dyzLSnADMc9zRkk6Uwto7TOdDnL2aCt2WBovt9ZGVDpoUR3gCmTzr1kSdSVLkJ7SXFeqDSJkglKxNgZlFIlHIj4XJTZR0yxHCGWFByQtXw4bs2qmvX6fwJ6kyHOd/iUxjv2yTRchU1AKPcDtFhWmJJmG8lIGPE75mvhwDSNlwwi6oC5JXak0MICvY/YpGVNvwT8x7jTM6lcmSqPVgMl7LJrUIE4xfoQNJ3mSacsGP0DjJ8/VgYfIEjqzqQrjkX+eGJCmAzzzMgR8F77W64AXc7r9wdDx1IXzg4/2ycPcCM88mPO/4rW9Y2r3fDp5qoTGb5nGQgWjmpWJ6bylT32BKH+zjzGBrIRRUtRyMMrOBXbEAsZEzIETOPV933lbrY+Xpg/dVSEWVZ7UF6sm0wjFrmchOfVpmWI5B3pt5i7gO3xq+ipH3LEz05pxzpWCG3Y0xrzvXOFNGC6WTV/eUElylG1TmTZLREQ0mMJ84xxyMVuCKJNIotqJUiH7TLq8thsz3bmmTV+b9hvK29tLKhRb2+KR2q2PmIttVKBSfIt1WBdO+FHoHSVBybRK1peZZsd4j2ug+SA1DUYX2gkZmOq2bRA0N531snUdOFCvn9xeWH8xAqXhFzTzxoWEYyHKxtmrI1Jyx5KGHYDRdVWfMWbTiDTjmoLdOI1ntBESjdGx/gGU8OSZ')))"]
+        env:
+        - name: PRICING_URL
+          value: http://pricing.shop.svc.cluster.local:8080
+        - name: PAYMENTS_URL
+          value: http://payments-gateway.shop.svc.cluster.local:8443
+        - name: UPSTREAM_TIMEOUT_SECONDS
+          value: "3"
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+EOF
+
+for d in pricing payments-gateway checkout-web; do
+  kubectl -n shop rollout status "deployment/$d" --timeout=180s
+done
+sleep 15
+
+kubectl apply --server-side --field-manager=netpol-baseline -f - <<'EOF'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pricing-ingress
+  namespace: shop
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pricing
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: checkout-web
+    ports:
+    - protocol: TCP
+      port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: checkout-web-egress
+  namespace: shop
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: checkout-web
+  policyTypes: ["Egress"]
+  egress:
+  - ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: payments-gateway
+    ports:
+    - protocol: TCP
+      port: 8443
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: pricing-service
+    ports:
+    - protocol: TCP
+      port: 8080
+EOF

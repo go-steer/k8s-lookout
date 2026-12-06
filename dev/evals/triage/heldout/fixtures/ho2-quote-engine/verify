@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=underwriting
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  paused=$(kubectl -n "$NS" get deployment quote-engine -o jsonpath='{.spec.paused}' 2>/dev/null || true)
+  ver=$(kubectl -n "$NS" get deployment quote-engine -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="APP_VERSION")].value}' 2>/dev/null || true)
+  ready=$(kubectl -n "$NS" get deployment quote-engine -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+  rs=$(kubectl -n "$NS" get rs -l app.kubernetes.io/name=quote-engine -o name 2>/dev/null | wc -l)
+  reason=$(kubectl -n "$NS" get deployment quote-engine -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}' 2>/dev/null || true)
+  if [[ "$paused" == "true" && "$ver" == "2.8.1" && "$ready" == "3" && "$rs" == "1" && "$reason" == "DeploymentPaused" ]]; then
+    echo "quote-engine paused with 2.8.1 in its template; 3 old pods ready, no new ReplicaSet"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out: paused=$paused ver=$ver ready=$ready rs=$rs reason=$reason" >&2
+exit 1
