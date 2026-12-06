@@ -271,13 +271,14 @@ var perfKinds = map[string]bool{
 
 // sweepKinds is the subset of the edge ledger the services category
 // can reach. The sweep has no workload, so the workload-scoped checks
-// never run, and a Service it looks at is by construction one that
-// selects nothing, so it has no endpoints or readiness to judge. The
-// certificate kinds are reachable but dropped: see the services pass
-// in run.
+// never run, and endpoints and readiness are judged only from a
+// workload. A selecting Service's named targetPort is judged against
+// the pods it selects, though (#900). The certificate kinds are
+// reachable but dropped: see the services pass in run.
 var sweepKinds = map[string]bool{
 	"edge.selector_empty": true, "edge.backend_missing": true,
 	"edge.missing_ref": true, "edge.unclassed": true,
+	"edge.target_port_unresolved": true,
 }
 
 // delegatedKinds pulls the delegated commands' kind ledgers on the

@@ -258,6 +258,26 @@ var sharedTransformRegistry = []fieldEntry{
 	},
 	{
 		Kind:   "Pod",
+		Path:   "spec.containers[].ports",
+		Action: fieldPreserved,
+		Why: "A Service's named targetPort resolves against these, as the " +
+			"EndpointSlice controller does; stripped, every named targetPort would " +
+			"read as resolving on no pod.",
+		Readers: []string{
+			"pkg/checks/state/edges_ports.go:127 — servingPorts, for edge.target_port_unresolved",
+		},
+	},
+	{
+		Kind:   "Pod",
+		Path:   "spec.initContainers[].ports",
+		Action: fieldPreserved,
+		Why:    "Same as spec.containers[].ports, for restartable (sidecar) init containers, which serve for the pod's lifetime.",
+		Readers: []string{
+			"pkg/checks/state/edges_ports.go:127 — servingPorts, for edge.target_port_unresolved",
+		},
+	},
+	{
+		Kind:   "Pod",
 		Path:   "spec.ephemeralContainers[].name",
 		Action: fieldPreserved,
 		Why: "pkg/checks/logs enumerates container names to decide which logs it can " +

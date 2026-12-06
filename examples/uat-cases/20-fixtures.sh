@@ -147,6 +147,8 @@ uat_fixture_edges() {
     "state edges → a Service whose selector matches is NOT reported"
   uat_refute_stdout 'kind=edge\.(selector_unready|endpoints_unready)' \
     "state edges → a Service with ready endpoints is NOT reported"
+  uat_refute_stdout 'kind=edge\.target_port_unresolved' \
+    "state edges → a targetPort the pods declare is NOT reported (#900)"
 
   # The certificate. 10 days out: inside the 720h default, outside a 1h
   # window. Both directions, because a finding that is simply always on

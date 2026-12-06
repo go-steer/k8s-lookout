@@ -110,6 +110,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `edge.cert_expiring` | warning | a TLS certificate expires within --cert-warn — one a workload or Ingress reaches, or, in the target-free sweep, any kubernetes.io/tls Secret in scope, referenced or not |
 | `edge.cert_invalid` | warning, info | tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret |
 | `edge.rbac_dangling` | warning | a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role |
+| `edge.target_port_unresolved` | critical, warning, info | a Service port's targetPort does not resolve against the selected pods' container ports: a named targetPort no container declares with the port's protocol leaves those endpoints without the port — critical when the Service routes nowhere (it resolves on none of the pods and no other port of the Service reaches them all), warning when another port does (other_ports=resolved) or when it resolves on some pods; info, and only from a workload's own edges pass (never the target-free Service sweep), for a numeric targetPort none of the pods declares while their containers declare other ports (declaring ports is optional, so a hint) |
 
 ## Output fields
 
@@ -119,7 +120,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | --- | --- |
 | `section` | which bundle section the finding belongs to: spec\|delta\|events\|edges\|radius\|logs |
 | `sections` | on the bundle.target head finding: the sections that follow |
-| `resolved_from` | on the bundle.target head finding: the target as it was given, when the bundle is about a different object — a Service resolves to the one workload its selector selects, and a Pod name that matches no pod resolves to the one workload of that name in that namespace |
+| `resolved_from` | on the bundle.target head finding: the target as it was given, when the bundle is about a different object — a Service resolves to the one workload its selector selects (the spec section then also carries the Service's own spec.resource line: type, selector, ports as name:port->targetPort/proto), and a Pod name that matches no pod resolves to the one workload of that name in that namespace |
 | `skipped` | on the bundle.target head finding: comma-separated resources the List pass could not read (denied) or was told to omit (--lists) — the bundle is a documented partial, secret-free by default under a least-privilege role. When a List was refused, the head's message names each refusal, why this identity lacks it, and the grant that fixes it |
 | `relation` | radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config) |
 | `hop` | radius neighbor's BFS depth from the target (1 = direct edge) |
@@ -258,7 +259,11 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `ingress` | Ingress referencing the TLS secret, or the unserved Ingress itself |
 | `host` | Ingress rule host of the broken backend (empty for the default backend) |
 | `path` | Ingress rule path of the broken backend |
-| `port` | Service port (name or number) the Ingress backend asks for |
+| `port` | Service port (name or number) the Ingress backend asks for; on edge.target_port_unresolved, the Service port whose targetPort does not resolve |
+| `target_port` | on edge.target_port_unresolved: the Service port's targetPort, a container port name or a number (the port number itself when the Service leaves it unset) |
+| `resolved` | on edge.target_port_unresolved with a named targetPort: how many of the selected pods have a container (or sidecar) port of that name and the Service port's protocol — the pods that receive this port's traffic; omitted for a numeric targetPort, which always routes |
+| `other_ports` | on edge.target_port_unresolved: resolved when this port reaches no pod but another port of the same Service routes to every selected pod — the Service still serves, so the finding is a warning rather than critical; omitted otherwise |
+| `container_ports` | on edge.target_port_unresolved: the distinct ports the selected pods' containers and sidecars declare, as name:number (bare number when unnamed, /UDP or /SCTP when not TCP), the first 5 then +N more; omitted when they declare none |
 | `role_ref` | dangling roleRef as \<Kind>/\<name> |
 
 ## Output contract

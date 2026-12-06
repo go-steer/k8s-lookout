@@ -73,6 +73,7 @@ func EdgeKinds() []checks.KindField {
 		checks.Kind(kindCertExpiring, "a TLS certificate expires within --cert-warn — one a workload or Ingress reaches, or, in the target-free sweep, any kubernetes.io/tls Secret in scope, referenced or not", emit.SeverityWarning),
 		checks.Kind(kindCertInvalid, "tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret", emit.SeverityWarning, emit.SeverityInfo),
 		checks.Kind("edge.rbac_dangling", "a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role", emit.SeverityWarning),
+		targetPortKind(),
 	}
 }
 
@@ -139,6 +140,7 @@ func (e *edgeScan) run() []emit.Finding {
 	e.buildCandidates()
 	e.checkSelectors()
 	e.checkEndpoints()
+	e.checkTargetPorts()
 	e.checkIngresses()
 	e.checkCerts()
 	e.checkRBAC()
@@ -150,7 +152,8 @@ func (e *edgeScan) run() []emit.Finding {
 // trace from.
 //
 // The checks it runs are exactly the ones whose subject is not the
-// workload — a Service selecting nothing, an Ingress backend or class
+// workload — a Service selecting nothing, a Service port whose named
+// targetPort no selected pod declares (#900), an Ingress backend or class
 // that does not resolve, an expiring TLS certificate (every
 // kubernetes.io/tls Secret in scope, referenced or not, #882; see
 // checkSecretCerts). Each of those is
@@ -172,6 +175,7 @@ func (e *edgeScan) runSweep() []emit.Finding {
 
 	e.sweepCandidates()
 	e.checkSelectors()
+	e.checkTargetPorts()
 	e.checkIngresses()
 	e.checkCerts()
 	e.checkSecretCerts()
@@ -190,7 +194,7 @@ func (e *edgeScan) runSweep() []emit.Finding {
 // anyone travels it.
 //
 // It runs the checks whose subject is this Service or something in
-// front of it: its selector, its EndpointSlices, the Ingresses whose
+// front of it: its selector, its EndpointSlices, its targetPorts, the Ingresses whose
 // backend it is (checkIngresses already scopes itself to Ingresses
 // routing to a candidate), and those Ingresses' certificates. The
 // workload-scoped checks are absent for the same reason as in the
@@ -219,6 +223,7 @@ func (e *edgeScan) runService(svc *corev1.Service) []emit.Finding {
 
 	e.checkSelectors()
 	e.checkEndpoints()
+	e.checkTargetPorts()
 	e.checkIngresses()
 	e.checkCerts()
 	return e.findings

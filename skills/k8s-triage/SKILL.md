@@ -63,7 +63,17 @@ lookout bundle --workload=Deployment/prod/api
 
 A Service works as the target too: the bundle is about the workload
 its selector selects, and the head says so with
-`resolved_from=Service/prod/api`. A Service in front of several
+`resolved_from=Service/prod/api`; the spec section keeps the Service's
+own line (`kind_of_object=Service`: `selector=`, and `ports=` as
+`name:port->targetPort/proto`). Whether those targetPorts reach the
+pods is an edges claim, made for every Service routing to the workload:
+`edge.target_port_unresolved` says "targetPort http: resolves on 0/2
+pods (containers expose http-api:8080)" when a named targetPort matches
+no container port — the selector matches, the pods are Ready and the
+EndpointSlices list them, but no traffic arrives. It is critical when the
+Service routes nowhere; with `other_ports=resolved` it is a warning, because
+another port of that Service still serves (a broken metrics port beside a
+working main port is not the outage). A Service in front of several
 workloads gets a usage error listing each as a `--workload=` to pick
 from, and one that selects nothing is reported as such (that is
 usually the fault; `state edges --workload=Service/prod/api` shows
@@ -164,7 +174,7 @@ MCP tool with the same payload:
 | what is even *in* this namespace? | `lookout triage list --namespace=prod` | kubectl get across every kind at once, one line per object, each leading with the `<Kind>/<namespace>/<name>` target every other command takes — run it before you guess an object's name, and to catch what is *missing* (a workload with no Service, a Service with no Endpoints). With neither `--namespace` nor `--kinds` it returns `inventory.count` rows (objects per namespace and kind) instead — pick the namespace from those, then list it; `--verbose` forces one row per object |
 | anything wrong in this cluster / namespace? | `lookout triage delta` | whole cluster by default; `--namespace=X` to scope; `--only=pods,nodes,pdb,system,quota,hpa` to trim classes |
 | what is this container actually logging? | `lookout triage logs --workload=Deployment/prod/api --since=30m` | Drain-clustered templates with counts, not raw lines; `--previous` reads what a crashed container said before it died |
-| is its config/dependency wiring broken? | `lookout state edges --workload=Deployment/prod/api` | verifies ConfigMap/Secret keys, Service selectors + endpoints, Ingress backends, RBAC refs, TLS expiry — emits only broken edges (`lookout state edges -A` or `--namespace=prod` sweeps every workload in scope, plus every `kubernetes.io/tls` Secret for expiry, referenced or not, with `referenced_by=` saying what uses it) |
+| is its config/dependency wiring broken? | `lookout state edges --workload=Deployment/prod/api` | verifies ConfigMap/Secret keys, Service selectors + endpoints + targetPorts, Ingress backends, RBAC refs, TLS expiry — emits only broken edges (`lookout state edges -A` or `--namespace=prod` sweeps every workload in scope, plus every `kubernetes.io/tls` Secret for expiry, referenced or not, with `referenced_by=` saying what uses it) |
 | what exactly is this object's spec? | `lookout triage spec Deployment/prod/api` | kubectl describe, but token-dense and secret-safe; accepts kubectl aliases (`po`, `deploy`, `svc`, `cm`, …) and CRDs via discovery. A workload's own spec is already in the bundle; reach for this (MCP `k8s_resource_spec`, in the `triage` profile) for an object the bundle names but does not join — a Node, a PVC or StorageClass, a custom resource |
 | what changed before it broke? | `lookout triage changes Deployment/prod/api --since=30m` | rollouts, config/secret updates, rescales, node ops in the target's graph neighborhood, chronological — see "What changed before onset" |
 | what has the *system* done to it lately? | `lookout triage events --workload=Deployment/prod/api --since=1h` | deduped event timeline over the whole owner-reference tree, with HPA-thrash detection — see "Event timeline vs logs" |
