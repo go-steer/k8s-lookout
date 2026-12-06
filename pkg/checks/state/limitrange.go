@@ -17,7 +17,9 @@ package state
 // LimitRange awareness for the missing-request / missing-limit
 // censuses (#235). Nothing else in the tree reads LimitRange; this is
 // the one place that interprets it, so every check that must qualify
-// a "no request configured" claim asks the same index.
+// a "no request configured" claim asks the same index — as does every
+// check that names the LimitRange behind a limit a live Pod holds
+// (LimitSource: `triage delta`, `triage top`, `bundle`, #899).
 //
 // # What a defaulting LimitRange actually does, and when it matters
 //
@@ -62,6 +64,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -82,6 +85,11 @@ type nsDefaults struct {
 	names   map[string]bool
 	limit   map[string]bool
 	request map[string]bool
+	// limitValue and requestValue hold, per dimension, each
+	// LimitRange's effective default (LimitSource matches a live
+	// pod's value against them).
+	limitValue   map[string]map[string]resource.Quantity
+	requestValue map[string]map[string]resource.Quantity
 }
 
 // LoadLimitRanges lists LimitRanges in ns (metav1.NamespaceAll for the
@@ -124,17 +132,19 @@ func (d *LimitRangeDefaults) add(lr *corev1.LimitRange) {
 		if item.Type != corev1.LimitTypeContainer {
 			continue
 		}
-		limit, request := effectiveDefaults(item)
+		limit, request := effectiveDefaultValues(item)
 		if len(limit) == 0 && len(request) == 0 {
 			continue
 		}
 		ns := d.namespace(lr.Namespace)
 		ns.names[lr.Name] = true
-		for r := range limit {
+		for r, q := range limit {
 			ns.limit[r] = true
+			setValue(ns.limitValue, r, lr.Name, q)
 		}
-		for r := range request {
+		for r, q := range request {
 			ns.request[r] = true
+			setValue(ns.requestValue, r, lr.Name, q)
 		}
 	}
 }
@@ -145,36 +155,46 @@ func (d *LimitRangeDefaults) namespace(name string) *nsDefaults {
 	}
 	n := d.byNamespace[name]
 	if n == nil {
-		n = &nsDefaults{names: map[string]bool{}, limit: map[string]bool{}, request: map[string]bool{}}
+		n = &nsDefaults{
+			names: map[string]bool{}, limit: map[string]bool{}, request: map[string]bool{},
+			limitValue: map[string]map[string]resource.Quantity{}, requestValue: map[string]map[string]resource.Quantity{},
+		}
 		d.byNamespace[name] = n
 	}
 	return n
 }
 
-// effectiveDefaults reproduces the apiserver's LimitRangeItem
-// defaulting for a `type: Container` item, returning the dimension
-// sets that end up with a default limit and a default request. The
-// three fallbacks are the apiserver's, in its order: an unset default
-// limit takes Max; an unset default request takes the default limit;
-// an unset default request otherwise takes Min.
-func effectiveDefaults(item corev1.LimitRangeItem) (limit, request map[string]bool) {
-	limit, request = map[string]bool{}, map[string]bool{}
-	for r := range item.Default {
-		limit[string(r)] = true
+// effectiveDefaultValues reproduces the apiserver's LimitRangeItem
+// defaulting for a `type: Container` item, returning the default limit
+// and default request each dimension ends up with. The three fallbacks
+// are the apiserver's, in its order: an unset default limit takes Max;
+// an unset default request takes the default limit; an unset default
+// request otherwise takes Min (a set field wins over each fallback).
+func effectiveDefaultValues(item corev1.LimitRangeItem) (limit, request map[string]resource.Quantity) {
+	limit, request = map[string]resource.Quantity{}, map[string]resource.Quantity{}
+	for r, q := range item.Max {
+		limit[string(r)] = q
 	}
-	for r := range item.Max {
-		limit[string(r)] = true
+	for r, q := range item.Default {
+		limit[string(r)] = q
 	}
-	for r := range item.DefaultRequest {
-		request[string(r)] = true
+	for r, q := range item.Min {
+		request[string(r)] = q
 	}
-	for r := range limit {
-		request[r] = true
+	for r, q := range limit {
+		request[r] = q
 	}
-	for r := range item.Min {
-		request[string(r)] = true
+	for r, q := range item.DefaultRequest {
+		request[string(r)] = q
 	}
 	return limit, request
+}
+
+func setValue(m map[string]map[string]resource.Quantity, dim, name string, q resource.Quantity) {
+	if m[dim] == nil {
+		m[dim] = map[string]resource.Quantity{}
+	}
+	m[dim][name] = q
 }
 
 // DefaultsLimit reports whether ns has a LimitRange supplying a
@@ -189,6 +209,53 @@ func (d *LimitRangeDefaults) DefaultsLimit(ns, resource string) (string, bool) {
 // LimitRange(s) doing so.
 func (d *LimitRangeDefaults) DefaultsRequest(ns, resource string) (string, bool) {
 	return d.lookup(ns, resource, func(n *nsDefaults) map[string]bool { return n.request })
+}
+
+// LimitSource names the LimitRange(s) in ns that supply a default for
+// resource ("cpu"/"memory") — the default limit when limit is true,
+// the default request otherwise — preferring those whose default
+// equals value, the quantity a live pod holds. That narrows two
+// LimitRanges defaulting the same dimension to the one that produced
+// this pod's value; when none matches (the LimitRange was edited after
+// the pod was admitted) it names every one defaulting the dimension.
+// "" when the namespace has none.
+func (d *LimitRangeDefaults) LimitSource(ns, resourceName string, limit bool, value resource.Quantity) string {
+	if d == nil || d.byNamespace == nil {
+		return ""
+	}
+	n := d.byNamespace[ns]
+	if n == nil {
+		return ""
+	}
+	values := n.requestValue[resourceName]
+	if limit {
+		values = n.limitValue[resourceName]
+	}
+	var all, matched []string
+	for name, q := range values {
+		all = append(all, name)
+		if q.Cmp(value) == 0 {
+			matched = append(matched, name)
+		}
+	}
+	if len(matched) > 0 {
+		all = matched
+	}
+	sort.Strings(all)
+	return strings.Join(all, ",")
+}
+
+// LimitRangeRef renders LimitSource's comma-joined names as object
+// references: LimitRange/a, or LimitRange/a,LimitRange/b when two
+// default the same dimension to the same value and admission does not
+// record which applied. The limit_source= value of `triage delta`,
+// `triage top` and `bundle` (#899).
+func LimitRangeRef(names string) string {
+	parts := strings.Split(names, ",")
+	for i, n := range parts {
+		parts[i] = "LimitRange/" + n
+	}
+	return strings.Join(parts, ",")
 }
 
 func (d *LimitRangeDefaults) lookup(ns, resource string, dims func(*nsDefaults) map[string]bool) (string, bool) {

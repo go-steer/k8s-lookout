@@ -172,6 +172,20 @@ kind=spec.pod_template severity=info namespace=reports kind_of_object=Deployment
 kind=edge.rbac_subject_missing severity=warning namespace=reports kind_of_object=RoleBinding name=schedule-reader reason=SubjectNotFound message="RoleBinding schedule-reader grants Role/schedule-reader to ServiceAccount report-runner, which does not exist; no binding names scheduler, which this workload runs as — probably the subject the binding meant" section=edges workload=Deployment/reports/scheduler service_account=report-runner role_ref=Role/schedule-reader likely_service_account=scheduler
 ```
 
+The spec section shows the *template*; the containers run with what
+admission left in the Pod. When the live pods differ from the template
+on resources, the `spec.container` line says so: `live_requests=` /
+`live_limits=` hold the live values, `live_source=LimitRange/<name>`
+names the namespace default that set them, and `live_pods=N/M` counts
+the pods that agree when not all do. A restart finding in delta carries
+the next join too: an OOM kill (`pod.oomkilled`, or `pod.crashloop` with
+`last_state=OOMKilled`) has the live `limit=`/`request=` and
+`limit_source=spec|LimitRange/<name>` (`limit=none`: the node ran out of
+memory, not the container); a probe kill has `killed_by=liveness|startup`,
+`liveness_budget=` (delay + threshold × period, the arithmetic in
+parentheses), `startup_probe=none|<budget>` and `ran=` (the last run's
+length), with the probe's failure output as the message.
+
 **The default bundle is compact; `--verbose` (MCP `verbose=true`) is the
 full listing.** Routine Normal events (Scheduled, Pulled, Created,
 Started, …) fold into one `event.normal_summary` per object with the

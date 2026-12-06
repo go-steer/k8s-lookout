@@ -210,6 +210,7 @@ func (s *scanner) checkContainer(pod *corev1.Pod, cs corev1.ContainerStatus, pre
 			}
 			f.Details = append(f.Details, emit.Field{Key: "exit_code", Value: itoa32(t.ExitCode)})
 		}
+		s.explainTermination(pod, cs.Name, name, t, &f)
 		return f
 	}
 
@@ -245,6 +246,7 @@ func (s *scanner) checkContainer(pod *corev1.Pod, cs corev1.ContainerStatus, pre
 		f.Severity = emit.SeverityWarning
 		f.Reason = "OOMKilled"
 		f.Details = details(restarts, emit.Field{Key: "exit_code", Value: itoa32(t.ExitCode)})
+		s.explainTermination(pod, cs.Name, name, t, &f)
 		s.add(f)
 		return true
 	}
@@ -296,6 +298,7 @@ func (s *scanner) checkContainer(pod *corev1.Pod, cs corev1.ContainerStatus, pre
 		f.Severity = emit.SeverityWarning
 		f.Reason = "ExcessiveRestarts"
 		f.Details = details(restarts)
+		s.explainTermination(pod, cs.Name, name, cs.LastTerminationState.Terminated, &f)
 		s.add(f)
 		return true
 	}

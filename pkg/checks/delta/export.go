@@ -26,6 +26,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/go-steer/k8s-lookout/pkg/checks/state"
 	"github.com/go-steer/k8s-lookout/pkg/cloud"
 	"github.com/go-steer/k8s-lookout/pkg/emit"
 
@@ -111,6 +112,11 @@ type Objects struct {
 	// and memory room is not judged here: that needs every pod in the
 	// cluster, which a scoped caller has not listed.
 	PlacementNodes []corev1.Node
+	// LimitRanges index the namespace's LimitRanges, when the caller
+	// read them: a limit LimitRanger defaulted then names its
+	// LimitRange (limit_source=LimitRange/<name>); without them it
+	// reads limit_source=LimitRange.
+	LimitRanges *state.LimitRangeDefaults
 	// SystemAddons additionally runs the kube-system add-on checks
 	// over Deployments/DaemonSets (addon.degraded); when false those
 	// objects get the plain workload treatment. `bundle` scopes to
@@ -231,6 +237,7 @@ func ScanObjects(now time.Time, cfg Config, objs Objects) []emit.Finding {
 	}
 	s.checkPDBs(objs.PDBs)
 	s.checkQuotas(objs.Quotas)
+	nameLimitSources(s.findings, objs.LimitRanges)
 	sortFindings(s.findings)
 	return s.findings
 }

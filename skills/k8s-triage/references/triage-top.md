@@ -65,7 +65,9 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | --- | --- |
 | `resource` | the judged dimension: cpu or memory |
 | `usage` | current usage in the dimension's natural unit (millicores for cpu, IEC bytes for memory) |
-| `limit` | the container's configured limit (top.saturation), same unit as usage |
+| `limit` | the container's limit on the live Pod (top.saturation), same unit as usage |
+| `request` | top.saturation above --top-warn: the container's request on the live Pod, same unit as usage; omitted when it has none |
+| `limit_source` | top.saturation above --top-warn: LimitRange/<name> when the LimitRanger admission plugin, not the Pod's manifest, set the limit (the Pod's kubernetes.io/limit-ranger annotation), or a bare LimitRange when the scope's LimitRanges could not be read (a read.unavailable record says why) or none defaults it any longer; omitted when the Pod was created with the limit |
 | `allocatable` | the node's allocatable capacity (top.node), same unit as usage |
 | `pct` | usage as a percent of the limit/allocatable, one decimal |
 | `container` | container name within the pod |

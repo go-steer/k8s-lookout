@@ -197,24 +197,11 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 			}
 		})
 		s.deferEvidence = false
-		if err == nil && len(s.deferred) > 0 {
-			// The pods status alone could not judge: one Events read
-			// for all of them, then the verdicts (evidence.go).
-			if err := s.readEvidence(ctx); err != nil && !s.refuse(err, PartEvents) {
+		if err == nil {
+			if ferr := s.finishPodPass(ctx, &pendingCandidates); ferr != nil {
 				prefetchWG.Wait()
-				return 0, nil, err
+				return 0, nil, ferr
 			}
-			for i := range s.deferred {
-				p := &s.deferred[i]
-				prevLen := len(s.findings)
-				s.checkPod(p)
-				if len(s.findings) > prevLen &&
-					s.findings[len(s.findings)-1].Kind == "pod.pending" &&
-					s.findings[len(s.findings)-1].Severity == emit.SeverityCritical {
-					pendingCandidates = append(pendingCandidates, *p)
-				}
-			}
-			s.deferred = nil
 		}
 		if err != nil {
 			s.findings = s.findings[:findingsBase]
@@ -345,6 +332,35 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 	return scanned, s.findings, nil
 }
 
+// finishPodPass runs the reads the pods pass deferred until it had
+// seen every pod, once each: the Events behind the pods status alone
+// could not judge (evidence.go), then the LimitRanges that name a
+// defaulted limit's source (limits.go). A pending verdict reached
+// late still becomes a placement candidate. A refused read costs its
+// part; any other error is returned.
+func (s *scanner) finishPodPass(ctx context.Context, pendingCandidates *[]corev1.Pod) error {
+	if len(s.deferred) > 0 {
+		if err := s.readEvidence(ctx); err != nil && !s.refuse(err, PartEvents) {
+			return err
+		}
+		for i := range s.deferred {
+			p := &s.deferred[i]
+			prevLen := len(s.findings)
+			s.checkPod(p)
+			if len(s.findings) > prevLen &&
+				s.findings[len(s.findings)-1].Kind == "pod.pending" &&
+				s.findings[len(s.findings)-1].Severity == emit.SeverityCritical {
+				*pendingCandidates = append(*pendingCandidates, *p)
+			}
+		}
+		s.deferred = nil
+	}
+	if err := s.readLimitRanges(ctx); err != nil && !s.refuse(err, PartLimitRanges) {
+		return err
+	}
+	return nil
+}
+
 // The parts of a delta pass a tolerant scan can lose independently.
 // They are the classes, except that the pods class splits in two: its
 // pod derivations need only Pods, its workload, Job and CronJob
@@ -366,22 +382,27 @@ const (
 	// when it ran, otherwise one for this alone. Losing it loses no
 	// finding, only that detail.
 	PartPlacement = "placement"
+	// PartLimitRanges is the LimitRange read that names the source of
+	// a defaulted limit (limits.go). Losing it loses no finding: the
+	// limit is still reported, its source as a bare LimitRange.
+	PartLimitRanges = "limitranges"
 )
 
 // partOrder and partCost name, per part, what a refused List cost the
 // answer — the tail of its read.unavailable record.
 var (
-	partOrder = []string{PartPods, PartWorkloads, PartNodes, PartSystem, PartPDB, PartQuota, PartHPA, PartEvents, PartPlacement}
+	partOrder = []string{PartPods, PartWorkloads, PartNodes, PartSystem, PartPDB, PartQuota, PartHPA, PartEvents, PartPlacement, PartLimitRanges}
 	partCost  = map[string]string{
-		PartPods:      "pod.* findings not checked",
-		PartWorkloads: "workload.*, job.* and cron.* findings not checked",
-		PartNodes:     "node.* findings not checked",
-		PartSystem:    "addon.* findings not checked",
-		PartPDB:       "pdb.* findings not checked",
-		PartQuota:     "quota.* findings not checked",
-		PartHPA:       "hpa.* findings not checked",
-		PartEvents:    kindProbeFlap + " not checked, and pods inside the --pending-age grace judged by age alone (counted in young=)",
-		PartPlacement: "placement= not computed on Unschedulable pods",
+		PartPods:        "pod.* findings not checked",
+		PartWorkloads:   "workload.*, job.* and cron.* findings not checked",
+		PartNodes:       "node.* findings not checked",
+		PartSystem:      "addon.* findings not checked",
+		PartPDB:         "pdb.* findings not checked",
+		PartQuota:       "quota.* findings not checked",
+		PartHPA:         "hpa.* findings not checked",
+		PartEvents:      kindProbeFlap + " not checked, killed_by= not reported, and pods inside the --pending-age grace judged by age alone (counted in young=)",
+		PartPlacement:   "placement= not computed on Unschedulable pods",
+		PartLimitRanges: "a limit LimitRanger defaulted reads limit_source=LimitRange without the LimitRange's name",
 	}
 )
 

@@ -136,6 +136,11 @@ type ContainerSample struct {
 	// LimitRange's defaultRequest is already materialized in the spec.
 	// 0 therefore means the scheduler really is treating it as zero.
 	Request float64
+	// LimitDefaulted is set when the LimitRanger admission plugin, not
+	// the pod's manifest, supplied this dimension's limit (the pod's
+	// kubernetes.io/limit-ranger annotation): `triage top` says so
+	// beside the limit (#899).
+	LimitDefaulted bool
 }
 
 // VolumeSample is one PVC usage observation from the volume fetcher.

@@ -188,7 +188,10 @@ lookout audit computeclass -A
 - `triage top` (plus `--history` when a cloud metrics provider is
   configured) contrasts actual CPU/memory usage against limits and flags
   `top.unrequested` / `top.unlimited` containers so you can right-size
-  before requesting more quota.
+  before requesting more quota. A container near its limit carries its
+  `request=`, and `limit_source=LimitRange/<name>` when a namespace
+  default set a limit the manifest never did — right-size the
+  LimitRange, not the Deployment.
 - `audit computeclass` checks static GKE `ComputeClass`, Spot fallback,
   accelerator-zone, and single-zone node-pool posture (also included in
   `lookout audit all -A`). For live pod placement-skew and `ComputeClass`

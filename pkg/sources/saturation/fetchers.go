@@ -106,8 +106,9 @@ func (f *metricsPodFetcher) FetchPodUsage(ctx context.Context) ([]ContainerSampl
 	// this compact map avoids holding full Pod structs for the whole
 	// cluster in memory when no informer podLister is wired.
 	type resources struct {
-		cpuLim, memLim float64
-		cpuReq, memReq float64
+		cpuLim, memLim         float64
+		cpuReq, memReq         float64
+		cpuDefault, memDefault bool // LimitRanger set the limit
 	}
 	type podRef struct {
 		uid, node string
@@ -116,10 +117,14 @@ func (f *metricsPodFetcher) FetchPodUsage(ctx context.Context) ([]ContainerSampl
 	pods := make(map[string]podRef, len(pmList.Items))
 	err = f.forEachPod(ctx, func() { clear(pods) }, func(p *corev1.Pod) {
 		byName := make(map[string]resources, len(p.Spec.InitContainers)+len(p.Spec.Containers))
+		defaulted := kube.LimitRangerDefaults(p)
 		add := func(cs []corev1.Container) {
 			for i := range cs {
 				c := &cs[i]
 				var l resources
+				if d, ok := defaulted[c.Name]; ok {
+					l.cpuDefault, l.memDefault = d.Limits[corev1.ResourceCPU], d.Limits[corev1.ResourceMemory]
+				}
 				if q, ok := c.Resources.Limits[corev1.ResourceCPU]; ok {
 					l.cpuLim = float64(q.MilliValue())
 				}
@@ -161,8 +166,10 @@ func (f *metricsPodFetcher) FetchPodUsage(ctx context.Context) ([]ContainerSampl
 			}
 			cpu := base
 			cpu.Resource, cpu.Used, cpu.Limit, cpu.Request = ResourceCPU, float64(c.Usage.Cpu().MilliValue()), l.cpuLim, l.cpuReq
+			cpu.LimitDefaulted = l.cpuDefault
 			mem := base
 			mem.Resource, mem.Used, mem.Limit, mem.Request = ResourceMemory, float64(c.Usage.Memory().Value()), l.memLim, l.memReq
+			mem.LimitDefaulted = l.memDefault
 			out = append(out, cpu, mem)
 		}
 	}
