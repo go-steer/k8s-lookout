@@ -222,7 +222,9 @@ func New(deps Deps) checks.Command {
 		Output: []checks.OutputField{
 			{Name: "resource", Doc: "the judged dimension: cpu or memory"},
 			{Name: "usage", Doc: "current usage in the dimension's natural unit (millicores for cpu, IEC bytes for memory)"},
-			{Name: "limit", Doc: "the container's configured limit (top.saturation), same unit as usage"},
+			{Name: "limit", Doc: "the container's limit on the live Pod (top.saturation), same unit as usage"},
+			{Name: "request", Doc: "top.saturation above --top-warn: the container's request on the live Pod, same unit as usage; omitted when it has none"},
+			{Name: "limit_source", Doc: "top.saturation above --top-warn: LimitRange/<name> when the LimitRanger admission plugin, not the Pod's manifest, set the limit (the Pod's kubernetes.io/limit-ranger annotation), or a bare LimitRange when the scope's LimitRanges could not be read (a read.unavailable record says why) or none defaults it any longer; omitted when the Pod was created with the limit"},
 			{Name: "allocatable", Doc: "the node's allocatable capacity (top.node), same unit as usage"},
 			{Name: "pct", Doc: "usage as a percent of the limit/allocatable, one decimal"},
 			{Name: "container", Doc: "container name within the pod"},
@@ -425,16 +427,17 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	scanned += len(seen)
 
 	// LimitRange, over the same scope: the annotation input for both
-	// censuses (package comment). Only read when there is something
-	// to qualify — a clean scope should not pay for the List.
-	limitRanges := &state.LimitRangeDefaults{}
-	if len(noLimit) > 0 || len(noRequest) > 0 {
-		lr, examined, err := state.LoadLimitRanges(ctx, client, listNS)
-		if err != nil {
-			return 0, err
-		}
-		limitRanges, scanned = lr, scanned+examined
+	// censuses (package comment), and the name behind a judged row's
+	// limit_source=LimitRange (#899). Only read when there is something
+	// to qualify or name — a clean scope should not pay for the List.
+	// A refused List costs those annotations and names, never the
+	// rows: one read.unavailable record says so.
+	limitRanges, examined, limitRangeGap, err := loadLimitRanges(ctx, client, listNS,
+		len(noLimit) > 0 || len(noRequest) > 0 || anyDefaultedAbove(entries, warn))
+	if err != nil {
+		return 0, err
 	}
+	scanned += examined
 
 	sort.Slice(entries, func(i, j int) bool { return ratedLess(entries[i], entries[j]) })
 
@@ -450,7 +453,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		if !above && !all {
 			continue
 		}
-		containerRows = append(containerRows, judged{r: e, f: containerFinding(e, sev, above)})
+		containerRows = append(containerRows, judged{r: e, f: judgedRow(e, sev, above, limitRanges)})
 	}
 	if all && len(containerRows) > limit {
 		containerRows = containerRows[:limit]
@@ -560,6 +563,9 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		if err := inv.Out.Emit(*nodeGap); err != nil {
 			return 0, err
 		}
+	}
+	if err := emitGap(inv.Out, limitRangeGap); err != nil {
+		return 0, err
 	}
 	for _, row := range containerRows {
 		if err := inv.Out.Emit(row.f); err != nil {

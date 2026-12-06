@@ -208,3 +208,48 @@ func contains(hay []string, needle string) bool {
 	}
 	return false
 }
+
+// TestLimitSourceMatchesTheLivePodsValue (#899): naming the LimitRange
+// behind a defaulted limit prefers the one whose default is the value
+// the pod holds, follows the apiserver's fallbacks (a Max-only item
+// defaults the limit to Max; a request falls back to the default
+// limit), and names every candidate when none matches.
+func TestLimitSourceMatchesTheLivePodsValue(t *testing.T) {
+	mem := func(field string, v string) corev1.LimitRangeItem {
+		item := corev1.LimitRangeItem{Type: corev1.LimitTypeContainer}
+		q := rl(map[corev1.ResourceName]string{corev1.ResourceMemory: v})
+		switch field {
+		case "default":
+			item.Default = q
+		case "max":
+			item.Max = q
+		}
+		return item
+	}
+	d, _ := load(t, lr("prod", "generous", mem("default", "1Gi")), lr("prod", "tight", mem("max", "96Mi")))
+	for _, tc := range []struct {
+		limit bool
+		value string
+		want  string
+	}{
+		{true, "96Mi", "tight"},
+		{true, "1Gi", "generous"},
+		{true, "1024Mi", "generous"}, // the same quantity, written differently
+		{false, "96Mi", "tight"},     // request ← default limit ← Max
+		{true, "200Mi", "generous,tight"},
+	} {
+		if got := d.LimitSource("prod", "memory", tc.limit, resource.MustParse(tc.value)); got != tc.want {
+			t.Errorf("LimitSource(limit=%v, %s) = %q, want %q", tc.limit, tc.value, got, tc.want)
+		}
+	}
+	if got := d.LimitSource("prod", "cpu", true, resource.MustParse("1")); got != "" {
+		t.Errorf("cpu = %q, want none", got)
+	}
+	if got := d.LimitSource("other", "memory", true, resource.MustParse("96Mi")); got != "" {
+		t.Errorf("other namespace = %q, want none", got)
+	}
+	var nilD *state.LimitRangeDefaults
+	if got := nilD.LimitSource("prod", "memory", true, resource.MustParse("96Mi")); got != "" {
+		t.Errorf("nil index = %q", got)
+	}
+}

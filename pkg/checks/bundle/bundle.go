@@ -169,6 +169,10 @@ func New(deps Deps) checks.Command {
 			{Name: "neighbors", Doc: "on radius.healthy: how many neighbors were judged healthy and folded into it"},
 			{Name: "kinds", Doc: "on radius.healthy: the folded neighbors by kind, as Kind:count pairs"},
 			{Name: "reasons", Doc: "on event.normal_summary: the Normal reason families folded into it, sorted"},
+			{Name: "live_requests", Doc: "on a controller's spec.container: the container's requests on its live Pods, in requests' k=v form (none when empty), when they differ from the template's — after the apiserver's copy of a limit into an unset request, which is not a difference; omitted when they match"},
+			{Name: "live_limits", Doc: "on a controller's spec.container: the container's limits on its live Pods, as live_requests is for requests — e.g. memory=96Mi under a template that sets no limit"},
+			{Name: "live_source", Doc: "beside live_requests/live_limits: LimitRange/<name> when the LimitRanger admission plugin recorded defaulting them (the Pod's kubernetes.io/limit-ranger annotation), a bare LimitRange when the namespace's LimitRanges could not be read (skipped= names them) or none matches any longer; omitted when something else changed them (a mutating webhook, or a rollout still replacing pods — rollout.revision says whether resources changed)"},
+			{Name: "live_pods", Doc: "beside live_requests/live_limits: N/M — how many of the M live pods running the container hold the values shown, when not all of them do"},
 			{Name: "revision", Doc: "on rollout.revision: the ReplicaSet's deployment.kubernetes.io/revision"},
 			{Name: "current", Doc: "on rollout.revision: \"true\" on the newest revision, the one the Deployment is rolling to or running"},
 			{Name: "images", Doc: "on rollout.revision: the revision's container images, in container order"},
@@ -363,6 +367,10 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	verbose := inv.Flags.Bool("verbose")
 	var podEvents []corev1.Event
 	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now(), !verbose, &podEvents)
+	// The namespace's LimitRanges, read only when a pod says one
+	// defaulted its resources: they name the source of a limit the
+	// template never set (#899).
+	limitRanges, limitRangeErr := bundleLimitRanges(ctx, client, wl.Namespace, pods)
 
 	// Head: what this bundle is about and how to read it.
 	head := emit.Finding{
@@ -398,6 +406,16 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 			} else {
 				note += ",events"
 			}
+			refused = append(refused, r.String())
+		}
+	}
+	if limitRangeErr != nil {
+		if note == "" {
+			note = "limitranges"
+		} else {
+			note += ",limitranges"
+		}
+		if r, ok := checks.ForbiddenRefusal(limitRangeErr); ok {
 			refused = append(refused, r.String())
 		}
 	}
@@ -441,6 +459,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 			return 0, err
 		}
 		specFs = withServiceAccountGrants(specFs, wl, obj, cluster, refusedServiceAccounts(logFs))
+		specFs = withLiveResources(specFs, obj, pods, limitRanges)
 		if err := out(sectionSpec, specFs); err != nil {
 			return 0, err
 		}
@@ -461,6 +480,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	deltaObjs := deltaObjectsFor(cluster.WorkloadObject(wl), pods)
 	deltaObjs.Events = podEvents
 	deltaObjs.PlacementNodes = NodesOf(cluster.Objects())
+	deltaObjs.LimitRanges = limitRanges
 	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjs)
 	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {
 		return 0, err

@@ -59,15 +59,18 @@ The inject payload's `namespace`/`kind_of_object`/`name` name the pod;
 
    One deduped entry per (object, reason family) over the whole owner
    tree — `count`/`first_seen`/`last_seen` date the loop; `Unhealthy` →
-   `Killing` sequences expose probe kills the logs never show.
+   `Killing` sequences expose probe kills the logs never show (the
+   bundle's and `triage delta`'s crash-loop finding already reads them
+   into `killed_by=`).
 
 5. **Branch on the exit evidence.**
 
    | Evidence | Likely cause | Verify with |
    | --- | --- | --- |
-   | `last_state=OOMKilled` (exit 137) | memory limit too low or a leak | `lookout triage spec Deployment/prod/api` — compare `limits` vs the app's needs |
+   | `last_state=OOMKilled` (exit 137) | memory limit too low or a leak | the finding's `limit=` is the live Pod's memory limit and `limit_source=` where it came from: `spec`, or `LimitRange/<name>` when a namespace default the manifest never set is the ceiling (the bundle's `spec.container` shows it as `live_limits=`/`live_source=`); `limit=none` means the node, not the container, ran out of memory |
+   | `killed_by=liveness` (or `startup`) | the kubelet restarted it for failing that probe | weigh `ran=` (how long the last run lasted) against `liveness_budget=`: `ran` close to the budget with `startup_probe=none` is a start slower than the probe allows (add a startupProbe or raise initialDelaySeconds); `ran` far above it is a process that stopped answering. The message is the probe's own output — `connection refused` is not listening yet, a timeout is not answering |
    | exit code 1/2, logs name a missing config key or file | broken ConfigMap/Secret wiring | `lookout state edges --workload=Deployment/prod/api` — `edge.missing_key` / `edge.missing_ref` name the exact key, env var, and container |
-   | exit code 0 but still restarting | process exits cleanly; probe or command wrong | `lookout triage spec Deployment/prod/api` — check `liveness`/`readiness` one-liners and the container command |
+   | exit code 0 but still restarting, no `killed_by=` | process exits cleanly; command wrong | `lookout triage spec Deployment/prod/api` — check `liveness`/`readiness` one-liners and the container command |
    | logs show connect/DNS failures to a dependency | dependency down, not this workload | `lookout state edges --workload=Deployment/prod/api` for selector/endpoint health of the dependency's Service; then confirm the hypothesis actively — `lookout net probe --dns=db.prod.svc.cluster.local --tcp=db.prod.svc:5432` from the cluster vantage — and re-run this playbook against the dependency |
    | started crashing right after a rollout | bad new revision | `lookout triage changes Deployment/prod/api --since=1h` — the `change.rollout` finding names the `revision` and `image`; diff that revision in the GitOps repo |
 

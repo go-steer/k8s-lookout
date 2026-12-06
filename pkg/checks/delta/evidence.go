@@ -17,7 +17,7 @@ package delta
 // Event evidence: the pod Events that let the pods class judge what
 // object status alone cannot.
 //
-// Two questions need them.
+// Three questions need them.
 //
 //  1. Is a pod inside the --pending-age grace starting up, or stuck
 //     (#879)? The grace exists to absorb normal startup: scheduling
@@ -39,10 +39,16 @@ package delta
 //     condition's last transition, it says whether the failures held
 //     the pod down or kept letting it back up.
 //
+//  3. Did a probe restart a container (#899)? A liveness kill leaves an
+//     exit code that says only "stopped"; the kubelet's Killing and
+//     Unhealthy events say which probe did it (termination.go).
+//
 // The Events read is one paged List over the scan's namespace scope,
 // field-selected to Pod events, and only when the pod pass found a pod
 // that needs it: a Pending pod, a Running pod with a not-ready
-// container, or one whose readiness changed recently. A cluster with
+// container, one whose readiness changed recently, or one with a
+// container restarted in the last hour under a liveness or startup
+// probe. A cluster with
 // none pays nothing. Only events about those pods are kept. A refused
 // read degrades to a read.unavailable record naming what it cost (the
 // built-in view role grants events, so that is a custom-role case),
@@ -102,7 +108,10 @@ type podEvent struct {
 	family string
 	// readiness is set on an Unhealthy event from a readiness probe.
 	readiness bool
-	message   string
+	// probe names the probe an Unhealthy or Killing event is about:
+	// liveness, startup or readiness (termination.go).
+	probe   string
+	message string
 	// container is from the event's fieldPath; "" when it names the
 	// pod. Init containers carry the "init:" prefix, as findings do.
 	container   string
@@ -124,6 +133,14 @@ type evidence struct {
 func eventFamily(ev *corev1.Event) string {
 	if ev.Reason == "TriggeredScaleUp" {
 		return ev.Reason
+	}
+	// A Normal event, read only when it says a probe killed the
+	// container (termination.go, #899).
+	if ev.Reason == "Killing" {
+		if eventProbe(ev.Reason, ev.Message) != "" {
+			return ev.Reason
+		}
+		return ""
 	}
 	if ev.Type != corev1.EventTypeWarning {
 		return ""
@@ -180,6 +197,7 @@ func (e *evidence) add(ev *corev1.Event) {
 		uid:       ev.InvolvedObject.UID,
 		family:    family,
 		readiness: family == "Unhealthy" && strings.HasPrefix(ev.Message, "Readiness probe"),
+		probe:     eventProbe(family, ev.Message),
 		message:   ev.Message,
 		container: fieldPathContainer(ev.InvolvedObject.FieldPath),
 		first:     first,
@@ -253,8 +271,9 @@ func (e *evidence) of(pod *corev1.Pod) []podEvent {
 // needsEvidence reports whether judging pod may need its events: it is
 // Pending, or Running with a not-ready container, or Running with a
 // readiness probe and a Ready condition that changed within a flap
-// phase of now. Everything else is judged from status alone, so a
-// healthy cluster never pays for the Events read.
+// phase of now, or Running with a container a probe may just have
+// restarted (recentProbeRestart, #899). Everything else is judged from
+// status alone, so a healthy cluster never pays for the Events read.
 func needsEvidence(pod *corev1.Pod, now time.Time) bool {
 	switch pod.Status.Phase {
 	case corev1.PodPending:
@@ -267,6 +286,9 @@ func needsEvidence(pod *corev1.Pod, now time.Time) bool {
 			if !cs.Ready {
 				return true
 			}
+		}
+		if recentProbeRestart(pod, now) {
+			return true
 		}
 		if c := podCondition(pod, corev1.PodReady); c != nil && !c.LastTransitionTime.IsZero() &&
 			now.Sub(c.LastTransitionTime.Time) <= flapWindow/flapFlips {

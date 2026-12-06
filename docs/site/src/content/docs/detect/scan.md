@@ -31,11 +31,11 @@ Every abnormal object in one scan — the first call for "anything wrong in this
 
 | Kind | Severity | What it means |
 | --- | --- | --- |
-| `pod.crashloop` | critical | a container is crash looping |
+| `pod.crashloop` | critical | a container is crash looping; an OOM kill carries the live Pod's memory limit and its source (limit=, limit_source=), a probe kill the probe and its budget (killed_by=, liveness_budget=, startup_probe=, ran=) |
 | `pod.imagepull` | critical | a container cannot pull its image |
 | `pod.waiting` | warning | a container is stuck in an error waiting state (CreateContainerConfigError, InvalidImageName, …) |
-| `pod.oomkilled` | warning | a container's last termination was an OOM kill |
-| `pod.restarts` | warning | a container has restarted at least --restarts times |
+| `pod.oomkilled` | warning | a container's last termination was an OOM kill, with the live Pod's memory limit and where it came from: the Pod's spec, or a namespace LimitRange's default (limit=, request=, limit_source=) |
+| `pod.restarts` | warning | a container has restarted at least --restarts times; a probe kill carries the probe and its budget (killed_by=, liveness_budget=, startup_probe=, ran=) |
 | `pod.notready` | warning | a container in a Running pod has been not-ready past the --pending-age grace, or at any age when the pod had been Ready and a fresh readiness failure took it down (event=Unhealthy) |
 | `pod.probe_flap` | warning | a Running container's readiness keeps failing and recovering — flapping, not down: its readiness failures recur within the last 15m without holding it down, its Ready condition changed within the last 3m45s, and it has not restarted since they began. The read-path counterpart of degradation.probe_flap; status alone reads such a pod as down on half the polls and healthy on the other half. Not held back by --pending-age |
 | `pod.failed` | warning | the pod reached phase Failed |
