@@ -91,7 +91,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `autoscaler.scaleup_blocked` | critical, warning, info | pods are unschedulable and this says why the cluster autoscaler has not added a node: the node pools that cannot grow (autoscaling off, maximum 0) and the autoscaler's own recent refusals, from the cloud provider; critical when no pool can grow, when the only pools that can grow have no node the pods could use (a compute class's pools, for pods that select no class) and node auto-provisioning is off, or when no node is Ready; warning when a pool is blocked or the autoscaler refused; info when neither. With Nodes and Pods read cluster-wide it also accounts for each node against the pending pods: the taints they do not tolerate (one set on a node alone, with who set it and when), the room left where they could go, the largest requests there, and DaemonSets created in the last 7 days |
 | `event.warning` | warning | one collapsed timeline entry for a Warning-type event family on a subject |
 | `event.normal` | info | one collapsed timeline entry for a Normal-type event family — context for the warnings around it, not a problem on its own |
-| `log.template` | critical, warning, info | one distilled template and how many lines collapsed into it; severity is the guessed level — critical at fatal, warning for error-ish, info otherwise |
+| `log.template` | critical, warning, info | one distilled template and how many lines collapsed into it; severity is the guessed level — critical at fatal, warning for error-ish, info otherwise. Reason APIForbidden marks a Kubernetes API authorization failure (the API server's `cannot <verb> resource` refusal, or a client's bare 403), always at least a warning, with the refused service_account/user, verb, resource and api_scope as fields |
 | `log.stacktrace` | critical, warning, info | a template that is a Go panic, Java exception, or Python traceback, with its innermost frames |
 | `log.overflow` | info | the low-count tail --max-templates dropped, counted rather than discarded silently (no coverage lies) |
 | `log.probe_noise` | info | health/readiness probe request lines stripped before distillation, counted so the removal is visible |
@@ -111,6 +111,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `edge.cert_invalid` | warning, info | tls.crt is missing or unparseable, or the secret is not kubernetes.io/tls; info instead of warning when the target-free TLS Secret sweep finds nothing referencing the Secret |
 | `edge.rbac_dangling` | warning | a (Cluster)RoleBinding for the workload's ServiceAccount points at a missing (Cluster)Role |
 | `edge.target_port_unresolved` | critical, warning, info | a Service port's targetPort does not resolve against the selected pods' container ports: a named targetPort no container declares with the port's protocol leaves those endpoints without the port — critical when the Service routes nowhere (it resolves on none of the pods and no other port of the Service reaches them all), warning when another port does (other_ports=resolved) or when it resolves on some pods; info, and only from a workload's own edges pass (never the target-free Service sweep), for a numeric targetPort none of the pods declares while their containers declare other ports (declaring ports is optional, so a hint) |
+| `edge.rbac_subject_missing` | warning, info | a RoleBinding or ClusterRoleBinding names a ServiceAccount that does not exist; warning when a workload in that namespace explicitly runs as a ServiceAccount no binding names (likely_service_account; an unbound implicit default does not count), the likely mixup — with --workload only that case is reported, and only for the target's own ServiceAccount; info otherwise, from the target-free sweep, since bindings are often created before their ServiceAccount |
 
 ## Output fields
 
@@ -126,7 +127,10 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `hop` | radius neighbor's BFS depth from the target (1 = direct edge) |
 | `observed` | unknown on a radius neighbor whose kind the bundle's List pass could not read (skipped= names it): it is referenced, and nothing is claimed about whether it exists |
 | `via` | on a radius ConfigMap/Secret neighbor: how the target's pods reach it — env, envFrom, volume, imagePullSecret, comma-joined when more than one; on an edges finding: how the broken reference is reached from the workload — mount, ingress, or imagePullSecret |
-| `service_account` | pod's service account (a Pod's spec.resource, a controller's spec.pod_template); on a radius or edges imagePullSecret, the ServiceAccount contributing it, when the pod spec does not name it itself; on an RBAC edges finding, the ServiceAccount it is about |
+| `service_account` | pod's service account (a Pod's spec.resource, a controller's spec.pod_template); on a radius or edges imagePullSecret, the ServiceAccount contributing it, when the pod spec does not name it itself; on an RBAC edges finding, the ServiceAccount it is about; on a logs finding with reason APIForbidden, the ServiceAccount the API server refused (\<namespace>/\<name> when not the pod's namespace) |
+| `sa_grants` | spec section, beside service_account: the RoleBindings (in the workload's namespace) and ClusterRoleBindings naming that ServiceAccount, as \<BindingKind>/\<name>->\<RoleKind>/\<name>, first 5 then +N more; (missing) marks a roleRef that does not exist, (group) a grant through the system:serviceaccounts groups (the bootstrap system:* group grants are left out). none = no binding names it; unknown = a binding List was refused (skipped= on the head). Role rules are not shown — set it beside a logs APIForbidden verb/resource. Omitted for the implicit default ServiceAccount when nothing binds it, unless the logs section has an APIForbidden line naming default |
+| `sa_missing` | spec section: true when the ServiceAccount the pods run as does not exist; omitted when it exists or the ServiceAccounts List was not read |
+| `resource` | on a delta quota finding: the ResourceQuota resource at or near its limit; on a logs finding with reason APIForbidden: the resource the API server refused, as resource[.group] (pods, deployments.apps, pods/log) |
 | `neighbors` | on radius.healthy: how many neighbors were judged healthy and folded into it |
 | `kinds` | on radius.healthy: the folded neighbors by kind, as Kind:count pairs |
 | `reasons` | on event.normal_summary: the Normal reason families folded into it, sorted |
@@ -204,7 +208,6 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `healthy` | currently healthy pods behind a PDB |
 | `required` | pods the PDB requires healthy |
 | `addon` | system add-on role: dns, proxy, cni, csi, metrics, connectivity |
-| `resource` | ResourceQuota resource name at or near its limit |
 | `used` | quota usage from status |
 | `hard` | quota hard limit from status |
 | `pct` | quota usage as percent of the hard limit |
@@ -239,6 +242,9 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `lang` | stack-trace runtime on log.stacktrace findings: go\|java\|python |
 | `frames` | top stack frames on log.stacktrace findings, innermost first, ' \< ' separated |
 | `sample` | one representative raw line, truncated and sanitized |
+| `user` | on an API authorization failure: the refused identity when it is not a ServiceAccount (system:anonymous means the pod sent no token) |
+| `verb` | on an API authorization failure: the refused verb (get, list, watch, create, …) |
+| `api_scope` | on an API authorization failure: where the request was refused — namespace/\<ns>, or cluster for a cluster-scoped request; absent when the line does not say |
 | `omitted_templates` | clusters dropped by --max-templates (log.overflow only) |
 | `omitted_lines` | lines inside the dropped clusters (log.overflow only) |
 | `workload` | the target the edges were traced from as \<Kind>/\<namespace>/\<name>, stamped on every finding — a workload, or the Service itself when entered from the service side |
@@ -264,7 +270,10 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `resolved` | on edge.target_port_unresolved with a named targetPort: how many of the selected pods have a container (or sidecar) port of that name and the Service port's protocol — the pods that receive this port's traffic; omitted for a numeric targetPort, which always routes |
 | `other_ports` | on edge.target_port_unresolved: resolved when this port reaches no pod but another port of the same Service routes to every selected pod — the Service still serves, so the finding is a warning rather than critical; omitted otherwise |
 | `container_ports` | on edge.target_port_unresolved: the distinct ports the selected pods' containers and sidecars declare, as name:number (bare number when unnamed, /UDP or /SCTP when not TCP), the first 5 then +N more; omitted when they declare none |
-| `role_ref` | dangling roleRef as \<Kind>/\<name> |
+| `role_ref` | on edge.rbac_dangling, the dangling roleRef as \<Kind>/\<name>; on edge.rbac_subject_missing, the role the binding grants |
+| `subject_namespace` | on edge.rbac_subject_missing from a ClusterRoleBinding: the namespace of the missing ServiceAccount (a RoleBinding finding's own namespace is the subject's) |
+| `likely_service_account` | on a warning edge.rbac_subject_missing: the ServiceAccount(s) in the subject's namespace that a running workload uses and no RoleBinding or ClusterRoleBinding names directly — the binding probably meant one of them; first 3 then +N more |
+| `used_by` | on a target-free warning edge.rbac_subject_missing: the workloads running as likely_service_account, as \<Kind>/\<name>; first 3 then +N more |
 
 ## Output contract
 

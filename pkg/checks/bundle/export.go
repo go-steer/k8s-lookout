@@ -99,3 +99,13 @@ func EventFindings(ctx context.Context, client kubernetes.Interface, snap *graph
 	fs, _, err := bundleEvents(ctx, client, snap, id, wl, since, now, false, nil)
 	return fs, err
 }
+
+// WithServiceAccountGrants adds the workload ServiceAccount's
+// binding->role pairs (sa_grants, sa_missing) to the spec section's
+// findings, as `lookout bundle` does (#901), so an enrichment spec
+// section carries the same authz join. refused is the set of
+// ServiceAccounts a logs-section API refusal names (nil when the logs
+// are not distilled yet); it is what shows an unbound implicit default.
+func WithServiceAccountGrants(specFs []emit.Finding, wl emit.WorkloadRef, obj any, cluster *state.Cluster, refused map[string]bool) []emit.Finding {
+	return withServiceAccountGrants(specFs, wl, obj, cluster, refused)
+}

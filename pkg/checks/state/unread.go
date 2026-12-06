@@ -219,7 +219,7 @@ func edgeUnverified(req ListRequirement) string {
 	case "configmaps":
 		return "ConfigMap references (env, envFrom and volume keys) not verified"
 	case "serviceaccounts":
-		return "the ServiceAccount reference and the imagePullSecrets it contributes not verified"
+		return "the ServiceAccount reference and the imagePullSecrets it contributes not verified, and binding subjects naming a missing ServiceAccount not checked"
 	case "rolebindings":
 		return "RoleBindings naming the workload's ServiceAccount, and their roleRefs, not verified"
 	case "clusterrolebindings":

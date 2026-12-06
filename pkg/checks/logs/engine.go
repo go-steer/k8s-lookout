@@ -86,7 +86,9 @@ func (e *engine) addLine(pod podKey, en entry) {
 		e.probes++
 		return
 	}
-	e.tree.add(pod, en)
+	if c := e.tree.add(pod, en); c != nil {
+		noteAuthz(&c.authz, en.text, pod.namespace)
+	}
 }
 
 func (e *engine) addTrace(pod podKey, tr *trace) {
@@ -105,6 +107,7 @@ func (e *engine) addTrace(pod podKey, tr *trace) {
 	}
 	c.count++
 	c.pods[pod] = struct{}{}
+	noteAuthz(&c.authz, tr.head, pod.namespace)
 	if !tr.first.IsZero() && (c.first.IsZero() || tr.first.Before(c.first)) {
 		c.first = tr.first
 	}
@@ -125,11 +128,15 @@ type result struct {
 	last     time.Time
 	sample   string
 	level    int
+	authz    *authzSet
 }
 
 // errorish drives the primary output ordering: error-ish clusters
-// first (§5), then count.
-func (r result) errorish() bool { return r.stack || r.level >= levelError }
+// first (§5), then count. An API authorization failure is error-ish
+// whatever level the app logged it at (#901): it is the cause a
+// crash-looping client dies of, and under the template cap it must
+// not lose its place to a chatty info line.
+func (r result) errorish() bool { return r.stack || r.level >= levelError || r.authz != nil }
 
 // results returns every cluster, ordered: error-ish first, then by
 // count descending, then by template for determinism.
@@ -144,6 +151,7 @@ func (e *engine) results() []result {
 			last:     c.last,
 			sample:   c.sample,
 			level:    c.level,
+			authz:    c.authz,
 		})
 	}
 	for _, c := range e.stackOrder {
@@ -163,6 +171,7 @@ func (e *engine) results() []result {
 			last:     c.last,
 			sample:   c.sample,
 			level:    lvl,
+			authz:    c.authz,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {

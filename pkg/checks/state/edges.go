@@ -183,8 +183,11 @@ func EdgesCommand(deps Deps) checks.Command {
 			{Name: "resolved", Doc: "on edge.target_port_unresolved with a named targetPort: how many of the selected pods have a container (or sidecar) port of that name and the Service port's protocol — the pods that receive this port's traffic; omitted for a numeric targetPort, which always routes"},
 			{Name: "other_ports", Doc: "on edge.target_port_unresolved: resolved when this port reaches no pod but another port of the same Service routes to every selected pod — the Service still serves, so the finding is a warning rather than critical; omitted otherwise"},
 			{Name: "container_ports", Doc: "on edge.target_port_unresolved: the distinct ports the selected pods' containers and sidecars declare, as name:number (bare number when unnamed, /UDP or /SCTP when not TCP), the first 5 then +N more; omitted when they declare none"},
-			{Name: "service_account", Doc: "ServiceAccount the RBAC finding is about, or the one contributing an imagePullSecret"},
-			{Name: "role_ref", Doc: "dangling roleRef as <Kind>/<name>"},
+			{Name: "service_account", Doc: "ServiceAccount the RBAC finding is about (on edge.rbac_subject_missing, the one the binding names and that does not exist), or the one contributing an imagePullSecret"},
+			{Name: "role_ref", Doc: "on edge.rbac_dangling, the dangling roleRef as <Kind>/<name>; on edge.rbac_subject_missing, the role the binding grants"},
+			{Name: "subject_namespace", Doc: "on edge.rbac_subject_missing from a ClusterRoleBinding: the namespace of the missing ServiceAccount (a RoleBinding finding's own namespace is the subject's)"},
+			{Name: "likely_service_account", Doc: "on a warning edge.rbac_subject_missing: the ServiceAccount(s) in the subject's namespace that a running workload uses and no RoleBinding or ClusterRoleBinding names directly — the binding probably meant one of them; first 3 then +N more"},
+			{Name: "used_by", Doc: "on a target-free warning edge.rbac_subject_missing: the workloads running as likely_service_account, as <Kind>/<name>; first 3 then +N more"},
 		}, UnreadFields()...),
 		Examples: []string{
 			"lookout state edges --workload=Deployment/prod/api",
@@ -298,7 +301,7 @@ func sweepAllEdges(cluster *Cluster, certWarn time.Duration, now time.Time) []em
 		}
 		for _, f := range fs {
 			dk := dedupKey(f)
-			if seen[dk] {
+			if seen[dk] || f.Kind == kindRBACSubjectMissing {
 				continue
 			}
 			seen[dk] = true
@@ -325,7 +328,10 @@ func sweepAllEdges(cluster *Cluster, certWarn time.Duration, now time.Time) []em
 		seen[dk] = true
 		out = append(out, f)
 	}
-	return out
+	// Dangling binding subjects come from their own namespace-wide pass
+	// (#901), not from the per-workload one, which is symptom-led and
+	// would repeat a subject once per workload running unbound.
+	return append(out, cluster.BindingSubjectFindings()...)
 }
 
 func allTopWorkloads(cluster *Cluster) []emit.WorkloadRef {
@@ -368,6 +374,11 @@ func allTopWorkloads(cluster *Cluster) []emit.WorkloadRef {
 type index struct {
 	graphObjs []any // everything pkg/graph ingests, in list order
 	scanned   int   // all listed objects, including RBAC kinds
+	// listNS is the namespace the namespaced Lists read ("" = every
+	// namespace). A ClusterRoleBinding subject naming a ServiceAccount
+	// outside it is not judged: that namespace's ServiceAccounts were
+	// never listed (#901).
+	listNS string
 
 	// skipped are the (group, resource) pairs the List pass did not
 	// read this run — under a tolerant load (LoadCluster with
@@ -528,6 +539,7 @@ func listCluster(ctx context.Context, client kubernetes.Interface, ns string, op
 		roles:           map[string]bool{},
 		clusterRoles:    map[string]bool{},
 		templates:       map[string]podTemplate{},
+		listNS:          ns,
 	}
 	graphObj := func(o any) {
 		ix.graphObjs = append(ix.graphObjs, o)

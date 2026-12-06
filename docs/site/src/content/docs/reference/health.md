@@ -198,8 +198,11 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `resolved` | on edge.target_port_unresolved with a named targetPort: how many of the selected pods have a container (or sidecar) port of that name and the Service port's protocol — the pods that receive this port's traffic; omitted for a numeric targetPort, which always routes |
 | `other_ports` | on edge.target_port_unresolved: resolved when this port reaches no pod but another port of the same Service routes to every selected pod — the Service still serves, so the finding is a warning rather than critical; omitted otherwise |
 | `container_ports` | on edge.target_port_unresolved: the distinct ports the selected pods' containers and sidecars declare, as name:number (bare number when unnamed, /UDP or /SCTP when not TCP), the first 5 then +N more; omitted when they declare none |
-| `service_account` | ServiceAccount the RBAC finding is about, or the one contributing an imagePullSecret |
-| `role_ref` | dangling roleRef as \<Kind>/\<name> |
+| `service_account` | ServiceAccount the RBAC finding is about (on edge.rbac_subject_missing, the one the binding names and that does not exist), or the one contributing an imagePullSecret |
+| `role_ref` | on edge.rbac_dangling, the dangling roleRef as \<Kind>/\<name>; on edge.rbac_subject_missing, the role the binding grants |
+| `subject_namespace` | on edge.rbac_subject_missing from a ClusterRoleBinding: the namespace of the missing ServiceAccount (a RoleBinding finding's own namespace is the subject's) |
+| `likely_service_account` | on a warning edge.rbac_subject_missing: the ServiceAccount(s) in the subject's namespace that a running workload uses and no RoleBinding or ClusterRoleBinding names directly — the binding probably meant one of them; first 3 then +N more |
+| `used_by` | on a target-free warning edge.rbac_subject_missing: the workloads running as likely_service_account, as \<Kind>/\<name>; first 3 then +N more |
 | `pack` | the pack this finding belongs to; also the summary-line note naming the pack that ran |
 | `metric` | the backend-neutral metric the query measured (pack_unavailable: the absent metric) |
 | `verb` | apiserver request verb for this series (apiserver pack) |

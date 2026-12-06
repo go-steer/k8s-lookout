@@ -62,6 +62,7 @@ type stackCluster struct {
 	first    time.Time
 	last     time.Time
 	sample   string
+	authz    *authzSet // set when a trace's message was an API authorization failure
 }
 
 // Detector states.

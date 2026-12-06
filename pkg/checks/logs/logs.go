@@ -74,7 +74,7 @@ func New(deps Deps) checks.Command {
 			{Name: "keep-probes", Type: emit.FlagBool, Default: "false", Help: "keep health/readiness probe request lines instead of stripping them"},
 		},
 		Kinds: []checks.KindField{
-			checks.Kind("log.template", "one distilled template and how many lines collapsed into it; severity is the guessed level — critical at fatal, warning for error-ish, info otherwise", emit.SeverityCritical, emit.SeverityWarning, emit.SeverityInfo),
+			checks.Kind("log.template", "one distilled template and how many lines collapsed into it; severity is the guessed level — critical at fatal, warning for error-ish, info otherwise. Reason APIForbidden marks a Kubernetes API authorization failure (the API server's `cannot <verb> resource` refusal, or a client's bare 403), always at least a warning, with the refused service_account/user, verb, resource and api_scope as fields", emit.SeverityCritical, emit.SeverityWarning, emit.SeverityInfo),
 			checks.Kind("log.stacktrace", "a template that is a Go panic, Java exception, or Python traceback, with its innermost frames", emit.SeverityCritical, emit.SeverityWarning, emit.SeverityInfo),
 			checks.Kind("log.overflow", "the low-count tail --max-templates dropped, counted rather than discarded silently (§11: no coverage lies)", emit.SeverityInfo),
 			checks.Kind("log.probe_noise", "health/readiness probe request lines stripped before distillation, counted so the removal is visible", emit.SeverityInfo),
@@ -90,6 +90,11 @@ func New(deps Deps) checks.Command {
 			{Name: "lang", Doc: "stack-trace runtime on log.stacktrace findings: go|java|python"},
 			{Name: "frames", Doc: "top stack frames on log.stacktrace findings, innermost first, ' < ' separated"},
 			{Name: "sample", Doc: "one representative raw line, truncated and sanitized"},
+			{Name: "service_account", Doc: "on an API authorization failure (reason APIForbidden, or on a log.stacktrace whose message is one): the ServiceAccount the API server refused, from User \"system:serviceaccount:<ns>:<name>\" — bare name in the pod's own namespace, <ns>/<name> otherwise; distinct values comma-joined, first 3 then +N more"},
+			{Name: "user", Doc: "on an API authorization failure: the refused identity when it is not a ServiceAccount (system:anonymous means the pod sent no token)"},
+			{Name: "verb", Doc: "on an API authorization failure: the refused verb (get, list, watch, create, …)"},
+			{Name: "resource", Doc: "on an API authorization failure: the refused resource as resource[.group] (configmaps, deployments.apps, pods/log)"},
+			{Name: "api_scope", Doc: "on an API authorization failure: where the request was refused — namespace/<ns>, or cluster for a cluster-scoped request; absent when the line does not say"},
 			{Name: "container", Doc: "container the finding refers to (log.fetch_error only)"},
 			{Name: "omitted_templates", Doc: "clusters dropped by --max-templates (log.overflow only)"},
 			{Name: "omitted_lines", Doc: "lines inside the dropped clusters (log.overflow only)"},
@@ -314,6 +319,14 @@ func resultFinding(r result) emit.Finding {
 	}
 	if !r.last.IsZero() {
 		add("last_seen", r.last.UTC().Format(time.RFC3339))
+	}
+	if r.authz != nil {
+		if !r.stack {
+			f.Reason = reasonAPIForbidden
+		}
+		for _, kv := range r.authz.fields() {
+			add(kv[0], kv[1])
+		}
 	}
 	if r.stack {
 		add("lang", r.lang)

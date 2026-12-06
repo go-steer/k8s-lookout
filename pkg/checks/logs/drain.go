@@ -88,6 +88,9 @@ type cluster struct {
 	last     time.Time
 	sample   string
 	level    int
+	// authz is set when a merged line was an API authorization
+	// failure (authz.go).
+	authz *authzSet
 }
 
 // drainTree is the fixed-depth parse tree.
@@ -106,11 +109,12 @@ func newDrainTree() *drainTree {
 }
 
 // add inserts one line, merging it into an existing cluster when the
-// similarity threshold allows, creating a new cluster otherwise.
-func (t *drainTree) add(pod podKey, en entry) {
+// similarity threshold allows, creating a new cluster otherwise, and
+// returns that cluster (nil for a line with no tokens).
+func (t *drainTree) add(pod podKey, en entry) *cluster {
 	tokens := tokenizeMask(en.text)
 	if len(tokens) == 0 {
-		return
+		return nil
 	}
 	key := min(len(tokens), maxCountKey)
 	node := t.roots[key]
@@ -151,7 +155,7 @@ func (t *drainTree) add(pod podKey, en entry) {
 	if best != nil && bestSim >= simThreshold {
 		merge(best.template, tokens)
 		best.observe(pod, en, lvl)
-		return
+		return best
 	}
 	c := &cluster{
 		template: append([]string(nil), tokens...),
@@ -161,6 +165,7 @@ func (t *drainTree) add(pod podKey, en entry) {
 	c.observe(pod, en, lvl)
 	node.clusters = append(node.clusters, c)
 	t.all = append(t.all, c)
+	return c
 }
 
 // observe folds one line's bookkeeping into the cluster.

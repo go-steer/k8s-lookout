@@ -50,7 +50,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 
 | Kind | Severity | Claim |
 | --- | --- | --- |
-| `log.template` | critical, warning, info | one distilled template and how many lines collapsed into it; severity is the guessed level — critical at fatal, warning for error-ish, info otherwise |
+| `log.template` | critical, warning, info | one distilled template and how many lines collapsed into it; severity is the guessed level — critical at fatal, warning for error-ish, info otherwise. Reason APIForbidden marks a Kubernetes API authorization failure (the API server's `cannot <verb> resource` refusal, or a client's bare 403), always at least a warning, with the refused service_account/user, verb, resource and api_scope as fields |
 | `log.stacktrace` | critical, warning, info | a template that is a Go panic, Java exception, or Python traceback, with its innermost frames |
 | `log.overflow` | info | the low-count tail --max-templates dropped, counted rather than discarded silently (no coverage lies) |
 | `log.probe_noise` | info | health/readiness probe request lines stripped before distillation, counted so the removal is visible |
@@ -71,6 +71,11 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `lang` | stack-trace runtime on log.stacktrace findings: go\|java\|python |
 | `frames` | top stack frames on log.stacktrace findings, innermost first, ' \< ' separated |
 | `sample` | one representative raw line, truncated and sanitized |
+| `service_account` | on an API authorization failure (reason APIForbidden, or on a log.stacktrace whose message is one): the ServiceAccount the API server refused, from User "system:serviceaccount:\<ns>:\<name>" — bare name in the pod's own namespace, \<ns>/\<name> otherwise; distinct values comma-joined, first 3 then +N more |
+| `user` | on an API authorization failure: the refused identity when it is not a ServiceAccount (system:anonymous means the pod sent no token) |
+| `verb` | on an API authorization failure: the refused verb (get, list, watch, create, …) |
+| `resource` | on an API authorization failure: the refused resource as resource[.group] (configmaps, deployments.apps, pods/log) |
+| `api_scope` | on an API authorization failure: where the request was refused — namespace/\<ns>, or cluster for a cluster-scoped request; absent when the line does not say |
 | `container` | container the finding refers to (log.fetch_error only) |
 | `omitted_templates` | clusters dropped by --max-templates (log.overflow only) |
 | `omitted_lines` | lines inside the dropped clusters (log.overflow only) |
