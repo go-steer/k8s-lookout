@@ -25,7 +25,7 @@ from pathlib import Path
 import report
 from arms import ARMS, DEFAULT_ARMS, PROXIES_DIR, mcp_args, mcp_command, parse_arm_spec, system_prompt
 from cluster import SENTINEL_NS, reader_manifest
-from cases import CaseError, load_all, load_case, select
+from cases import CASE_SETS, CaseError, load_all, load_case, load_every, load_set, select
 from grade import score, transcript_flags
 from harness import (ClaudeCodeHarness, CoreAgentHarness, RunResult, RunSpec, ToolCall, classify, clean_env,
                      parse_claude_stream, parse_core_agent_stream)
@@ -86,6 +86,39 @@ class CasesTest(unittest.TestCase):
                 with self.subTest(why):
                     with self.assertRaises(CaseError):
                         load_case(write_case(td, body))
+
+    def test_fixture_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            fx = Path(td) / "fixtures" / "x"
+            fx.mkdir(parents=True)
+            for step in ("inject", "verify", "revert"):
+                (fx / step).write_text("#!/usr/bin/env bash\n")
+            c = load_case(write_case(td, 'fixture = "fixtures/x"\n' + MIN_CASE))
+            self.assertIsNone(c.scenario)
+            self.assertTrue(c.has_fixture)
+            self.assertEqual(c.scenario_script("verify"), fx.resolve() / "verify")
+            self.assertEqual(c.fixture_label, "fixture x")
+            bad = {
+                "missing script": 'fixture = "fixtures/none"\n' + MIN_CASE,
+                "escapes the case dir": 'fixture = "../x"\n' + MIN_CASE,
+                "both": 'scenario = "crashloop"\nfixture = "fixtures/x"\n' + MIN_CASE,
+                "incident": 'fixture = "fixtures/x"\nincident = true\nincident_match = ["x"]\n' + MIN_CASE,
+            }
+            for why, body in bad.items():
+                with self.subTest(why):
+                    with self.assertRaises(CaseError):
+                        load_case(write_case(td, body))
+
+    def test_case_sets_load_with_unique_names(self):
+        for name in CASE_SETS:
+            for c in load_set(name):
+                self.assertLessEqual(len(c.critical_ids), 3, f"{c.name}: keep critical facts to ≤3")
+                if name == "heldout":
+                    # Held-out fixtures live outside lookout-demo, so not even the namespace may say it.
+                    self.assertNotIn("lookout", c.prompt.lower(), f"{c.name}: prompt must not mention lookout")
+                    self.assertTrue(c.name.startswith("ho-"), f"{c.name}: held-out names start with ho-")
+                    self.assertIsNotNone(c.fixture, f"{c.name}: held-out cases bring their own fixture")
+        load_every()
 
     def test_select_skips_requires_unless_named(self):
         with tempfile.TemporaryDirectory() as td:

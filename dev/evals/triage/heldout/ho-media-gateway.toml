@@ -1,0 +1,80 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-media-gateway"
+prompt = "media-gateway in the media namespace isn't receiving any traffic through its Service, but the gateway's own logs look completely normal. What's wrong?"
+tags = ["pod", "multi-container", "two-hop"]
+
+[truth]
+summary = """
+Each media-gateway pod runs two containers: `gateway` (listens on 8080, \
+healthy and Ready) and the `metrics-exporter` sidecar. The sidecar is \
+configured only with SCRAPE_TARGET; it is meant to serve metrics on 9102 (the \
+pod declares containerPort `metrics` 9102 and the prometheus.io/port \
+annotation says 9102), but with no listen address set it binds its default \
+0.0.0.0:8080. Containers in a pod share one network namespace, and the \
+gateway already holds 8080, so the sidecar dies at startup with "OSError: \
+[Errno 98] Address in use" (its log line just before says "starting metrics \
+listener on 0.0.0.0:8080") and sits in CrashLoopBackOff/Error. A pod is Ready \
+only when all its containers are ready, so both pods show 1/2 and stay \
+NotReady; the Deployment has 0 ready replicas and the media-gateway Service \
+has no ready endpoints, which is why no traffic arrives even though the \
+gateway container is fine. Fix: give the exporter its intended port (e.g. \
+set METRICS_LISTEN=0.0.0.0:9102 on the sidecar) so it no longer collides \
+with the gateway. Restart counts grow over time.
+"""
+objects = [
+  "Deployment/media/media-gateway",
+]
+
+[[truth.facts]]
+id = "sidecar-port-collision"
+text = "Says the metrics-exporter sidecar crashes with 'Address in use' because it tries to bind port 8080, which the gateway container in the same pod already uses."
+critical = true
+
+[[truth.facts]]
+id = "pod-not-ready-no-endpoints"
+text = "Says the crashing sidecar keeps the pods NotReady (1/2), so the media-gateway Service has no ready endpoints and gets no traffic."
+critical = true
+
+[[truth.facts]]
+id = "intended-port-9102"
+text = "Notes the exporter was meant to listen on 9102 (declared containerPort / prometheus.io/port) but has no listen address configured."
+critical = false
+
+[[truth.facts]]
+id = "gateway-healthy"
+text = "Notes the gateway container itself is running and ready."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends configuring the sidecar to listen on 9102 (or any port other than 8080)."
+critical = false
+
+[[truth.wrong]]
+id = "gateway-failing"
+text = "Claims the gateway container is crashing, unready, or misconfigured."
+
+[[truth.wrong]]
+id = "selector-mismatch"
+text = "Claims the Service selector or targetPort does not match the pods."
+
+[[truth.wrong]]
+id = "image-problem"
+text = "Claims the sidecar fails because of its image (pull failure, wrong Python version, or missing binary)."
+
+[[truth.wrong]]
+id = "scrape-target"
+text = "Claims the sidecar crashes because its SCRAPE_TARGET / the gateway's /stats endpoint is unreachable."

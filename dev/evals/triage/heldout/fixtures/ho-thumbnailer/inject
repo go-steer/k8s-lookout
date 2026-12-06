@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+ns=imaging
+
+kubectl apply --server-side --field-manager=imaging-deploy -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${ns}
+  labels:
+    team: media
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: container-defaults
+  namespace: ${ns}
+spec:
+  limits:
+  - type: Container
+    default:
+      cpu: 500m
+      memory: 96Mi
+    defaultRequest:
+      cpu: 100m
+      memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: thumbnailer
+  namespace: ${ns}
+spec:
+  selector:
+    app.kubernetes.io/name: thumbnailer
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thumbnailer
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: thumbnailer
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: thumbnailer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: thumbnailer
+        app.kubernetes.io/version: "3.4.1"
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: thumbnailer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNplU19v0zAQf8+nsPxkT1HURNs0hvLApopNCDZ1BSRgitzk0po5dvA5LRviu3NOu6obeXB758v9/txFd73zgTUqQNAdpGwVQp8h+DX4lP1EZ1PmMGXxMvkynbGSwgzsWntnsyUEwd/d3lZ0c3d984mnjDew5jJpoGXGLYWBNZiUdbhM2dHRw0aeJ4weDzV1+sMD8vM9eLb/Y91G7IN4PDkL2RBqmWl0rfOdCiLmsYe65J02RiPUzjbIJXEYUanzDp0TPEV0/n1Gz4Y+AghiNKZ6r20QUW/WDF2PgmqoU2sGXJVzP4BMohyubeuiyrAauoVV2oBnGJQP2i4pT66hdrYkP1K2cf6B4jJ2fm3abHp3/W1afb2ZfSDrYsdjLuUrEONUAw27vrxktTPOE0vXEiTSZe0GG8r8WCajSWgAepHLBPUTIHn7HRn5xJBp+9/E5lefP15UkcCInBdnaXFymp7kBZcZ9kZTTcol0y3D+5eUNsp3JJUsjEBsMbQtSaSbEbccTxq3XpT5m0ImvXMmkrlPIpkqkvHKLkHkxW4TYkWm+h5sIxaPAZT36lEs+I/fbUsUjpjIT+nMJ8Xx7kduJ3Yge5IVr5x7SY/YquaRtrI2CpFdKdvQ3MTBqmcXCuFqPr+dwa8BMOxKdhzjMjeuej+dCwTT7rLxiSG1sE1FiL2zCKKYTOTb7UXMrwiaKIjn3CYOMNt4Tcu34O6Byz0EKahopVGRP7GWvhh1gNUT95cqowC2FcDoAwhgt1uomsaX/Pxscjah9ocy56toBVVFrXdjTghOr8Ra2vdn3dv6ioYGsUQm/wD8nlMH')))"]
+        env:
+        - name: APP_VERSION
+          value: "3.4.1"
+        - name: RESIZE_WORKERS
+          value: "4"
+        - name: THUMB_SIZES
+          value: "128,256,512"
+        - name: SOURCE_BUCKET
+          value: gs://acme-media-originals
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 8080
+          periodSeconds: 5
+YAML

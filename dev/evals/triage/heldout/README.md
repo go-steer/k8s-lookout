@@ -1,0 +1,42 @@
+# Held-out triage eval cases
+
+The core cases (`../cases/`) reuse `examples/scenarios`, which were written
+to exercise lookout. lookout was then fixed against those same cases (epic
+#886). Its score there is optimistic. The cases here are the control for
+that: each one was written **blind** to what lookout detects.
+
+Run them with `dev/evals/triage/run run --case-set heldout`.
+
+## How they were written
+
+- The author was a fresh agent session given only the case format
+  (`../cases/README.md`), the cluster's facts (images, CNI, installed
+  add-ons, the reader's permissions), and the core case **names**, so it
+  could pick fault classes the core set lacks. It was barred from
+  lookout's source, docs, skills, `examples/`, the core case files, and
+  the `lookout` binary.
+- Every gate (`fixtures/<name>/verify`) uses **kubectl only**. A core
+  gate waits for lookout and the sentinel to see the fault, which lets
+  lookout decide when a fault is live.
+- Fixtures run in their own namespaces under realistic, non-revealing
+  names. App code is shipped compressed where the code itself would
+  give the fault away.
+- Every fixture was run live (inject, verify, a stability window, a
+  read-only kubectl check of the critical facts, revert) before its first
+  graded run.
+
+## Keeping them held out
+
+A case stops measuring generalization once lookout is tuned against it.
+When a held-out run finds a lookout gap:
+
+1. File the gap as an issue like any other.
+2. Don't change a held-out answer key or fixture to match what lookout
+   reports. Fix a key only when it is wrong about the cluster, and say so
+   in the commit.
+3. After the fix lands, the case has been seen. Move it, with its
+   fixture directory, to `../cases/`, and have a fresh blind session
+   write a replacement.
+
+The format is the core one plus `fixture = "fixtures/<name>"` in place of
+`scenario`. Held-out names start with `ho-`.

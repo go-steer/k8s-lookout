@@ -17,10 +17,12 @@ For each case (`cases/*.toml`, format in [`cases/README.md`](./cases/README.md))
    run with a fresh one. A long-lived sentinel carries dedup windows, open
    storms and family sessions from earlier cases, which reroute the next
    fault so its gate never matches. `--reuse-sentinel` skips this.
-2. **Inject** the fault with the case's `examples/scenarios/<name>/inject`.
-3. **Gate** on that scenario's `verify`: no agent starts until the fault is
-   observable on the wire and on the read path. A fixture that never
-   becomes observable is reported, not graded.
+2. **Inject** the fault with the case's `examples/scenarios/<name>/inject`
+   (held-out cases: their own `heldout/fixtures/<name>/inject`).
+3. **Gate** on that fixture's `verify`: no agent starts until the fault is
+   observable on the wire and on the read path (held-out gates: through
+   kubectl only). A fixture that never becomes observable is reported,
+   not graded.
 4. **Ask** every arm the case's question. Incident cases get the sentinel's
    real `INJECT` payload (captured by the stub daemon) prepended, the way a
    core-agent session receives it.
@@ -142,6 +144,7 @@ dev/evals/triage/run list                      # cases, requirements, tags
 dev/evals/triage/run run --dry-run             # the plan, touches nothing
 dev/evals/triage/run run --cases crashloop --arms kubectl,cli    # one cheap run
 dev/evals/triage/run run --reps 3 --budget-usd 150              # a baseline
+dev/evals/triage/run run --case-set heldout --reps 3            # the blind set
 ```
 
 Results land in `dev/evals/triage/out/<run-id>/` (gitignored):
@@ -192,7 +195,12 @@ adapter — cases, fixtures, grading, reporting — changes.
   `inject` scripts by the same project that builds lookout, and the
   scenarios were written to exercise lookout. Expect a home-field
   advantage. The kubectl baseline is the control for that, not proof
-  against it.
+  against it. The **held-out set** (`--case-set heldout`, see
+  [`heldout/README.md`](./heldout/README.md)) is the other control:
+  its cases, fixtures and answer keys were written without access to
+  lookout's code, docs or the core cases, and its gates use kubectl
+  only. A gap between the core and held-out scores measures how much
+  of the core score is tuning.
 - **Names leak hints.** Some fixtures live in namespaces like
   `lookout-uat-broken` or name the culprit `leaker`. Most prompts name the
   namespace anyway.

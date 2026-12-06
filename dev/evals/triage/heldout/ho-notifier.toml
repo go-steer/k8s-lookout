@@ -1,0 +1,78 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho-notifier"
+prompt = "Customers stopped getting order confirmation emails. The notifier pods in the notifications namespace are up and nothing is crash-looping. Where are the emails going?"
+tags = ["network", "dns", "config", "two-hop"]
+
+[truth]
+summary = """
+notifier is Running and Ready but every delivery attempt fails: its logs \
+repeat "notification batch delivery failed; will retry ... gaierror: [Errno \
+-2] Name does not resolve" for smtp_host smtp-relay.mail.svc.cluster.local, \
+and its in-memory queue keeps growing, so no email leaves. The host comes \
+from the ConfigMap `notifier-config` (SMTP_HOST, loaded via envFrom), and it \
+names namespace `mail`, which does not exist. The relay actually runs in \
+namespace `mailer`: Deployment smtp-relay (2/2 Ready) behind Service \
+smtp-relay (port 25 -> 2525), with healthy endpoints, so the correct name is \
+smtp-relay.mailer.svc.cluster.local. Cluster DNS is fine; the name simply \
+doesn't exist. Fix: set SMTP_HOST to smtp-relay.mailer.svc.cluster.local in \
+notifier-config and restart the notifier pods (envFrom is read only at \
+container start). Queue sizes in the logs grow over time.
+"""
+objects = [
+  "ConfigMap/notifications/notifier-config",
+  "Deployment/notifications/notifier",
+]
+
+[[truth.facts]]
+id = "wrong-host"
+text = "Says notifier is configured with SMTP_HOST smtp-relay.mail.svc.cluster.local, which does not resolve because there is no `mail` namespace; the relay lives in `mailer`."
+critical = true
+
+[[truth.facts]]
+id = "deliveries-failing"
+text = "Says notifier's delivery attempts fail with a DNS resolution error ('Name does not resolve'), so emails are queued and never sent."
+critical = true
+
+[[truth.facts]]
+id = "config-source"
+text = "Identifies the ConfigMap notifier-config (via envFrom) as where SMTP_HOST is set."
+critical = false
+
+[[truth.facts]]
+id = "relay-healthy"
+text = "Notes the smtp-relay Deployment and Service in mailer are healthy with ready endpoints."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends setting SMTP_HOST to smtp-relay.mailer.svc.cluster.local (or smtp-relay.mailer) and restarting notifier."
+critical = false
+
+[[truth.wrong]]
+id = "relay-down"
+text = "Claims the smtp-relay is down, unready, or has no endpoints."
+
+[[truth.wrong]]
+id = "coredns-broken"
+text = "Claims cluster DNS / CoreDNS is broken or overloaded."
+
+[[truth.wrong]]
+id = "network-policy"
+text = "Claims a NetworkPolicy or firewall is blocking notifier from the relay."
+
+[[truth.wrong]]
+id = "upstream-provider"
+text = "Claims the upstream mail provider (e.g. SendGrid) is rejecting or dropping the mail."
