@@ -31,6 +31,12 @@ Output fields (beyond the shared envelope fields kind, severity, namespace, kind
   service_account     pod's service account (a Pod's spec.resource, a controller's spec.pod_template)
   volumes             pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template
   image_pull_secrets  the pod spec's imagePullSecrets as Secret names, comma-separated — the ones inherited from the ServiceAccount are not in any spec (state edges checks those)
+  node_selector       the pod spec's nodeSelector as sorted k=v pairs (a Pod's spec.resource, a controller's spec.pod_template); omitted when unset
+  node_affinity       node affinity in label-selector syntax (key in (a,b), key notin (a), key for Exists, !key, key>n): `required <term> | <term>` — alternatives, any one must hold, each term's requirements comma-joined and all required — then `preferred(<weight>) <term>` per preference, "; "-joined; omitted when unset
+  tolerations         tolerations as key=value:Effect (Equal), key:Effect (Exists), * (Exists with no key: tolerates every taint), no :Effect when it matches every effect, (Ns) for tolerationSeconds; on a Pod the platform's defaults (the 300s not-ready/unreachable pair; a DaemonSet pod's node.kubernetes.io/* set) are left out; omitted when none
+  topology_spread     topologySpreadConstraints as `<topologyKey> skew=<maxSkew> <whenUnsatisfiable>[ min_domains=n] <selector>`, "; "-joined; DoNotSchedule ones can keep a pod Pending; omitted when unset
+  pod_affinity        pod affinity terms as `required <topologyKey> <selector>[ ns=…]` and `preferred(<weight>) <topologyKey> <selector>`, "; "-joined; omitted when unset
+  pod_anti_affinity   pod anti-affinity terms, rendered like pod_affinity; a required term on kubernetes.io/hostname allows one such pod per node; omitted when unset
   container           container name (one spec.container finding per container)
   init                "true" when the container is an init container
   image               container image reference

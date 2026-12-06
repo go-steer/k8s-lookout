@@ -17,6 +17,7 @@ package health_test
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,9 @@ import (
 	"github.com/go-steer/k8s-lookout/pkg/cloud"
 	"github.com/go-steer/k8s-lookout/pkg/emit"
 )
+
+// placementDetail matches a logfmt placement= field, quoted or bare.
+var placementDetail = regexp.MustCompile(` placement=("(?:[^"\\]|\\.)*"|\S+)`)
 
 // viewRole is what the built-in `view` ClusterRole refuses among the
 // reads health makes: Secrets, and every RBAC object (#546).
@@ -263,6 +267,12 @@ func TestHealthUnderExactViewRole(t *testing.T) {
 		}
 		if _, ok := unavailable[rec["category"]]; ok {
 			continue
+		}
+		// An Unschedulable pod's placement= is evaluated against the
+		// Nodes (#898), which view refuses: the finding stays, that
+		// one detail goes.
+		if _, ok := rec["placement"]; ok {
+			line = placementDetail.ReplaceAllString(line, "")
 		}
 		if !slices.Contains(viewLines, line) {
 			t.Errorf("detail lost under view: %s", line)

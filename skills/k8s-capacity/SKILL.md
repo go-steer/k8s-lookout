@@ -96,6 +96,17 @@ fit it). First look:
 lookout triage delta --only=pods
 ```
 
+An Unschedulable pod's `pod.pending` answers the spec half itself:
+`placement=` evaluates its nodeSelector, required node affinity and
+tolerations against the current Nodes, term by term (`requires
+disktype=ssd: 0/3 nodes match (node values: hdd)`, `untolerated taint
+dedicated=gpu:NoSchedule on 2/3 nodes`), then says how many nodes pass
+them all and, on a cluster-wide scan, how many of those have room for
+its requests. `0/N` passing means no existing node could take the pod
+however empty it were: the spec asks for something no node is, or only
+a node pool with no nodes yet would match it. Nodes that pass but lack
+room is capacity.
+
 The sentinel observes the same incident from up to three angles —
 the reactive `FailedScheduling` Event, the CA's `NotTriggerScaleUp`
 (`capacity.pending`), and the aged-pending sweep (`capacity.pending-aged`)

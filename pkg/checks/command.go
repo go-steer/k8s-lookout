@@ -373,7 +373,7 @@ func GroupSummary(group string) string { return groupDocs[group] }
 // are not a taxonomy of the command set — the §4.1 groups already
 // are one — they are answers to "what does this agent need loaded".
 var mcpProfileDocs = map[string]string{
-	"triage": "an agent working an incident: the zero-argument entry point, the workload bundle, what is broken, what changed, the logs, live CPU and memory usage against limits, and the run-to-run diff",
+	"triage": "an agent working an incident: the zero-argument entry point, the workload bundle, what is broken, what changed, the logs, live CPU and memory usage against limits, the run-to-run diff, and one object's spec as the fallback for what the bundle does not join",
 	"audit":  "an agent reviewing posture rather than chasing an outage: the audit group plus the scan that can run it",
 }
 

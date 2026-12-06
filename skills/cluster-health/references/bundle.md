@@ -2,7 +2,7 @@
 
 # lookout bundle
 
-The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes and mounts; delta carries the last revisions for a rollback; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).
+The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback and, for an Unschedulable pod, its placement checked against the nodes; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).
 
 MCP tool: `k8s_triage_workload` (MCP profile: `triage`)
 
@@ -55,7 +55,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `radius.neighbor` | info | one object in the target's neighborhood, with its direction, relation, and hop distance — an enumeration of impact, not a defect |
 | `radius.missing` | warning | a neighbor the graph references but never observed, in a kind the snapshot does watch: the reference is dangling |
 | `spec.resource` | info | the object itself: metadata, owner, and the kind-specific highlights (one per target) |
-| `spec.pod_template` | info | a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, and volumes with the ConfigMap/Secret/PVC each names — references only; omitted when the template sets none |
+| `spec.pod_template` | info | a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, volumes with the ConfigMap/Secret/PVC each names, and the placement constraints that are set (nodeSelector, node affinity, tolerations, topology spread, pod affinity and anti-affinity) — references only; omitted when the template sets none |
 | `spec.container` | info | one container of the target: image, command and args, resources, ports, probes, env, mounts (one per container) |
 | `spec.condition` | warning | a status condition of the target that is not in its nominal state |
 | `pod.crashloop` | critical | a container is crash looping |
@@ -66,7 +66,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `pod.notready` | warning | a container in a Running pod has been not-ready past the --pending-age grace, or at any age when the pod had been Ready and a fresh readiness failure took it down (event=Unhealthy) |
 | `pod.probe_flap` | warning | a Running container's readiness keeps failing and recovering — flapping, not down: its readiness failures recur within the last 15m without holding it down, its Ready condition changed within the last 3m45s, and it has not restarted since they began. The read-path counterpart of degradation.probe_flap; status alone reads such a pod as down on half the polls and healthy on the other half. Not held back by --pending-age |
 | `pod.failed` | warning | the pod reached phase Failed |
-| `pod.pending` | critical, warning | the pod has been Pending longer than --pending-age with no container-level diagnosis, or at any age when a fresh Warning event says it is failing rather than starting (event=); critical when the scheduler has declared it Unschedulable, which is a capacity or constraint problem rather than latency |
+| `pod.pending` | critical, warning | the pod has been Pending longer than --pending-age with no container-level diagnosis, or at any age when a fresh Warning event says it is failing rather than starting (event=); critical when the scheduler has declared it Unschedulable, which is a capacity or constraint problem rather than latency — then placement= says which of the pod's own terms the current Nodes fail |
 | `workload.replicafailure` | critical | the controller cannot create pods at all (quota, PodSecurity, admission) — no pod exists to diagnose |
 | `workload.stalled` | critical | a Deployment's Progressing condition is False: the rollout has given up |
 | `workload.rollout` | critical, warning | replicas are short of desired; critical when nothing is serving at all |
@@ -127,7 +127,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `revision` | on rollout.revision: the ReplicaSet's deployment.kubernetes.io/revision |
 | `current` | on rollout.revision: "true" on the newest revision, the one the Deployment is rolling to or running |
 | `images` | on rollout.revision: the revision's container images, in container order |
-| `changed` | on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values |
+| `changed` | on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account, and placement: node_selector, node_affinity, tolerations, topology_spread, pod_affinity, pod_anti_affinity), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values |
 | `age` | on a delta finding: how long the abnormal state has persisted; on rollout.revision: time since the ReplicaSet was created |
 | `triage_status` | triage state from the matched §9.4 record (investigating\|triaged\|actioned\|escalated) — present only with --store on merged findings |
 | `triage_root_cause` | the incident agent's root-cause hypothesis, from the matched triage-status record |
@@ -140,6 +140,12 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `node` | node the pod is scheduled on |
 | `volumes` | pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template |
 | `image_pull_secrets` | the pod spec's imagePullSecrets as Secret names, comma-separated — the ones inherited from the ServiceAccount are not in any spec (state edges checks those) |
+| `node_selector` | the pod spec's nodeSelector as sorted k=v pairs (a Pod's spec.resource, a controller's spec.pod_template); omitted when unset |
+| `node_affinity` | node affinity in label-selector syntax (key in (a,b), key notin (a), key for Exists, !key, key>n): `required <term> \| <term>` — alternatives, any one must hold, each term's requirements comma-joined and all required — then `preferred(<weight>) <term>` per preference, "; "-joined; omitted when unset |
+| `tolerations` | tolerations as key=value:Effect (Equal), key:Effect (Exists), * (Exists with no key: tolerates every taint), no :Effect when it matches every effect, (Ns) for tolerationSeconds; on a Pod the platform's defaults (the 300s not-ready/unreachable pair; a DaemonSet pod's node.kubernetes.io/* set) are left out; omitted when none |
+| `topology_spread` | topologySpreadConstraints as `<topologyKey> skew=<maxSkew> <whenUnsatisfiable>[ min_domains=n] <selector>`, "; "-joined; DoNotSchedule ones can keep a pod Pending; omitted when unset |
+| `pod_affinity` | pod affinity terms as `required <topologyKey> <selector>[ ns=…]` and `preferred(<weight>) <topologyKey> <selector>`, "; "-joined; omitted when unset |
+| `pod_anti_affinity` | pod anti-affinity terms, rendered like pod_affinity; a required term on kubernetes.io/hostname allows one such pod per node; omitted when unset |
 | `container` | container name (one spec.container finding per container) |
 | `init` | "true" when the container is an init container |
 | `image` | container image reference |
@@ -171,6 +177,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `exit_code` | exit code of the container's last termination |
 | `last_state` | reason of the container's last termination (e.g. OOMKilled) |
 | `event` | on pod.pending and pod.notready: the reason of the fresh Warning event that says the pod is failing rather than starting — FailedScheduling, FailedMount, FailedAttachVolume, FailedCreatePodSandBox, ImagePullBackOff (any pull failure) or Unhealthy; the event's message becomes the finding's when status has none. Its presence is what reports a pod younger than --pending-age |
+| `placement` | on a pod.pending the scheduler declared Unschedulable: the pod's required placement evaluated against the current Nodes, term by term, "; "-joined — each nodeSelector entry and required node-affinity requirement that some node fails, as `requires <term>: <m>/<n> nodes match (node values: <the distinct values the nodes carry for that label, or none>)`, the ones no node satisfies first (a multi-term affinity, whose terms are alternatives, is one `requires one of (… \| …)`); each NoSchedule/NoExecute taint the pod does not tolerate, as `untolerated taint <key=value:Effect> on <m>/<n> nodes` (a cordoned node counts as node.kubernetes.io/unschedulable); then `<k>/<n> nodes pass nodeSelector, node affinity and taints`, with, when the scan read every pod in the cluster, how many of those have room for the pod's CPU and memory requests; and `not evaluated here:` the constraints it sets that this does not judge (required pod affinity or anti-affinity, DoNotSchedule topology spread, PVC volume node affinity, host ports). Terms every node satisfies are left out. The scheduler's own verdict stays the message. Omitted when the Nodes were not read (a read.unavailable record, or the bundle head's skipped=, says so) or there are none |
 | `last_flip` | on pod.probe_flap: how long ago the pod's Ready condition last changed |
 | `probe_failures` | on pod.probe_flap: readiness failures the kubelet's Unhealthy events recorded — a floor, since the kubelet's event spam filter stops counting after a burst of 25 |
 | `period_seconds` | the probe's periodSeconds (default 10); on pod.probe_flap, the readiness probe whose failures were counted |

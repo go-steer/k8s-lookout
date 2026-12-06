@@ -104,6 +104,13 @@ type Objects struct {
 	// Warning event explains and readiness flapping (pod.probe_flap);
 	// without them it judges from status alone, as it always did.
 	Events []corev1.Event
+	// PlacementNodes are the cluster's Nodes, read only to explain an
+	// Unschedulable pod's placement (placement=, #898) — never judged
+	// themselves, unlike Nodes. `bundle` passes the Nodes its List pass
+	// read; nil (not read) leaves pod.pending without the detail. CPU
+	// and memory room is not judged here: that needs every pod in the
+	// cluster, which a scoped caller has not listed.
+	PlacementNodes []corev1.Node
 	// SystemAddons additionally runs the kube-system add-on checks
 	// over Deployments/DaemonSets (addon.degraded); when false those
 	// objects get the plain workload treatment. `bundle` scopes to
@@ -212,6 +219,7 @@ func ScanObjects(now time.Time, cfg Config, objs Objects) []emit.Finding {
 		s.evidence.add(&objs.Events[i])
 	}
 	s.checkPods(objs.Pods)
+	placeFindings(s.findings, objs.Pods, objs.PlacementNodes, nil)
 	s.checkWorkloads(objs.Deployments, objs.StatefulSets, objs.DaemonSets, objs.SystemAddons)
 	s.checkJobs(objs.Jobs)
 	s.checkCronJobs(objs.CronJobs)
