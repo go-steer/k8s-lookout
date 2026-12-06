@@ -40,8 +40,10 @@ func headLine(t *testing.T, stdout string) string {
 }
 
 // A Service selecting exactly one workload bundles that workload, and
-// the head says it was resolved from the Service. Apart from that one
-// field the answer is the workload's own bundle, byte for byte.
+// the head says it was resolved from the Service. Apart from that
+// field and the Service's own spec line (#900: type, selector, and
+// ports as name:port->targetPort/proto, after the workload's spec) the
+// answer is the workload's own bundle, byte for byte.
 func TestServiceTargetResolvesToItsOneWorkload(t *testing.T) {
 	cmd := testCommand(brokenLogs(), brokenObjects()...)
 	viaService := checktest.Run(t, cmd, "--workload=Service/prod/api")
@@ -54,8 +56,19 @@ func TestServiceTargetResolvesToItsOneWorkload(t *testing.T) {
 			t.Errorf("head lacks %q: %s", want, head)
 		}
 	}
+	svcSpec := `kind=spec.resource severity=info namespace=prod kind_of_object=Service name=api section=spec selector="app=api" ports=http:80->8080/TCP` + "\n"
+	if !strings.Contains(viaService.Stdout, svcSpec) {
+		t.Errorf("a Service-resolved bundle lacks the Service's spec line %q:\n%s", svcSpec, viaService.Stdout)
+	}
 	direct := checktest.Run(t, cmd, "--workload=Deployment/prod/api")
-	if got := strings.Replace(viaService.Stdout, " resolved_from=Service/prod/api", "", 1); got != direct.Stdout {
+	if strings.Contains(direct.Stdout, "kind_of_object=Service name=api section=spec") {
+		t.Errorf("a direct workload bundle carries a Service spec line:\n%s", direct.Stdout)
+	}
+	got := strings.Replace(viaService.Stdout, " resolved_from=Service/prod/api", "", 1)
+	got = strings.Replace(got, svcSpec, "", 1)
+	// One more finding line, so the summary's findings= differs by one.
+	got = strings.Replace(got, "findings=15 ", "findings=14 ", 1)
+	if got != direct.Stdout {
 		t.Errorf("a Service-resolved bundle differs from the workload's own:\n got: %s\nwant: %s", got, direct.Stdout)
 	}
 	checktest.VerifyContract(t, cmd, "--workload=Service/prod/api")

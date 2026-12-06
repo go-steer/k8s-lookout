@@ -156,7 +156,7 @@ func New(deps Deps) checks.Command {
 		Output: append([]checks.OutputField{
 			{Name: "section", Doc: "which bundle section the finding belongs to: spec|delta|events|edges|radius|logs"},
 			{Name: "sections", Doc: "on the bundle.target head finding: the sections that follow"},
-			{Name: "resolved_from", Doc: "on the bundle.target head finding: the target as it was given, when the bundle is about a different object — a Service resolves to the one workload its selector selects, and a Pod name that matches no pod resolves to the one workload of that name in that namespace"},
+			{Name: "resolved_from", Doc: "on the bundle.target head finding: the target as it was given, when the bundle is about a different object — a Service resolves to the one workload its selector selects (the spec section then also carries the Service's own spec.resource line: type, selector, ports as name:port->targetPort/proto), and a Pod name that matches no pod resolves to the one workload of that name in that namespace"},
 			{Name: "skipped", Doc: "on the bundle.target head finding: comma-separated resources the List pass could not read (denied) or was told to omit (--lists) — the bundle is a documented partial, secret-free by default under a least-privilege role. When a List was refused, the head's message names each refusal, why this identity lacks it, and the grant that fixes it"},
 			{Name: "relation", Doc: "radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config)"},
 			{Name: "hop", Doc: "radius neighbor's BFS depth from the target (1 = direct edge)"},
@@ -419,6 +419,14 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		if err := out(sectionSpec, specFs); err != nil {
 			return 0, err
 		}
+	}
+	// ...and the Service it was resolved from, when it was (#900).
+	svcFs, err := entryServiceSpec(cluster, seed.wl)
+	if err != nil {
+		return 0, err
+	}
+	if err := out(sectionSpec, svcFs); err != nil {
+		return 0, err
 	}
 
 	// delta: abnormal state of the target's own objects, judged with

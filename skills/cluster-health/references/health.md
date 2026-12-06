@@ -88,6 +88,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `edge.unclassed` | warning | the Ingress names no class and no IngressClass declares itself the cluster default — no controller will claim it |
 | `edge.selector_empty` | critical, info | a Service selector selects zero pods, so the service routes nowhere; info, not critical, when every workload it matches is scaled to zero on purpose |
 | `edge.backend_missing` | critical | an Ingress backend service, or the port it names, does not exist |
+| `edge.target_port_unresolved` | critical, warning, info | a Service port's targetPort does not resolve against the selected pods' container ports: a named targetPort no container declares with the port's protocol leaves those endpoints without the port — critical when the Service routes nowhere (it resolves on none of the pods and no other port of the Service reaches them all), warning when another port does (other_ports=resolved) or when it resolves on some pods; info, and only from a workload's own edges pass (never the target-free Service sweep), for a numeric targetPort none of the pods declares while their containers declare other ports (declaring ports is optional, so a hint) |
 
 ## Output fields
 
@@ -187,7 +188,11 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `ingress` | Ingress referencing the TLS secret, or the unserved Ingress itself |
 | `host` | Ingress rule host of the broken backend (empty for the default backend) |
 | `path` | Ingress rule path of the broken backend |
-| `port` | Service port (name or number) the Ingress backend asks for |
+| `port` | Service port (name or number) the Ingress backend asks for; on edge.target_port_unresolved, the Service port whose targetPort does not resolve |
+| `target_port` | on edge.target_port_unresolved: the Service port's targetPort, a container port name or a number (the port number itself when the Service leaves it unset) |
+| `resolved` | on edge.target_port_unresolved with a named targetPort: how many of the selected pods have a container (or sidecar) port of that name and the Service port's protocol — the pods that receive this port's traffic; omitted for a numeric targetPort, which always routes |
+| `other_ports` | on edge.target_port_unresolved: resolved when this port reaches no pod but another port of the same Service routes to every selected pod — the Service still serves, so the finding is a warning rather than critical; omitted otherwise |
+| `container_ports` | on edge.target_port_unresolved: the distinct ports the selected pods' containers and sidecars declare, as name:number (bare number when unnamed, /UDP or /SCTP when not TCP), the first 5 then +N more; omitted when they declare none |
 | `service_account` | ServiceAccount the RBAC finding is about, or the one contributing an imagePullSecret |
 | `role_ref` | dangling roleRef as <Kind>/<name> |
 | `pack` | the pack this finding belongs to; also the summary-line note naming the pack that ran |

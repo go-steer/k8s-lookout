@@ -57,9 +57,11 @@ scanned=15 findings=24 elapsed=100ms autoscaler="unavailable: provider \"none\" 
   for unschedulable pods (pools with autoscaling off, at max, or stocked
   out); lead with it, the `pod.pending` lines are its consequences.
 - The last two categories are not pod health. `services` is a Service
-  whose selector matches no pod (`edge.selector_empty`), or an Ingress
-  in front of one: it routes nowhere while every pod behind the
-  intended workload is Running and Ready, so no other category sees it.
+  whose selector matches no pod (`edge.selector_empty`), whose named
+  targetPort no selected pod's container declares
+  (`edge.target_port_unresolved`, with the ports they do declare), or
+  an Ingress in front of one: it routes nowhere while every pod behind
+  the intended workload is Running and Ready, so no other category sees it.
   `disruption` is a PodDisruptionBudget with no headroom
   (`pdb.gridlocked`): nothing is down, but nothing can be drained, so a
   node upgrade will stall. Report it as readiness, not as an outage.
