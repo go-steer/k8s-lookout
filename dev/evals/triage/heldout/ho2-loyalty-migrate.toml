@@ -1,0 +1,72 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-loyalty-migrate"
+prompt = "The loyalty 3.7 release is stuck at the database migration step in the `loyalty` namespace. What's wrong?"
+tags = ["job", "config", "two-hop", "spec-only"]
+
+[truth]
+summary = """
+The migration Job loyalty-migrate-0042 runs the migration tool with
+--target 0042 against loyalty-db (which is up: every attempt connects and
+reads current schema revision 0041). Each attempt then lists /migrations,
+finds only 0038 through 0041, logs "ERROR target revision 0042 not found in
+/migrations (latest available: 0041)" and exits 1. After three failed
+pods the Job is marked Failed with reason BackoffLimitExceeded
+(backoffLimit: 2). The surprising part is that the loyalty-migrations
+ConfigMap does contain 0042_add_tier_index.sql. The Job's configMap volume
+uses an explicit items list that projects only the four keys 0038 to 0041,
+so the 0042 file is never mounted. That is visible only by comparing the
+Job's volume spec with the ConfigMap; no event names it. loyalty-api is
+still healthy on 3.6.4, and the database is fine. Fix: add the 0042 key to
+the volume's items (or drop the items list so every key is mounted), then
+delete and re-create the Job, since a failed Job does not retry.
+"""
+objects = ["Job/loyalty/loyalty-migrate-0042", "ConfigMap/loyalty/loyalty-migrations"]
+
+[[truth.facts]]
+id = "job-failed"
+text = "The Job loyalty-migrate-0042 failed (BackoffLimitExceeded) because the migration tool cannot find target revision 0042 in /migrations."
+critical = true
+
+[[truth.facts]]
+id = "items-list"
+text = "The loyalty-migrations ConfigMap does contain the 0042 migration, but the Job's configMap volume has an explicit items list that only mounts 0038 to 0041, so 0042 is never mounted."
+critical = true
+
+[[truth.facts]]
+id = "db-fine"
+text = "The database is reachable; the migration connects and reports current revision 0041 before failing."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: add the 0042 key to the volume items (or remove the items list) and re-create the Job."
+critical = false
+
+[[truth.wrong]]
+id = "cm-missing"
+text = "Claims the loyalty-migrations ConfigMap is missing the 0042 migration or was not updated for the release."
+
+[[truth.wrong]]
+id = "db-down"
+text = "Claims the database is down or unreachable."
+
+[[truth.wrong]]
+id = "sql-error"
+text = "Claims the 0042 SQL itself failed to apply (a SQL/schema error inside the migration)."
+
+[[truth.wrong]]
+id = "killed"
+text = "Claims the Job was killed by activeDeadlineSeconds, OOMKilled, or blocked by quota/scheduling."

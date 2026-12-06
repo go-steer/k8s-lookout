@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=loyalty
+deadline=$((SECONDS + 240))
+while (( SECONDS < deadline )); do
+  reason=$(kubectl -n "$NS" get job loyalty-migrate-0042 -o jsonpath='{.status.conditions[?(@.type=="Failed")].reason}' 2>/dev/null || true)
+  if [[ "$reason" == "BackoffLimitExceeded" ]]; then
+    pod=$(kubectl -n "$NS" get pods -l job-name=loyalty-migrate-0042 -o jsonpath='{.items[0].metadata.name}')
+    logs=$(kubectl -n "$NS" logs "$pod" 2>/dev/null || true)
+    if [[ "$logs" == *"target revision 0042 not found"* ]]; then
+      echo "loyalty-migrate-0042 failed (BackoffLimitExceeded); logs show revision 0042 missing from /migrations"
+      exit 0
+    fi
+    echo "job failed but logs do not show the expected error: $logs" >&2
+    exit 1
+  fi
+  sleep 5
+done
+echo "timed out waiting for loyalty-migrate-0042 to fail (reason=$reason)" >&2
+exit 1

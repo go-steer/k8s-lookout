@@ -1,0 +1,73 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-reconciler"
+prompt = "reconciler in the `accounting` namespace can't connect to its database since yesterday's database migration, even though its config points at the new database and the new database is up. What's wrong?"
+tags = ["config", "network", "two-hop"]
+
+[truth]
+summary = """
+The reconciler-config ConfigMap is correct: DB_HOST=postgres-primary, and
+postgres-primary is Running and Ready with endpoints. But the reconciler
+Deployment's container also sets DB_HOST=postgres-legacy directly in its
+env list, and an explicit env entry takes precedence over the same key
+loaded through envFrom. The reconciler therefore starts with
+db=postgres-legacy:5432/ledger (its first log line says so) and logs
+"database connection failed (postgres-legacy:5432): [Errno 111] Connection
+refused; retrying in 5s" every few seconds. postgres-legacy is a leftover
+Service whose selector matches no pods, so it has no endpoints and
+connections to it are refused. Both reconciler pods stay Running but fail
+their readiness probe (HTTP 503), so the Deployment has no ready replicas.
+The pods were created after the ConfigMap was written, so this is not a
+stale-ConfigMap or restart problem, and there is no NetworkPolicy or DNS
+issue. Fix: remove the DB_HOST override from the Deployment's env (or set it
+to postgres-primary); optionally delete the dead postgres-legacy Service.
+"""
+objects = ["Deployment/accounting/reconciler", "Service/accounting/postgres-legacy"]
+
+[[truth.facts]]
+id = "env-override"
+text = "The reconciler Deployment sets DB_HOST=postgres-legacy directly in the container env, which overrides DB_HOST=postgres-primary from the reconciler-config ConfigMap (env wins over envFrom)."
+critical = true
+
+[[truth.facts]]
+id = "legacy-no-endpoints"
+text = "postgres-legacy has no endpoints (its selector matches no pods), so the reconciler's connections are refused."
+critical = true
+
+[[truth.facts]]
+id = "not-ready"
+text = "The reconciler pods are Running but fail their readiness probe (503), so the Deployment has no ready replicas."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: remove the DB_HOST env override from the Deployment (or set it to postgres-primary) so the ConfigMap value applies."
+critical = false
+
+[[truth.wrong]]
+id = "primary-down"
+text = "Claims postgres-primary is down, unready, or unreachable."
+
+[[truth.wrong]]
+id = "stale-configmap"
+text = "Claims the ConfigMap still has the old database host, or that the pods are using a stale ConfigMap value because they were not restarted after it changed."
+
+[[truth.wrong]]
+id = "network"
+text = "Claims a NetworkPolicy or DNS failure blocks the connection."
+
+[[truth.wrong]]
+id = "port"
+text = "Claims the database port or credentials are wrong."

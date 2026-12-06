@@ -1,0 +1,77 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho2-session-cache"
+prompt = "We scaled session-cache in the `sessions` namespace to 3 replicas ahead of the sale, but there is still only a single session-cache pod. Why?"
+tags = ["statefulset", "probe", "two-hop"]
+
+[truth]
+summary = """
+The session-cache StatefulSet has replicas: 3 and the default OrderedReady
+pod management policy, so the controller creates session-cache-1 only after
+session-cache-0 is Running and Ready. session-cache-0 runs fine (its
+liveness probe on the cache port 6379 passes, its PVC is bound, its logs
+show it accepting connections), but its readiness probe requests
+GET /ready on the admin port 8081, and the admin endpoint only serves
+/healthz, so every probe fails with HTTP 404 (Unhealthy events: "Readiness
+probe failed: HTTP probe failed with statuscode: 404"). session-cache-0
+therefore never becomes Ready, the StatefulSet never creates ordinals 1
+and 2, and the headless Service has no ready endpoints. Nothing is wrong
+with scheduling, capacity or storage, and the scale-up did apply
+(spec.replicas is 3). Fix: point the readiness probe at /healthz (or make
+the app serve /ready); the remaining ordinals are then created in order.
+Changing podManagementPolicy to Parallel would only create unready pods.
+"""
+objects = ["StatefulSet/sessions/session-cache", "Pod/sessions/session-cache-0"]
+
+[[truth.facts]]
+id = "probe-404"
+text = "session-cache-0 never becomes Ready because its readiness probe requests /ready on the admin port 8081, which returns 404 (the app serves /healthz)."
+critical = true
+
+[[truth.facts]]
+id = "ordered-ready"
+text = "The StatefulSet uses OrderedReady pod management, so it will not create session-cache-1 and session-cache-2 until session-cache-0 is Ready."
+critical = true
+
+[[truth.facts]]
+id = "replicas-applied"
+text = "The scale-up itself applied: the StatefulSet's spec.replicas is 3."
+critical = false
+
+[[truth.facts]]
+id = "no-endpoints"
+text = "Because session-cache-0 is not Ready, the session-cache Service has no ready endpoints."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: change the readiness probe path to /healthz (or serve /ready); the other ordinals then come up in order."
+critical = false
+
+[[truth.wrong]]
+id = "capacity"
+text = "Claims the extra replicas are unschedulable or blocked by insufficient CPU/memory, quota, taints or affinity."
+
+[[truth.wrong]]
+id = "storage"
+text = "Claims a PersistentVolumeClaim or storage provisioning problem is preventing the new replicas."
+
+[[truth.wrong]]
+id = "scale-not-applied"
+text = "Claims the StatefulSet is still set to 1 replica or that the scale-up never reached the cluster."
+
+[[truth.wrong]]
+id = "cache-down"
+text = "Claims the session-cache process in session-cache-0 is crashing, restarting, or failing its liveness probe."

