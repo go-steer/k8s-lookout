@@ -193,7 +193,7 @@ func TestPlacementOperators(t *testing.T) {
 			"untolerated taint node.kubernetes.io/unschedulable:NoSchedule on 1/3 nodes; together these leave 0/3 nodes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := placementText(tc.pod, nodes, nil); got != tc.want {
+			if got := placementText(tc.pod, nodes, nil, nil); got != tc.want {
 				t.Errorf("placement:\n got: %s\nwant: %s", got, tc.want)
 			}
 		})

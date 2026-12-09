@@ -91,6 +91,30 @@ func NodesOf(objs []any) []corev1.Node {
 	return out
 }
 
+// HostPortsOf indexes the host ports bound by the pods a List pass
+// read from ns ("" for every namespace): what
+// delta.Objects.PlacementHostPorts judges an Unschedulable pod's
+// hostPorts against (#909). Nil when the pass read no pods, which the
+// head's skipped= names. Read from one namespace, it may list every
+// pod through client once, when that namespace's pods alone cannot
+// settle an Unschedulable pod's hostPort (delta.HostPorts.WithClusterRead).
+func HostPortsOf(ctx context.Context, client kubernetes.Interface, cluster *state.Cluster, ns string) *delta.HostPorts {
+	for _, r := range cluster.Skipped() {
+		if r.Group == "" && r.Resource == "pods" {
+			return nil
+		}
+	}
+	var pods []*corev1.Pod
+	for _, o := range cluster.Objects() {
+		if p, ok := o.(*corev1.Pod); ok {
+			pods = append(pods, p)
+		}
+	}
+	return delta.NewHostPorts(pods, ns).WithClusterRead(func() (*delta.HostPorts, error) {
+		return delta.ClusterHostPorts(ctx, client)
+	})
+}
+
 // EventFindings lists bounded Kubernetes Events matching wl and its owned
 // subtree for the bundle's events section. It renders every family one
 // line each — the CLI's --verbose form; the CLI and MCP default folds

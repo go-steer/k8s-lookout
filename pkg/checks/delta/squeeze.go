@@ -70,6 +70,9 @@ type scheduledPodReq struct {
 	cpu         int64
 	mem         int64
 	dsOwnerUIDs []types.UID
+	// hostPorts are the host ports it binds, for placement= (#909);
+	// nil for the many pods that bind none.
+	hostPorts []hostPort
 }
 
 func makeScheduledPodReq(p *corev1.Pod) (scheduledPodReq, bool) {
@@ -90,6 +93,7 @@ func makeScheduledPodReq(p *corev1.Pod) (scheduledPodReq, bool) {
 		cpu:         cpu,
 		mem:         mem,
 		dsOwnerUIDs: dsUIDs,
+		hostPorts:   podHostPorts(&p.Spec),
 	}, true
 }
 

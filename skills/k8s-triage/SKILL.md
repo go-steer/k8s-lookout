@@ -126,7 +126,8 @@ then `radius` for what else is affected.
 What the spec section answers without a `kubectl get -o yaml`: each
 `spec.container` carries `command` and `args` (sanitized like env — a
 credential flag or a secret-shaped argument reads `[REDACTED]`) and its
-`mounts`; `spec.pod_template` names the ServiceAccount, the
+`mounts`, and its `ports` show a `hostPort` when set
+(`http:8080/TCP@hostPort:8080`); `spec.pod_template` names the ServiceAccount, the
 `image_pull_secrets`, every volume's ConfigMap/Secret/PVC, and the
 placement constraints that are set (`node_selector`, `node_affinity`,
 `tolerations`, `topology_spread`, `pod_affinity`, `pod_anti_affinity`,
@@ -137,7 +138,12 @@ Nodes, each failing one with a node count and the values the nodes
 carry instead (`requires topology.kubernetes.io/zone in
 (europe-west4-a): 0/3 nodes match (node values: europe-west4-b,
 europe-west4-c)`), every taint it does not tolerate, and how many nodes
-pass them all. The scheduler's own message stays the finding's
+pass them all; a `hostPort` it asks for is then judged on those nodes
+(`hostPort 8080/TCP: free on 0/2 schedulable nodes (held by
+maps/geo-api-…)`); when the target's namespace cannot settle the port
+the bundle lists every pod once to do so, and only if that List is
+refused does it hedge (`at most`, `not judged`, `cluster-wide pod list
+forbidden`). The scheduler's own message stays the finding's
 `message`. For a
 Deployment, the delta section ends with up to three `rollout.revision`
 lines, newest first — the second one's `images` is what a rollback

@@ -114,6 +114,14 @@ type Objects struct {
 	// and memory room is not judged here: that needs every pod in the
 	// cluster, which a scoped caller has not listed.
 	PlacementNodes []corev1.Node
+	// PlacementHostPorts are the host ports the caller's listed pods
+	// bind (NewHostPorts), against which placement= judges the
+	// hostPorts an Unschedulable pod asks for (#909). Built from one
+	// namespace's pods, a port they hold is certain and one they do not
+	// is "not judged" — unless the index may read every pod
+	// (WithClusterRead), which it then does once to settle it; nil
+	// (pods not read) judges none.
+	PlacementHostPorts *HostPorts
 	// LimitRanges index the namespace's LimitRanges, when the caller
 	// read them: a limit LimitRanger defaulted then names its
 	// LimitRange (limit_source=LimitRange/<name>); without them it
@@ -227,7 +235,7 @@ func ScanObjects(now time.Time, cfg Config, objs Objects) []emit.Finding {
 		s.evidence.add(&objs.Events[i])
 	}
 	s.checkPods(objs.Pods)
-	placeFindings(s.findings, objs.Pods, objs.PlacementNodes, nil)
+	placeFindings(s.findings, objs.Pods, objs.PlacementNodes, nil, objs.PlacementHostPorts)
 	annotateTerminatingNodes(s.findings, objs.PlacementNodes)
 	s.checkWorkloads(objs.Deployments, objs.StatefulSets, objs.DaemonSets, objs.SystemAddons)
 	s.checkJobs(objs.Jobs)
