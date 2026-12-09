@@ -461,7 +461,8 @@ func (e *enricher) scopedIncident(ctx context.Context, sig engine.Signal, b *enr
 		}
 		// nil: this stage runs before the logs stage, so an unbound
 		// implicit default stays quiet here.
-		return bundle.WithServiceAccountGrants(fs, wl, obj, cluster, nil), nil
+		fs = bundle.WithServiceAccountGrants(fs, wl, obj, cluster, nil)
+		return bundle.WithEnvShadows(fs, wl, obj, cluster), nil
 	})
 	b.stage(ctx, enrichSectionDelta, deltaCmd(wl), func() ([]emit.Finding, error) {
 		objs := bundle.DeltaObjectsFor(cluster.WorkloadObject(wl), pods)

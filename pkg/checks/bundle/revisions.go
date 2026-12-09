@@ -216,6 +216,9 @@ func renderedTemplate(rs *appsv1.ReplicaSet) (fields, map[string]fields, []strin
 				case "container":
 					name = d.Value
 				case "init":
+				case "env_shadows":
+					// Derived from env (#910): an env change already
+					// reads as container:env.
 				default:
 					rest = append(rest, d)
 				}

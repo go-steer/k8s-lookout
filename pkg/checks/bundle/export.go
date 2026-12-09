@@ -109,3 +109,12 @@ func EventFindings(ctx context.Context, client kubernetes.Interface, snap *graph
 func WithServiceAccountGrants(specFs []emit.Finding, wl emit.WorkloadRef, obj any, cluster *state.Cluster, refused map[string]bool) []emit.Finding {
 	return withServiceAccountGrants(specFs, wl, obj, cluster, refused)
 }
+
+// WithEnvShadows completes env_shadows on the spec section's
+// spec.container findings with the envFrom ConfigMap and Secret keys
+// the List pass read, as `lookout bundle` does (#910), so an
+// enrichment spec section says which source sets a variable named
+// twice.
+func WithEnvShadows(specFs []emit.Finding, wl emit.WorkloadRef, obj any, cluster *state.Cluster) []emit.Finding {
+	return withEnvShadows(specFs, wl, obj, cluster)
+}

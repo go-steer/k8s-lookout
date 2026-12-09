@@ -233,6 +233,7 @@ func SpecCommand(deps SpecDeps) Command {
 			{Name: "readiness", Doc: "readiness probe one-liner"},
 			{Name: "env", Doc: "env vars; literal credential values are [REDACTED], valueFrom entries render as named references"},
 			{Name: "env_from", Doc: "envFrom sources as kind:name"},
+			{Name: "env_shadows", Doc: "variables the container sets more than once, as NAME(<winner> over <hidden>) — names only, never values; the kubelet applies envFrom sources in order, then env entries in order, each over everything before it. Here, from the object alone: duplicate env entries, NAME(env over earlier env), the last one wins; the bundle adds envFrom ConfigMap/Secret keys (prefix applied) — it reads those objects, this does not. First 8, then +N more; omitted when every variable is set once"},
 			{Name: "replicas", Doc: "desired replica count"},
 			{Name: "strategy", Doc: "rollout strategy summary (type + non-default knobs)"},
 			{Name: "selector", Doc: "workload/service selector as sorted k=v pairs"},
