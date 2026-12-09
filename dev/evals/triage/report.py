@@ -44,17 +44,35 @@ def _median(xs):
 
 _SPLIT = re.compile(r"\|\||&&|;|\|")
 
+# client-go calls that send a request: typed/dynamic List/Get/Watch, a raw
+# request's Do/DoRaw/Stream (GetLogs only builds one), discovery.
+_API_CALL = re.compile(r"\.(?:List|Get|Watch|Do|DoRaw|Stream|ServerVersion|ServerGroups|ServerGroupsAndResources|"
+                       r"ServerPreferredResources|ServerResourcesForGroupVersion)\(")
+_GO_COMMENT = re.compile(r"//[^\n]*")
+
+
+def kode_api_calls(inp: dict) -> int:
+    """API request call sites in an execute_go_code program: a static lower
+    bound. One `GetLogs(...).DoRaw` inside a loop over ten pods is one."""
+    files = inp.get("files") if isinstance(inp.get("files"), dict) else {}
+    src = "\n".join([str(inp.get("code") or "")] + [str(v) for v in files.values()])
+    return len(_API_CALL.findall(_GO_COMMENT.sub("", src)))
+
 
 def operations(tool_calls: list[dict]) -> int:
     """Cluster reads actually executed. One shell tool call can chain several
     (`kubectl get pods; kubectl get events | tail`), so count each kubectl /
-    lookout invocation in it; an MCP or skill call is one; a denied call is
-    none."""
+    lookout invocation in it; one kode-gopher program can make many, so count
+    its client-go request call sites (at least one); a kode-gopher docs or
+    auth lookup reads no cluster and is none; any other MCP or skill call is
+    one; a denied call is none."""
     n = 0
     for t in tool_calls:
-        if t["denied"]:
+        if t["denied"] or t["kind"] == "kode-other":
             continue
-        if t["kind"] in ("kubectl", "lookout-cli") or t["name"] == "Bash":
+        if t["kind"] == "kode-exec":
+            n += kode_api_calls(t["input"]) or 1
+        elif t["kind"] in ("kubectl", "lookout-cli") or t["name"] == "Bash":
             segs = [s.strip().split(maxsplit=1) for s in _SPLIT.split(str(t["input"].get("command", "")))]
             n += sum(1 for s in segs if s and s[0].rsplit("/", 1)[-1] in ("kubectl", "lookout")) or 1
         else:

@@ -29,12 +29,21 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from arms import Arm, mcp_command
+from arms import KODE_SERVER, Arm, kode_command, kode_env, mcp_command
 
 # Environment variables of an enclosing Claude Code session. A nested
 # headless run must not inherit them (session ids, messaging sockets, effort
 # overrides); provider selection (CLAUDE_CODE_USE_VERTEX etc.) is kept.
 _KEEP_CLAUDE_ENV = ("CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_")
+
+
+@dataclass
+class KodeEnv:
+    """What the kode-gopher arm's MCP server needs (run: kode_setup)."""
+    binary: Path
+    kubeconfig: Path  # the operator: claims sandboxes; the model never sees it
+    namespace: str
+    home: Path  # empty: no local Google credentials to forward
 
 
 @dataclass
@@ -49,13 +58,28 @@ class RunSpec:
     skills_dir: Path
     timeout_s: int
     budget_usd: float
+    kode: KodeEnv | None = None  # set for kode-gopher arms
+
+
+def mcp_servers(spec: RunSpec) -> dict[str, dict]:
+    """The stdio MCP servers an arm registers: name -> {command, args, env}."""
+    servers = {}
+    if spec.arm.lookout_mcp:
+        cmd, args = mcp_command(spec.arm, spec.lookout_bin)
+        servers["lookout"] = {"command": cmd, "args": args, "env": {"KUBECONFIG": str(spec.kubeconfig)}}
+    if spec.arm.kode_gopher:
+        if spec.kode is None:
+            raise RuntimeError(f"arm {spec.arm.name} needs a kode-gopher environment (run kode-up / --kode-gopher-bin)")
+        cmd, args = kode_command(spec.kode.binary, spec.kode.namespace)
+        servers[KODE_SERVER] = {"command": cmd, "args": args, "env": kode_env(spec.kode.kubeconfig, spec.kode.home)}
+    return servers
 
 
 @dataclass
 class ToolCall:
     name: str
     input: dict
-    kind: str  # kubectl | lookout-cli | lookout-mcp | skill | other
+    kind: str  # kubectl | lookout-cli | lookout-mcp | kode-exec | kode-other | skill | other
     ok: bool | None = None  # None: no result seen (run cut off)
     denied: bool = False
     output_chars: int = 0
@@ -88,9 +112,17 @@ class RunResult:
         return cls(**d)
 
 
+def classify_kode(tool: str) -> str:
+    """execute_go_code runs cluster reads; lookup_package_docs and
+    gcp_auth_status only read godoc or report credentials."""
+    return "kode-exec" if tool == "execute_go_code" else "kode-other"
+
+
 def classify(name: str, inp: dict) -> str:
     if name.startswith("mcp__lookout__"):
         return "lookout-mcp"
+    if name.startswith(f"mcp__{KODE_SERVER}__"):
+        return classify_kode(name.removeprefix(f"mcp__{KODE_SERVER}__"))
     if name == "Skill":
         return "skill"
     if name == "Bash":
@@ -179,6 +211,8 @@ class ClaudeCodeHarness(Harness):
             allowed.append("Bash(lookout:*)")
         if arm.lookout_mcp:
             allowed.append("mcp__lookout")
+        if arm.kode_gopher:
+            allowed.append(f"mcp__{KODE_SERVER}")
         if arm.skills:
             tools.append("Skill")
             allowed.append("Skill")
@@ -208,13 +242,10 @@ class ClaudeCodeHarness(Harness):
         env["KUBECONFIG"] = str(spec.kubeconfig)
         env["PATH"] = agent_path(wd, spec.arm, spec.lookout_bin, env.get("PATH", ""))
         mcp_config = None
-        if spec.arm.lookout_mcp:
+        servers = mcp_servers(spec)
+        if servers:
             mcp_config = wd.parent / (wd.name + ".mcp.json")
-            cmd, args = mcp_command(spec.arm, spec.lookout_bin)
-            mcp_config.write_text(json.dumps({"mcpServers": {"lookout": {
-                "command": cmd, "args": args,
-                "env": {"KUBECONFIG": str(spec.kubeconfig)},
-            }}}))
+            mcp_config.write_text(json.dumps({"mcpServers": servers}))
         if spec.arm.skills:
             install_skills(wd / ".claude" / "skills", spec.skills_dir)
 
@@ -346,6 +377,8 @@ class CoreAgentHarness(Harness):
             allow.append("bash:lookout *")
         if arm.lookout_mcp:
             allow.append("mcp:lookout_*")
+        if arm.kode_gopher:
+            allow.append(f"mcp:{KODE_SERVER}_*")
         if arm.skills:
             allow.append("skill:*")
         disable = list(_CORE_AGENT_OTHER_TOOLS) + ([] if arm.shell else ["bash"])
@@ -376,11 +409,10 @@ class CoreAgentHarness(Harness):
         home.mkdir(parents=True)
         agents.mkdir(parents=True)
         (agents / "config.json").write_text(json.dumps(self.config(spec), indent=2))
-        if spec.arm.lookout_mcp:
-            cmd, args = mcp_command(spec.arm, spec.lookout_bin)
+        servers = mcp_servers(spec)
+        if servers:
             (agents / "mcp.json").write_text(json.dumps({"version": 1, "agentic_wrap": False, "servers": {
-                "lookout": {"transport": "stdio", "command": cmd, "args": args,
-                            "env": {"KUBECONFIG": str(spec.kubeconfig)}, "agentic_never": True}}}, indent=2))
+                name: {"transport": "stdio", **s, "agentic_never": True} for name, s in servers.items()}}, indent=2))
         if spec.arm.skills:
             install_skills(agents / "skills", spec.skills_dir)
 
@@ -419,6 +451,8 @@ class CoreAgentHarness(Harness):
 def classify_core_agent(name: str, args: dict) -> str:
     if name.startswith("lookout_"):
         return "lookout-mcp"
+    if name.startswith(f"{KODE_SERVER}_"):
+        return classify_kode(name.removeprefix(f"{KODE_SERVER}_"))
     if name in ("list_skills", "load_skill", "load_skill_resource"):
         return "skill"
     if name == "bash":

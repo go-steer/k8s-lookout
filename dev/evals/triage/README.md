@@ -47,6 +47,7 @@ That's safe because no agent can change the cluster (see Isolation).
 | `mcp-only` | every `lookout mcp` tool, no shell | |
 | `cli-skills` | `kubectl` + `lookout` + [`skills/`](../../../skills/) installed | |
 | `mcp-only-triage-lean` | `mcp-only-triage` through a proxy that moves the output-field glossary out of tool descriptions ([`proxies/lean_descriptions.py`](proxies/lean_descriptions.py)). Lookout does this natively since #878, so against a newer binary the proxy finds no glossary and relays everything unchanged. It stays for measuring older binaries | |
+| `kode-gopher` | [kode-gopher](https://github.com/gke-demos/kode-gopher)'s MCP tools only, no shell, no lookout: the model writes Go against client-go, run in a sandbox pod (code mode). Needs a one-time `run kode-up` (see [The kode-gopher arm](#the-kode-gopher-arm)) | |
 
 `kubectl` is the control; `mcp-only-triage` is the shape an agent without
 shell access runs in, where lookout must cover everything. The `triage`
@@ -95,7 +96,11 @@ The transcript is graded separately and deterministically:
 - **cluster reads executed**: every `kubectl`/`lookout` invocation, counting
   each one inside a chained shell command (`kubectl get pods; kubectl get
   events` is two), plus each MCP call. Raw tool-call counts undercount a
-  shell agent that batches commands.
+  shell agent that batches commands. A kode-gopher program counts its
+  client-go request call sites (`List`, `Get`, `Watch`, `Do`, `DoRaw`, …;
+  at least one); that is a lower bound, since a call inside a loop counts
+  once. Its `lookup_package_docs` and `gcp_auth_status` calls read no
+  cluster and count zero.
 - **tool output chars read**: what the model had to read to get there.
 - tool calls by kind, denied calls, tokens, cost, wall time.
 - **flags**: any attempt to swap identities (`--kubeconfig`, `--context`,
@@ -176,6 +181,83 @@ default: `node-failure` stops a node; `gateway-cert` downloads releases;
 | --- | --- | --- |
 | `claude-code` (default) | `claude -p … --output-format stream-json`, `--permission-mode dontAsk`, tool allowlist per arm, `--mcp-config` / project `.claude/skills/` | Read-only filters on a pipe (`kubectl … \| grep x`) are allowed; file reads and redirects are denied. |
 | `core-agent` | `core-agent -p … -c <per-run config>`, permission mode `allow`, `use_builtin_allow: false`, every non-shell built-in disabled, MCP digesting / agentic tools / watchdog / session titles off | Pipes are denied outright. `CORE_AGENT_BIN` and `CORE_AGENT_PROVIDER` (default `anthropic-vertex`) select the binary and provider. Its system prompt and tool definitions are much larger than Claude Code's, which shows in tokens and cost per run. |
+
+## The kode-gopher arm
+
+kode-gopher is a code-mode MCP server: `execute_go_code` compiles a Go
+program the model writes and runs it in an
+[agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) pod;
+`lookup_package_docs` returns godoc for the precompiled packages;
+`gcp_auth_status` reports Google credentials (none here). The arm registers
+`kode-gopher serve` over stdio as MCP server `kodegopher` and nothing else.
+
+It is opt-in. Default runs never touch the pieces below.
+
+**Setup, once per cluster** (needs internet: the agent-sandbox release and
+images, and kode-gopher's 2.6 GB sandbox image, which `kode-up` loads into
+kind from the local docker daemon when it's there):
+
+```sh
+docker pull ghcr.io/gke-demos/kode-gopher/sandbox:p-d25235875ff1   # optional; else every node pulls it
+dev/evals/triage/run kode-up
+go build -C <kode-gopher checkout> -o $HOME/.cache/lookout-eval/kode-gopher ./cmd/kode-gopher
+export KODE_GOPHER_BIN=$HOME/.cache/lookout-eval/kode-gopher
+dev/evals/triage/run kode-check           # a snippet proves it reads as the reader
+dev/evals/triage/run run --arms kubectl,mcp-only-triage,kode-gopher
+```
+
+`kode-up` installs, all kode-prefixed:
+
+- the agent-sandbox CRDs (cluster-scoped, their upstream names) and its
+  controller, moved into `kode-agent-sandbox-system` with ClusterRole/Binding
+  `kode-agent-sandbox-controller[-extensions]`;
+- namespace `kode-triage-eval`: a SandboxTemplate, the `go-runtime-pool`
+  warm pool (2 sandboxes; kode-gopher claims from that name), a
+  sandbox-router, and the operator ServiceAccount/Role.
+
+**Identity.** kode-gopher's own template mounts no ServiceAccount token: on
+GKE it reaches clusters through Google credentials. On kind that path
+doesn't exist, so this arm's template mounts the eval reader's token (from
+Secret `kode-triage-reader-token`, which the runner rewrites with each
+run's token) and the cluster CA at the standard path. `rest.InClusterConfig()`
+in a snippet then authenticates as `triage-eval-reader`, the identity every
+other arm gets, under the same `prove_reader` checks after every inject.
+The sandbox pod's own ServiceAccount stays unmounted. Before any agent
+starts, the runner runs a probe snippet through `kode-gopher exec` and
+refuses to start if the sandbox isn't the reader, can write, or can read
+the sentinel's logs.
+
+Two other identities stay out of the model's reach:
+
+- **the operator**: host-side `kode-gopher serve` claims sandboxes and
+  port-forwards to the router as `kode-triage-operator` (namespace-scoped
+  Role). Its token lives only in a kubeconfig in the run's scratch dir, never
+  in a Secret, where the reader (which can read Secrets) would find it.
+- **your Google credentials**: kode-gopher forwards local ADC into the
+  sandbox by default. Its server runs with an empty `HOME` and the
+  `GOOGLE_*` variables blanked, so `gcp_auth_status` reports `mode=none`.
+
+**Network.** Sandboxes reach the API server and DNS only: no pod or Service
+IPs (no going around RBAC to the sentinel's endpoints) and no internet (no
+other arm has it either). A snippet importing a package outside the
+prewarmed module graph therefore fails to build.
+
+**Prompt.** The system prompt names the kode-gopher tools and replaces "your
+kubeconfig's current context is the cluster" with how this sandbox reaches
+it (`rest.InClusterConfig()`, no Google credentials). That much the model
+can't discover: kode-gopher's tool description and skill say sandboxes
+have no in-cluster access, which is true of its own template. No skills are
+installed. kode-gopher's `skills/gke-diagnostics` is GKE-specific (Cloud
+Logging, `gkeutil.DialClientset`), says `rest.InClusterConfig()` fails, and
+says its patterns are adapted from lookout.
+
+**What's not the same.** The sandbox pods' logs are hidden from every arm,
+like the sentinel's, since they carry other runs' programs. The
+`kode-triage-eval` and `kode-agent-sandbox-system` namespaces are visible to
+every arm, so a "what's wrong in this cluster" sweep sees them, and lookout
+watches them. Each run claims its own sandbox, and a kode-gopher run has
+to compile every program: expect more wall time per call than a kubectl
+call.
 
 ### Adding a harness
 
