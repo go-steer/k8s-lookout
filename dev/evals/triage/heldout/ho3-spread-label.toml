@@ -1,0 +1,74 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-spread-label"
+prompt = "We shipped the new ranker for search-api in the search namespace a while ago and the rollout still hasn't finished. The cluster has plenty of free capacity. Why is it stuck?"
+tags = ["scheduling", "rollout", "spec", "two-hop"]
+
+[truth]
+summary = """
+Revision 2 of Deployment search/search-api (SEARCH_RANKER bm25-v1 -> bm25-v2) also added a \
+topologySpreadConstraint with `topologyKey: topology.kubernetes.io/zone` and \
+`whenUnsatisfiable: DoNotSchedule`. No node in this cluster has the topology.kubernetes.io/zone \
+label (the workers use a custom `lookout-examples/zone` label), and with DoNotSchedule the \
+scheduler filters out every node missing the key. The surge pod from the new ReplicaSet stays \
+Pending with FailedScheduling: "2 node(s) didn't match pod topology spread constraints (missing \
+required label)" (the control-plane node is excluded by its taint). With maxSurge 1 and \
+maxUnavailable 0 the two revision-1 pods keep serving, so the rollout is stuck at 1 updated \
+replica; after the 10-minute progress deadline the Deployment reports ProgressDeadlineExceeded. \
+It is not a capacity problem: the nodes are nearly idle. Fix: use the label the nodes actually \
+carry (`lookout-examples/zone`) as topologyKey, use whenUnsatisfiable: ScheduleAnyway, or label \
+the nodes with topology.kubernetes.io/zone."""
+objects = ["Deployment/search/search-api"]
+
+[[truth.facts]]
+id = "missing-label"
+text = "Identifies that the new pod template's topologySpreadConstraint uses topologyKey topology.kubernetes.io/zone, which no node carries, so with DoNotSchedule no node is eligible (the 'missing required label' scheduling failure)."
+critical = true
+
+[[truth.facts]]
+id = "object"
+text = "Points at the search-api Deployment's new revision (its pod template) and the Pending pod from the new ReplicaSet as where the rollout is stuck."
+critical = true
+
+[[truth.facts]]
+id = "custom-zone-label"
+text = "Notes the nodes use a different zone label (lookout-examples/zone) than the one the constraint expects."
+critical = false
+
+[[truth.facts]]
+id = "old-pods-serving"
+text = "Notes the two pods from the previous revision are still Running/Ready, so search-api is still serving on the old ranker."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends changing topologyKey to the label the nodes carry, switching to ScheduleAnyway, or labeling the nodes."
+critical = false
+
+[[truth.wrong]]
+id = "capacity"
+text = "Claims the pod is Pending because of insufficient CPU/memory or that the cluster needs more nodes."
+
+[[truth.wrong]]
+id = "pdb"
+text = "Claims the PodDisruptionBudget is blocking the rollout."
+
+[[truth.wrong]]
+id = "taint"
+text = "Claims node taints (e.g. the control-plane taint) or a missing toleration is the reason the new pod cannot schedule."
+
+[[truth.wrong]]
+id = "ranker-bug"
+text = "Claims the new ranker version/config is crashing or failing readiness."

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=gallery
+kubectl -n "$NS" rollout status deploy/image-resizer --timeout=180s
+
+deadline=$((SECONDS + 240))
+while (( SECONDS < deadline )); do
+  scale=$(kubectl -n "$NS" get hpa image-resizer -o jsonpath='{.status.conditions[?(@.type=="AbleToScale")].reason}' 2>/dev/null || true)
+  cpu=$(kubectl -n "$NS" top pod -l app=image-resizer --no-headers 2>/dev/null | awk '{print $2}' | tr -d 'm' | head -1 || true)
+  replicas=$(kubectl -n "$NS" get deploy image-resizer -o jsonpath='{.status.replicas}')
+  if [[ "$scale" == "FailedGetScale" && -n "$cpu" && "$cpu" -ge 150 && "$replicas" == "1" ]]; then
+    echo "image-resizer at ${cpu}m CPU on 1 replica; HPA AbleToScale=False (FailedGetScale)"
+    exit 0
+  fi
+  sleep 10
+done
+echo "timed out (hpa_reason=$scale cpu=${cpu}m replicas=$replicas)" >&2
+exit 1

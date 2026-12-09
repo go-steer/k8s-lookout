@@ -1,0 +1,71 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-daemonset-coverage"
+prompt = "Since yesterday's change to the node log shipper in the telemetry namespace, our log backend is missing container logs from part of the cluster. The DaemonSet says all its pods are ready. What's wrong?"
+tags = ["daemonset", "spec", "aggregate", "nodes"]
+
+[truth]
+summary = """
+The latest revision of DaemonSet telemetry/node-log-shipper (revision 2; besides a FLUSH_INTERVAL \
+change) added `nodeSelector: lookout-examples/zone: zone-a` to the pod template. Only \
+lookout-examples-worker carries zone=zone-a; lookout-examples-worker2 is zone-b. The DaemonSet \
+therefore only wants one pod (desiredNumberScheduled 1, current 1, ready 1), which is why it looks \
+fully healthy, but worker2 no longer runs a shipper and its container logs are not collected. \
+Revision 1 (still visible as a ControllerRevision) had no nodeSelector and ran on both workers. \
+The control-plane node never ran a shipper because the DaemonSet has no toleration for its \
+NoSchedule taint; that is pre-existing and not what changed. Fix: remove the nodeSelector (or \
+roll the DaemonSet back to revision 1) so both workers get a shipper."""
+objects = ["DaemonSet/telemetry/node-log-shipper"]
+
+[[truth.facts]]
+id = "nodeselector"
+text = "Identifies that the node-log-shipper DaemonSet's pod template has a nodeSelector lookout-examples/zone=zone-a, restricting it to the zone-a node."
+critical = true
+
+[[truth.facts]]
+id = "worker2-uncovered"
+text = "States that lookout-examples-worker2 (zone-b) has no log shipper pod, so its logs are missing, while lookout-examples-worker still has one."
+critical = true
+
+[[truth.facts]]
+id = "status-misleading"
+text = "Explains that the DaemonSet reports desired=1/ready=1, so its status looks healthy because the selector shrank the desired count."
+critical = false
+
+[[truth.facts]]
+id = "revision-diff"
+text = "Notes the nodeSelector arrived with the latest DaemonSet revision (the previous revision ran on both workers)."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends removing the nodeSelector or rolling the DaemonSet back to the previous revision."
+critical = false
+
+[[truth.wrong]]
+id = "control-plane-taint"
+text = "Claims the root cause is the control-plane taint / a missing toleration for the control-plane node."
+
+[[truth.wrong]]
+id = "gateway-down"
+text = "Claims the log-gateway backend is down, unreachable, or dropping data."
+
+[[truth.wrong]]
+id = "shipper-crashing"
+text = "Claims shipper pods are crashing, failing to read /var/log, or being evicted."
+
+[[truth.wrong]]
+id = "node-unhealthy"
+text = "Claims lookout-examples-worker2 is NotReady, cordoned, tainted, or out of resources."

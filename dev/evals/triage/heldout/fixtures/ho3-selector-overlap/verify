@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=quotes
+kubectl -n "$NS" rollout status deploy/rates-api --timeout=120s
+kubectl -n "$NS" rollout status deploy/rates-exporter --timeout=180s
+kubectl -n "$NS" rollout status deploy/quote-web --timeout=180s
+
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  eps=$(kubectl -n "$NS" get endpointslices -l kubernetes.io/service-name=rates-api -o jsonpath='{range .items[*].endpoints[*]}{.conditions.ready}{"\n"}{end}' | grep -c true || true)
+  errs=0 oks=0
+  for pod in $(kubectl -n "$NS" get pods -l app=quote-web -o jsonpath='{.items[*].metadata.name}'); do
+    logs=$(kubectl -n "$NS" logs "$pod" --tail=40 2>/dev/null || true)
+    grep -q 'status=404' <<<"$logs" && errs=$((errs + 1))
+    grep -q 'request ok' <<<"$logs" && oks=$((oks + 1))
+  done
+  if (( eps == 4 && errs == 2 && oks == 2 )); then
+    echo "rates-api has 4 ready endpoints; both quote-web pods log a mix of 200s and 404s"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out (ready_endpoints=$eps pods_with_404=$errs pods_with_ok=$oks)" >&2
+exit 1

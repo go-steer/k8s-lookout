@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+# Healthy namespace with normal noise: a finished rollout (two
+# ReplicaSets), a completed migration Job, a CronJob with successful runs,
+# a PDB and an HPA sitting at its minimum.
+
+api() {
+  local tz=$1
+  cat <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payroll-api
+  namespace: payroll
+  labels:
+    app: payroll-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: payroll-api
+  template:
+    metadata:
+      labels:
+        app: payroll-api
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqlVl1v2kgUffevGM0KaRw5Bqo8JEholXbZEqlJEHhX220qa4rH9hR77J0ZQynyf997bSslCSlIBQkH5txz7ufcyLwstCVfTaE8UhiPmC18WJkLR7ZHRiaKZ0778NsH674tbt4Hk/mtRzKef4k4OeMjIPFD8U1aNnBdJ9ZFTlJrS98IvRaadKRvuRHTIJjNxX+VMHbKVZQJ7ZEg1YJHUiV4uGhMHOfu+nZCxkgs1FrqQvmJsIxez2YhHlGPUGSXS0FdZ3q/CA6AP9wsgsldiKeIH/jNG/Cz+znipbLsuQ0eIfhycAlIgM4nf978c4B8dh1Mw/YU8X2g/XsyX9zc373idneK4GHnh+NEIiZZkbBMrEXmkdwkHjk7W23ckUPgJb5ZzYGPEup/LaRiMd2t6vFuXVMSF5qsPLKGMMhq40srcsPAY7SzBoywoL6xOsY/GO19PO/l570o6E1HvdtRb/EvbYvuJ3mD6GxLjXkBIWtq0vg13jWPGt0bP9AdPOoHSnaNdzX1NYjIkrkeibPKpONAVwKDW2bcGDJlhwvfhdhlIMyFMTwRzIgshhzw7rjxCGicR3BohIo62LKIhEe+FNF2Dx5xiznD9vajKi8NawBQEYQz9xGIHD6yhVqYslBGMEQcAqTQoUIz+q5QVih7HmxLgZXkZZnJJbeyUH0UpKcYfxAqsSmYQ96g8oqhx677zPSHpXnu8yaWmfA3Gmre2v7ITlSE7ydBk579DEI+GsuS29Q34DM05e/U/TT4/IiRMcCglxjtg2xm0+9NX+Nsbr/TPTJ8aWErrVrOtiBvBgOP7Kix3FaGjggtVrR299lVYQncCZZrazbSpqydnqPMF4MLZBZaFxqJkScuKhWhfxgQ/Fg+lXoiQ/vrYV9zK0z/5DBKLlGrhN5uk9UHsaH76Xz4GUSRDE5hjC8v3hxThnnCS+pE4WWlNTTqFgP9a/FH02M5BGtR78q/ujomF3No5tPl+DIVEXDjzIJWaw1SR8MygutlerJQKi3yvkgXGcPt1s8F3CBLADwh6wY5pr+R4ONsQmDYwqokCa8S8aDab7tdtwbwYsLNADdTXZPhg6IvB/6VoQcXX8O8NvcW7r5+mXG5P/G/OPVHJv8n0/+yAs7xQe2254hg1iAkWLsGrjH4odtUNd7huJyoVHHRbFzsAVjUGESX9da4sx13lq5j9Boqd2CzM4br2CO4Z2FhTN2nCpk0kKxWgkeRHsMeQoN6tEOLmjbU7T8WIWxAgZSu8z/vrpvL')))"]
+        env:
+        - name: APP_NAME
+          value: payroll-api
+        - name: APP_VERSION
+          value: "6.4.0"
+        - name: PAYROLL_TIMEZONE
+          value: ${tz}
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          initialDelaySeconds: 5
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 20m
+            memory: 48Mi
+          limits:
+            memory: 128Mi
+EOF
+}
+
+kubectl apply --server-side -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: payroll
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payroll-api
+  namespace: payroll
+spec:
+  selector:
+    app: payroll-api
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: payroll-api
+  namespace: payroll
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: payroll-api
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: payroll-db-migrate-0042
+  namespace: payroll
+  labels:
+    app: payroll-db-migrate
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app: payroll-db-migrate
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: migrate
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptUE9rwyAUv+dTPISADhvoteChh8JgdAySy7aOEdZn6pKoqE0HId99mpSxjnlQ0ff7q3prXADjOQTVY5aF2rcg4kOBelDO6KLBQEm1LR/eH7f7HeFA0gxhmQ9ofZx99SCNAw9K/48rq91TmYA+1C5wqbTyJ8IKbzsVZzhhoCT4tyzLjiihMw3tcMCOQ+8bDnd37YVtMogLv4KroyQBUnwapakkYzuJcZjI7KHlMCQb7aVQAXtPGZtxIflMAQsfnEwXSvLnVd6v8mOV32/y/SYvX8hSQtH088QVa53SIQkFP8HsS4zzMSV74kDGeEwHAuPsbiKFiyLKUsZBdmd/EpU7I4vhUjCitDQ/XSjdJNHYp0gby1IIxZcuUZ97dHVAOjfNYX1tYQnSIVq6Xjz+YUYLH6a3HQb8TR9545eITFpEESNFh3ohj1lvOI5G462zbx/RrgQ=')))"]
+        env:
+        - name: TASK_NAME
+          value: migration-0042
+        - name: TASK_STEPS
+          value: lock-schema,add-column-pay_period_tz,backfill-pay_period_tz,unlock-schema
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 96Mi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: payslip-render
+  namespace: payroll
+spec:
+  schedule: "*/2 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: payslip-render
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: render
+            image: python:3.12-alpine
+            imagePullPolicy: IfNotPresent
+            command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptUE9rwyAUv+dTPISADhvoteChh8JgdAySy7aOEdZn6pKoqE0HId99mpSxjnlQ0ff7q3prXADjOQTVY5aF2rcg4kOBelDO6KLBQEm1LR/eH7f7HeFA0gxhmQ9ofZx99SCNAw9K/48rq91TmYA+1C5wqbTyJ8IKbzsVZzhhoCT4tyzLjiihMw3tcMCOQ+8bDnd37YVtMogLv4KroyQBUnwapakkYzuJcZjI7KHlMCQb7aVQAXtPGZtxIflMAQsfnEwXSvLnVd6v8mOV32/y/SYvX8hSQtH088QVa53SIQkFP8HsS4zzMSV74kDGeEwHAuPsbiKFiyLKUsZBdmd/EpU7I4vhUjCitDQ/XSjdJNHYp0gby1IIxZcuUZ97dHVAOjfNYX1tYQnSIVq6Xjz+YUYLH6a3HQb8TR9545eITFpEESNFh3ohj1lvOI5G462zbx/RrgQ=')))"]
+            env:
+            - name: TASK_NAME
+              value: payslip-render
+            - name: TASK_STEPS
+              value: fetch-pending,render-pdf,upload,notify
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 96Mi
+EOF
+
+api UTC | kubectl apply --server-side -f -
+kubectl -n payroll rollout status deploy/payroll-api --timeout=180s
+api Europe/London | kubectl apply --server-side -f -
+kubectl -n payroll rollout status deploy/payroll-api --timeout=180s
+
+kubectl -n payroll wait --for=condition=complete job/payroll-db-migrate-0042 --timeout=290s
+
+# Attach the HPA only once the current pods report metrics, so it never
+# records a missing-metrics warning during the rollout above.
+for _ in $(seq 1 36); do
+  n=$(kubectl -n payroll top pod -l app=payroll-api --no-headers 2>/dev/null | wc -l || true)
+  [[ "$n" == "2" ]] && break
+  sleep 5
+done
+kubectl apply --server-side -f - <<'EOF'
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: payroll-api
+  namespace: payroll
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: payroll-api
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 80
+EOF

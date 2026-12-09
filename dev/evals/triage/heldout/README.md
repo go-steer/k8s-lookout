@@ -46,4 +46,5 @@ The format is the core one plus `fixture = "fixtures/<name>"` in place of
 | set | where | status |
 | --- | --- | --- |
 | `ho-*` (12) | `../cases/` | **Seen.** Written for #896. Its first run found the gaps in epic #897, and lookout was then fixed against them, so the set moved to core. |
-| `ho2-*` (12) | here | **Held out.** Written blind after #897 was designed, by a session with no repo access at all. It got the case format, the cluster facts, and the names and faults of every earlier case so it could avoid them. |
+| `ho2-*` (12) | here (9), `../cases/` (3) | **Held out**, except `ho2-search-index`, `ho2-geo-api` and `ho2-reconciler`. Written blind after #897 was designed, by a session with no repo access at all. It got the case format, the cluster facts, and the names and faults of every earlier case so it could avoid them. Its first run found the gaps in epic #907; the three cases lookout was fixed against (#908, #909, #910) moved to core. |
+| `ho3-*` (12) | here | **Held out.** Written blind after #907 was designed, under the same rules as `ho2-*`, with at least three two-hop cases, two whose cause is visible only in a spec or metadata field, two whose answer needs more than three objects at once, a red herring and a no-fault control. |

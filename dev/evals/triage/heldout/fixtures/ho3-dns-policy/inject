@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+# kb-search is healthy. ticket-router revision 2 adds dnsPolicy: Default,
+# which gives its pods the node's resolver instead of cluster DNS.
+
+kubectl apply --server-side -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: support
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kb-search
+  namespace: support
+  labels:
+    app: kb-search
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: kb-search
+  template:
+    metadata:
+      labels:
+        app: kb-search
+    spec:
+      containers:
+      - name: search
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqlVl1v2kgUffevGM0KaRw5Bqo8JEholXbZEqlJEHhX220qa4rH9hR77J0ZQynyf997bSslCSlIBQkH5txz7ufcyLwstCVfTaE8UhiPmC18WJkLR7ZHRiaKZ0778NsH674tbt4Hk/mtRzKef4k4OeMjIPFD8U1aNnBdJ9ZFTlJrS98IvRaadKRvuRHTIJjNxX+VMHbKVZQJ7ZEg1YJHUiV4uGhMHOfu+nZCxkgs1FrqQvmJsIxez2YhHlGPUGSXS0FdZ3q/CA6AP9wsgsldiKeIH/jNG/Cz+znipbLsuQ0eIfhycAlIgM4nf978c4B8dh1Mw/YU8X2g/XsyX9zc373idneK4GHnh+NEIiZZkbBMrEXmkdwkHjk7W23ckUPgJb5ZzYGPEup/LaRiMd2t6vFuXVMSF5qsPLKGMMhq40srcsPAY7SzBoywoL6xOsY/GO19PO/l570o6E1HvdtRb/EvbYvuJ3mD6GxLjXkBIWtq0vg13jWPGt0bP9AdPOoHSnaNdzX1NYjIkrkeibPKpONAVwKDW2bcGDJlhwvfhdhlIMyFMTwRzIgshhzw7rjxCGicR3BohIo62LKIhEe+FNF2Dx5xiznD9vajKi8NawBQEYQz9xGIHD6yhVqYslBGMEQcAqTQoUIz+q5QVih7HmxLgZXkZZnJJbeyUH0UpKcYfxAqsSmYQ96g8oqhx677zPSHpXnu8yaWmfA3Gmre2v7ITlSE7ydBk579DEI+GsuS29Q34DM05e/U/TT4/IiRMcCglxjtg2xm0+9NX+Nsbr/TPTJ8aWErrVrOtiBvBgOP7Kix3FaGjggtVrR299lVYQncCZZrazbSpqydnqPMF4MLZBZaFxqJkScuKhWhfxgQ/Fg+lXoiQ/vrYV9zK0z/5DBKLlGrhN5uk9UHsaH76Xz4GUSRDE5hjC8v3hxThnnCS+pE4WWlNTTqFgP9a/FH02M5BGtR78q/ujomF3No5tPl+DIVEXDjzIJWaw1SR8MygutlerJQKi3yvkgXGcPt1s8F3CBLADwh6wY5pr+R4ONsQmDYwqokCa8S8aDab7tdtwbwYsLNADdTXZPhg6IvB/6VoQcXX8O8NvcW7r5+mXG5P/G/OPVHJv8n0/+yAs7xQe2254hg1iAkWLsGrjH4odtUNd7huJyoVHHRbFzsAVjUGESX9da4sx13lq5j9Boqd2CzM4br2CO4Z2FhTN2nCpk0kKxWgkeRHsMeQoN6tEOLmjbU7T8WIWxAgZSu8z/vrpvL')))"]
+        env:
+        - name: APP_NAME
+          value: kb-search
+        - name: APP_VERSION
+          value: "5.2.0"
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          initialDelaySeconds: 5
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kb-search
+  namespace: support
+spec:
+  selector:
+    app: kb-search
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+EOF
+kubectl -n support rollout status deploy/kb-search --timeout=180s
+
+router() {
+  local dns=$1 rules=$2
+  cat <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ticket-router
+  namespace: support
+  labels:
+    app: ticket-router
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ticket-router
+  template:
+    metadata:
+      labels:
+        app: ticket-router
+    spec:
+${dns}
+      containers:
+      - name: router
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqtVV1v2zYUfdevIAgYpTKHcNuXwoAevNaoA8SJESsbtmUQGOvKZiWRGknbHQz/911S8kcCd0C32g+kyPtx7rmHpKwbbRz5YrXqE237xOpFCa5P3MqAyKVa4lTW0CdrU1XymYMx2hy/DPy1Busi2YaxcqlEFbUDbwfWfc1vPqfjh2mfVKJ+zgW5EkNMyDP4Kh0bxHFUGF2TlXMNt2A2YEgX9GdhYZKms4c210SovAKEkB4Q+s15cImiu9F0TBIfGNRGGq34Ehyjo9ks81u0T+iikqAcjaPHh9sXpn/Qx9k8fRiPphlu0T+jXyej9EKwo9Uh4rqxDrHUGPPmDov8ZeQDF5UWjr12nt3f3mYHq2w+/nh/92nug7ynyEF6Mx3fP6bf9D6m7gzPA7zzAe7uP12q3y8f4SLMKMqhIJVesgo2UPVJbbHRV1flNh5GBH/w1RmBgSih/IuWihV0V+6T3WZPSaENKftkQ6Qi5ZZLB7VlmNv7OYtOXjAcKSn8hNHeb9e9+rqXp73JsDcd9ua/01ZUfFkHi863MVI5n8jZPQm4kl0Y9h5e8kR3OOyfKNkFdHvKDSaRDYv7SNfarpLUrMEXt6iEtWTCLkunK7FjIKvBWrEEZqEqkAPRbQdEGCY6Guc6+zxOg92ZTS6cJ+r5zY5aJ9za0iHVJd2/OVp4B9S0yjMDttHKAns3GMQX9lcoaDCMftTKoUavb0Et3QrZwjqxU4r5ZHH8yvXkiW14ubUtZAV8a7BHrS+SczzZvD1BzAmDIkkunCfG6ICHP2L4MPgwQKYncXs+M5QBNgcPYi6g1qolH9sujEMYXltUqkJ7xYVFjOwrQV+5gMSLEa+R7uQkeOAQmy6RyUG0XSFq4uO1NLvBQVStXNpF8/epCVvpVq/uJI6fukHOMHQrN73GIttzExNhiTn5+5/hgY0Tg4jmp4S8PX7Lwi/1yFuEg+svvc/rRQn7q2NPOijoFnro1ZFg6/1xS7zW2VlR5BrrjMkVhh94nnWZOe1Elegy7o7kAhr34h7mvlVjP/P1wAlRQBNMLsEpBPKb03CLJ4GeDhvwhc7h2+nQ9lI25A3fD+wR8HZ6Tpm0UmF4tQDWbh7eGL4UMoSNLzD5HdiDaVLQJ5ori966XDed2ZDs2pz+Ngp2eH3QU4ehugyQdQg71eBb005C8fEPw+vD5wTjElE4fPB2nTqHy719hdPCj0raMXIiomv0v9f836X1neV2aMZhkKiq/yfss7rhVHL7QFUADTs8xXH0D8ipyK4=')))"]
+        env:
+        - name: APP_NAME
+          value: ticket-router
+        - name: UPSTREAM_NAME
+          value: kb-search
+        - name: UPSTREAM_URL
+          value: http://kb-search/v1/search?q=password+reset
+        - name: ROUTING_RULES_VERSION
+          value: "${rules}"
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          initialDelaySeconds: 5
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+EOF
+}
+
+router "" 41 | kubectl apply --server-side -f -
+kubectl -n support rollout status deploy/ticket-router --timeout=180s
+
+router "      dnsPolicy: Default" 42 | kubectl apply --server-side -f -
+kubectl -n support rollout status deploy/ticket-router --timeout=180s

@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+# node-log-shipper revision 1 runs on both workers; revision 2 adds a
+# nodeSelector for zone-a, so the zone-b worker loses its shipper while the
+# DaemonSet still reports every desired pod ready.
+
+ds() {
+  local selector=$1 flush=$2
+  cat <<EOF
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-log-shipper
+  namespace: telemetry
+  labels:
+    app: node-log-shipper
+spec:
+  selector:
+    matchLabels:
+      app: node-log-shipper
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: node-log-shipper
+    spec:
+${selector}
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: shipper
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptkU2L2zAQhu/6FYPAIKeOk4W2B4MPC5t+HLKBJFDabgnaWHbUyJKRJnaW4P++kp0WAvFBI43n1bzzSNaNsQjGJYCyFkSOZycrzRUZQzoGdj1tvn/dLtbLBBSvXwsOE555fboTZ4lsHseEaFMIyENS6FZao9NKIKPPq6fF7vlxuaAJ0JM+atNpGpNCOLxT/WW1/vG4ftptV6FcmWpacRQdf8s+PXycex3xyhL8D6ZEK1QCtasSmEyOXZwR8J84o+X+Zgo0/WukZiW9HPv80vYUSmPhmEALUsOxSyWK2jHvPejQeVGgkTq0ZdgwGv2cRvU0KrbRtyxaZtHmFx2JpVU9VFy1jZUaQyN0PQy+8ssQ+mAvf6EXH/oXCpfBXU9T65vIhsUJlOrkDvnWnkQYLgxGpS7NdXxwB9k0woJDblHqyucD6DwsSRio47bYockD0JiUUokwyJygfRuB/EspodnvcmBQBgAevZIOC2kZnbXczny72d5o5FIL62j8JybivBcNwmqzsNbY8b6GO3fr0yuUtwb/xeF93K3ThuMhv9snGR3mwxoTPbjvDv4EgcrYdHwYJUTDPs9H6Bo+5PAwbG/cDEBFAa8c94dbE0PKt9J3yL0DX0v76g==')))"]
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: FORWARD_TO
+          value: log-gateway.telemetry.svc.cluster.local:5140
+        - name: FLUSH_INTERVAL
+          value: "${flush}"
+        volumeMounts:
+        - name: varlog
+          mountPath: /var/log
+          readOnly: true
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 96Mi
+      volumes:
+      - name: varlog
+        hostPath:
+          path: /var/log
+          type: Directory
+EOF
+}
+
+kubectl apply --server-side -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: telemetry
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-gateway
+  namespace: telemetry
+  labels:
+    app: log-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: log-gateway
+  template:
+    metadata:
+      labels:
+        app: log-gateway
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: gateway
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqlVl1v2kgUffevGM0KaRw5Bqo8JEholXbZEqlJEHhX220qa4rH9hR77J0ZQynyf997bSslCSlIBQkH5txz7ufcyLwstCVfTaE8UhiPmC18WJkLR7ZHRiaKZ0778NsH674tbt4Hk/mtRzKef4k4OeMjIPFD8U1aNnBdJ9ZFTlJrS98IvRaadKRvuRHTIJjNxX+VMHbKVZQJ7ZEg1YJHUiV4uGhMHOfu+nZCxkgs1FrqQvmJsIxez2YhHlGPUGSXS0FdZ3q/CA6AP9wsgsldiKeIH/jNG/Cz+znipbLsuQ0eIfhycAlIgM4nf978c4B8dh1Mw/YU8X2g/XsyX9zc373idneK4GHnh+NEIiZZkbBMrEXmkdwkHjk7W23ckUPgJb5ZzYGPEup/LaRiMd2t6vFuXVMSF5qsPLKGMMhq40srcsPAY7SzBoywoL6xOsY/GO19PO/l570o6E1HvdtRb/EvbYvuJ3mD6GxLjXkBIWtq0vg13jWPGt0bP9AdPOoHSnaNdzX1NYjIkrkeibPKpONAVwKDW2bcGDJlhwvfhdhlIMyFMTwRzIgshhzw7rjxCGicR3BohIo62LKIhEe+FNF2Dx5xiznD9vajKi8NawBQEYQz9xGIHD6yhVqYslBGMEQcAqTQoUIz+q5QVih7HmxLgZXkZZnJJbeyUH0UpKcYfxAqsSmYQ96g8oqhx677zPSHpXnu8yaWmfA3Gmre2v7ITlSE7ydBk579DEI+GsuS29Q34DM05e/U/TT4/IiRMcCglxjtg2xm0+9NX+Nsbr/TPTJ8aWErrVrOtiBvBgOP7Kix3FaGjggtVrR299lVYQncCZZrazbSpqydnqPMF4MLZBZaFxqJkScuKhWhfxgQ/Fg+lXoiQ/vrYV9zK0z/5DBKLlGrhN5uk9UHsaH76Xz4GUSRDE5hjC8v3hxThnnCS+pE4WWlNTTqFgP9a/FH02M5BGtR78q/ujomF3No5tPl+DIVEXDjzIJWaw1SR8MygutlerJQKi3yvkgXGcPt1s8F3CBLADwh6wY5pr+R4ONsQmDYwqokCa8S8aDab7tdtwbwYsLNADdTXZPhg6IvB/6VoQcXX8O8NvcW7r5+mXG5P/G/OPVHJv8n0/+yAs7xQe2254hg1iAkWLsGrjH4odtUNd7huJyoVHHRbFzsAVjUGESX9da4sx13lq5j9Boqd2CzM4br2CO4Z2FhTN2nCpk0kKxWgkeRHsMeQoN6tEOLmjbU7T8WIWxAgZSu8z/vrpvL')))"]
+        env:
+        - name: APP_NAME
+          value: log-gateway
+        - name: APP_VERSION
+          value: "1.8.2"
+        - name: PORT
+          value: "5140"
+        ports:
+        - name: ingest
+          containerPort: 5140
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: log-gateway
+  namespace: telemetry
+spec:
+  selector:
+    app: log-gateway
+  ports:
+  - name: ingest
+    port: 5140
+    targetPort: ingest
+EOF
+
+ds "" 10s | kubectl apply --server-side -f -
+kubectl -n telemetry rollout status ds/node-log-shipper --timeout=180s
+
+ds "      nodeSelector:
+        lookout-examples/zone: zone-a" 5s | kubectl apply --server-side -f -
+kubectl -n telemetry rollout status ds/node-log-shipper --timeout=180s
+kubectl -n telemetry rollout status deploy/log-gateway --timeout=180s

@@ -1,0 +1,66 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-hpa-target"
+prompt = "image-resizer in the gallery namespace is pinned at its CPU limit and the thumbnail backlog keeps growing. We set up autoscaling for it last week, so why is it still running a single replica?"
+tags = ["autoscaling", "spec", "two-hop"]
+
+[truth]
+summary = """
+HorizontalPodAutoscaler gallery/image-resizer has `scaleTargetRef: Deployment/resizer`, but no \
+Deployment named `resizer` exists; the workload is Deployment gallery/image-resizer. The HPA \
+controller cannot read the target's scale subresource, so the HPA reports AbleToScale=False with \
+reason FailedGetScale (`deployments/scale.apps "resizer" not found`), shows no current metric, and \
+emits FailedGetScale events. It never acts on image-resizer, which stays at its 1 replica while \
+its single pod runs at its 200m CPU limit (request 100m, about 200% of request, well above the 70% \
+target) and its logs report a growing thumbnails backlog. metrics-server is working (`kubectl top` \
+returns the pod's usage) and the HPA is nowhere near maxReplicas (6). Fix: point scaleTargetRef \
+at `image-resizer` (or recreate the HPA against the right Deployment); it will then scale out."""
+objects = ["HorizontalPodAutoscaler/gallery/image-resizer", "Deployment/gallery/image-resizer"]
+
+[[truth.facts]]
+id = "wrong-target"
+text = "Identifies that the HPA's scaleTargetRef points at a Deployment named 'resizer', which does not exist (the workload is 'image-resizer')."
+critical = true
+
+[[truth.facts]]
+id = "hpa-cannot-scale"
+text = "States that because of this the HPA cannot get the target's scale (AbleToScale false / FailedGetScale) and never scales image-resizer."
+critical = true
+
+[[truth.facts]]
+id = "cpu-pegged"
+text = "Notes the single image-resizer pod is running at its CPU limit (far above the HPA's 70% utilization target)."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends changing scaleTargetRef.name to image-resizer (or recreating the HPA against the correct Deployment)."
+critical = false
+
+[[truth.wrong]]
+id = "metrics-server"
+text = "Claims metrics-server or the resource metrics API is down or not reporting metrics for the pod."
+
+[[truth.wrong]]
+id = "max-replicas"
+text = "Claims the HPA is capped at maxReplicas or that maxReplicas is too low."
+
+[[truth.wrong]]
+id = "no-requests"
+text = "Claims the pod has no CPU request, so utilization cannot be computed."
+
+[[truth.wrong]]
+id = "cooldown"
+text = "Claims the HPA is just waiting out a stabilization window or cooldown and will scale on its own."

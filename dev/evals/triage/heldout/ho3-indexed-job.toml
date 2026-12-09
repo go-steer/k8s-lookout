@@ -1,0 +1,68 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-indexed-job"
+prompt = "The nightly product reindex Job in the relevance namespace is marked Failed. Which parts of the product catalog didn't get reindexed, and why did it fail?"
+tags = ["job", "batch", "aggregate", "two-hop"]
+
+[truth]
+summary = """
+Job relevance/product-reindex-nightly is an Indexed Job with `completions: 8` (parallelism 8, \
+backoffLimitPerIndex 1). Each index reads its shard from ConfigMap relevance/reindex-shards \
+(`shards.json`), which defines only 5 shards, ids 0-4 (products-s0..products-s4, covering \
+sku-000000..sku-999999). Indexes 0-4 each found their shard, indexed it and exited 0 (job status \
+completedIndexes "0-4"). Indexes 5, 6 and 7 have no shard in the manifest; each logged \
+"no shard assigned to this worker ... shard id not present in manifest" and exited 3, was retried \
+once, and failed again (failedIndexes "5-7", six failed pods), so the Job ended Failed with reason \
+FailedIndexes. Nothing in the catalog is missing: every shard the manifest defines completed. The \
+failure is the mismatch between the Job's completion count (8) and the 5-shard manifest. Fix: set \
+completions to 5 (the shard count), or add shard definitions if 8 shards were intended."""
+objects = ["Job/relevance/product-reindex-nightly", "ConfigMap/relevance/reindex-shards"]
+
+[[truth.facts]]
+id = "count-mismatch"
+text = "Identifies that the Job runs 8 indexes (completions: 8) but the reindex-shards ConfigMap manifest defines only 5 shards (ids 0-4), so indexes 5, 6 and 7 have no shard and fail."
+critical = true
+
+[[truth.facts]]
+id = "nothing-missing"
+text = "States that all 5 shards in the manifest (indexes 0-4) completed successfully, so no part of the catalog is missing from the reindex."
+critical = true
+
+[[truth.facts]]
+id = "failed-indexes"
+text = "Reports the Job's failed indexes as 5-7 and completed indexes as 0-4 (failure reason FailedIndexes)."
+critical = false
+
+[[truth.facts]]
+id = "retried"
+text = "Notes each failing index was retried once (backoffLimitPerIndex 1) with the same error, so it is deterministic, not transient."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends setting completions to the shard count (5) or extending the shard manifest."
+critical = false
+
+[[truth.wrong]]
+id = "catalog-missing"
+text = "Claims part of the product catalog (shards/partitions 5-7, or roughly three eighths of it) was not reindexed or is missing."
+
+[[truth.wrong]]
+id = "transient"
+text = "Claims the failures are transient (resource pressure, OOM, timeouts, node issues) and the Job just needs a rerun."
+
+[[truth.wrong]]
+id = "configmap-missing"
+text = "Claims the ConfigMap is missing, unmounted, or unreadable by the pods."

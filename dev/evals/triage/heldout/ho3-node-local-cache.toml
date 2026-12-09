@@ -1,0 +1,73 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-node-local-cache"
+prompt = "About half of the fare-search pods in the travel namespace keep logging timeouts calling fare-cache, while the other half are fine. Same image, same config, nothing was deployed today. What's going on?"
+tags = ["network", "service", "aggregate"]
+
+[truth]
+summary = """
+The Service travel/fare-cache sets `internalTrafficPolicy: Local`, so kube-proxy only routes \
+traffic from a node to fare-cache endpoints on that same node. fare-cache has a single replica, \
+pinned by `nodeSelector lookout-examples/zone: zone-a` to lookout-examples-worker. fare-search \
+runs 4 replicas spread two per worker (topologySpreadConstraints on hostname). The two \
+fare-search pods on lookout-examples-worker reach the cache fine; the two on \
+lookout-examples-worker2 have no node-local endpoint, so their connections to the ClusterIP are \
+dropped and every request logs "timed out after 2s". The split is exactly by node, not by pod \
+health, image, or config. Fix: remove `internalTrafficPolicy: Local` (default Cluster), or run a \
+fare-cache replica on every node that runs clients (e.g. a DaemonSet or more replicas spread \
+across nodes). All pods stay Running and Ready throughout because their readiness checks are \
+local."""
+objects = ["Service/travel/fare-cache", "Deployment/travel/fare-search", "Deployment/travel/fare-cache"]
+
+[[truth.facts]]
+id = "itp-local"
+text = "Identifies that the fare-cache Service has internalTrafficPolicy: Local (node-local routing only) as the cause."
+critical = true
+
+[[truth.facts]]
+id = "node-split"
+text = "States that the failing fare-search pods are the ones on lookout-examples-worker2 (the node with no fare-cache pod), while the ones on lookout-examples-worker (where the single fare-cache pod runs) succeed."
+critical = true
+
+[[truth.facts]]
+id = "single-replica-pinned"
+text = "Notes that fare-cache has a single replica pinned to the zone-a node (lookout-examples-worker) by its nodeSelector."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends switching the Service back to internalTrafficPolicy: Cluster, or running fare-cache endpoints on every node that hosts fare-search."
+critical = false
+
+[[truth.facts]]
+id = "pods-ready"
+text = "Notes that all fare-search and fare-cache pods are Running and Ready, so the problem is routing, not pod health."
+critical = false
+
+[[truth.wrong]]
+id = "cache-overloaded"
+text = "Claims fare-cache is overloaded, slow, or under-provisioned and needs more CPU/memory or a longer client timeout."
+
+[[truth.wrong]]
+id = "node-broken"
+text = "Claims lookout-examples-worker2's node networking, CNI, or kube-proxy is broken or unhealthy."
+
+[[truth.wrong]]
+id = "netpol"
+text = "Claims a NetworkPolicy is blocking traffic from some fare-search pods to fare-cache."
+
+[[truth.wrong]]
+id = "dns"
+text = "Claims DNS resolution of fare-cache is failing for the affected pods."

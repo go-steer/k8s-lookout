@@ -1,0 +1,67 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-dns-policy"
+prompt = "Since this morning's deploy, ticket-router in the support namespace can't reach kb-search: every lookup fails. kb-search itself looks fine. What broke?"
+tags = ["network", "dns", "spec", "rollout"]
+
+[truth]
+summary = """
+The latest revision of Deployment support/ticket-router added `dnsPolicy: Default` to the pod \
+template (alongside a ROUTING_RULES_VERSION bump from 41 to 42). Despite its name, `Default` is \
+not the default policy (that is `ClusterFirst`): it makes the pod inherit the node's resolver \
+configuration, so the pods' /etc/resolv.conf points at the node's upstream DNS with the node's \
+search domains and no `*.svc.cluster.local` search path or cluster DNS server. The router calls \
+`http://kb-search/...`, which cannot resolve, so every request logs \
+`dns lookup failed: Name does not resolve`. kb-search's two pods are Ready and its Service has \
+endpoints; the previous ReplicaSet (revision 1, no dnsPolicy override) worked. The router pods \
+stay Running and Ready because their readiness probe is local. Fix: remove `dnsPolicy: Default` \
+(use ClusterFirst) or roll back to the previous revision."""
+objects = ["Deployment/support/ticket-router"]
+
+[[truth.facts]]
+id = "dnspolicy-default"
+text = "Identifies that the ticket-router pod template sets dnsPolicy: Default, which uses the node's resolver instead of cluster DNS (ClusterFirst), so Service names like kb-search do not resolve."
+critical = true
+
+[[truth.facts]]
+id = "object-revision"
+text = "Ties the failure to the latest ticket-router Deployment revision (this morning's rollout), whose pods log DNS lookup failures for kb-search."
+critical = true
+
+[[truth.facts]]
+id = "kb-search-healthy"
+text = "Confirms kb-search pods are Ready and its Service has endpoints, so the dependency itself is healthy."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends removing the dnsPolicy override (ClusterFirst) or rolling back ticket-router to the previous revision."
+critical = false
+
+[[truth.wrong]]
+id = "coredns-down"
+text = "Claims CoreDNS / cluster DNS is down, unhealthy, or misconfigured."
+
+[[truth.wrong]]
+id = "kb-search-broken"
+text = "Claims kb-search is unhealthy, has no endpoints, or that its Service selector or ports are wrong."
+
+[[truth.wrong]]
+id = "netpol"
+text = "Claims a NetworkPolicy is blocking ticket-router from reaching kb-search or DNS."
+
+[[truth.wrong]]
+id = "routing-rules"
+text = "Claims the ROUTING_RULES_VERSION change is the cause."
