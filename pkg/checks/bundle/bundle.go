@@ -169,6 +169,7 @@ func New(deps Deps) checks.Command {
 			{Name: "neighbors", Doc: "on radius.healthy: how many neighbors were judged healthy and folded into it"},
 			{Name: "kinds", Doc: "on radius.healthy: the folded neighbors by kind, as Kind:count pairs"},
 			{Name: "reasons", Doc: "on event.normal_summary: the Normal reason families folded into it, sorted"},
+			{Name: "env_shadows", Doc: "on spec.container: each variable the container sets more than once, as NAME(<winner> over <hidden>+<hidden>) — e.g. DB_HOST(env over ConfigMap/app-config): the env entry is what the process sees, and editing the ConfigMap changes nothing. The kubelet applies envFrom sources in order, then env entries in order, each over everything before it, so an env entry beats every envFrom key, a later envFrom source beats an earlier one, and of duplicate env entries the last wins (env over earlier env). envFrom keys come from the ConfigMaps and Secrets the List pass read, with the source's prefix applied; a source whose List was refused (skipped= on the head) adds nothing. Names only, never values. First 8, then +N more; omitted when every variable is set once"},
 			{Name: "live_requests", Doc: "on a controller's spec.container: the container's requests on its live Pods, in requests' k=v form (none when empty), when they differ from the template's — after the apiserver's copy of a limit into an unset request, which is not a difference; omitted when they match"},
 			{Name: "live_limits", Doc: "on a controller's spec.container: the container's limits on its live Pods, as live_requests is for requests — e.g. memory=96Mi under a template that sets no limit"},
 			{Name: "live_source", Doc: "beside live_requests/live_limits: LimitRange/<name> when the LimitRanger admission plugin recorded defaulting them (the Pod's kubernetes.io/limit-ranger annotation), a bare LimitRange when the namespace's LimitRanges could not be read (skipped= names them) or none matches any longer; omitted when something else changed them (a mutating webhook, or a rollout still replacing pods — rollout.revision says whether resources changed)"},
@@ -208,7 +209,7 @@ func composedOutput() []checks.OutputField {
 		// Declared by the bundle itself with a doc covering its own
 		// use beside the composed section's (#881, #885).
 		"via": true, "service_account": true, "age": true, "kinds": true,
-		"sa_grants": true, "sa_missing": true, "resource": true,
+		"sa_grants": true, "sa_missing": true, "resource": true, "env_shadows": true,
 		"neighbors": true, "reasons": true, "revision": true, "current": true,
 		"images": true, "changed": true, "observed": true, "skipped": true,
 		memory.DetailTriageStatus: true, memory.DetailTriageRootCause: true,
@@ -460,6 +461,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		}
 		specFs = withServiceAccountGrants(specFs, wl, obj, cluster, refusedServiceAccounts(logFs))
 		specFs = withLiveResources(specFs, obj, pods, limitRanges)
+		specFs = withEnvShadows(specFs, wl, obj, cluster)
 		if err := out(sectionSpec, specFs); err != nil {
 			return 0, err
 		}

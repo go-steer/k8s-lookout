@@ -415,6 +415,27 @@ func TestSanitizeFinding_StructuralKeysSurvive(t *testing.T) {
 	}
 }
 
+// env_shadows (#910) carries variable names and the ConfigMap/Secret
+// that sets each — names the env= and env_from= details already show,
+// never a value. Credential-shaped variable NAMES must survive the
+// Writer's pass, or the field cannot say which source sets
+// DB_PASSWORD; a value smuggled into it is still masked by shape.
+func TestSanitizeFinding_EnvShadowsNamesSurvive(t *testing.T) {
+	for _, v := range []string{
+		"DB_PASSWORD(env over Secret/db-credentials)",
+		"API_TOKEN(env over earlier env+ConfigMap/app-config),SIGNING_KEY(Secret/signing-v2 over Secret/signing-v1)",
+	} {
+		f := SanitizeFinding(Finding{Kind: "spec.container", Details: []Field{{Key: "env_shadows", Value: v}}})
+		if got := f.Details[0].Value; got != v {
+			t.Errorf("env_shadows=%q was rewritten to %q", v, got)
+		}
+	}
+	f := SanitizeFinding(Finding{Kind: "spec.container", Details: []Field{{Key: "env_shadows", Value: "TOKEN(env over ghp_abcdefghijklmnopqrstuvwxyz0123456789)"}}})
+	if strings.Contains(f.Details[0].Value, "ghp_") {
+		t.Errorf("token shape survived in env_shadows: %q", f.Details[0].Value)
+	}
+}
+
 // The allowlist is by exact key, not by word: a detail that really
 // does name credential material must still be redacted even if its
 // key ends in _key.

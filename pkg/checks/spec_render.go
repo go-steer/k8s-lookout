@@ -312,6 +312,7 @@ func containerDetails(c map[string]any, init bool) []emit.Field {
 	add("readiness", probeSummary(subMap(c, "readinessProbe")))
 	add("env", envSummary(subSlice(c, "env")))
 	add("env_from", envFromSummary(subSlice(c, "envFrom")))
+	add("env_shadows", envShadowsOf(c))
 	add("mounts", mountsSummary(subSlice(c, "volumeMounts")))
 	return out
 }

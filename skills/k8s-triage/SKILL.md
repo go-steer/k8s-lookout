@@ -186,6 +186,17 @@ memory, not the container); a probe kill has `killed_by=liveness|startup`,
 parentheses), `startup_probe=none|<budget>` and `ran=` (the last run's
 length), with the probe's failure output as the message.
 
+When a container names the same variable more than once, the
+`spec.container` line says which source the process actually sees:
+`env_shadows=DB_HOST(env over ConfigMap/app-config)`. An explicit `env`
+entry beats every `envFrom` key, a later `envFrom` source beats an
+earlier one, and of duplicate `env` entries the last wins (`env over
+earlier env`). So with `env over ConfigMap/…`, editing the ConfigMap
+changes nothing: fix or drop the `env` entry. The bundle resolves the
+`envFrom` keys from the ConfigMaps and Secrets it read (prefix applied;
+names only, never values); `triage spec` alone reports only duplicate
+`env` entries.
+
 **The default bundle is compact; `--verbose` (MCP `verbose=true`) is the
 full listing.** Routine Normal events (Scheduled, Pulled, Created,
 Started, …) fold into one `event.normal_summary` per object with the
