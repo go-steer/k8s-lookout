@@ -274,6 +274,21 @@ lookout state edges --workload=Deployment/prod/api --format=json
   intermittent, not down — the cause is whatever makes the readiness
   endpoint fail some of the time, and `readiness=` is one sample, not the
   state.
+- `pod.terminating` means a deleted pod outlived its grace period by more
+  than a minute, whatever its phase reads (a pod held after its containers
+  exit reads Succeeded or Failed). `finalizers=` names what still holds it,
+  raw — each is removed by the controller that owns it, and a force delete
+  does not remove it; `running=0/N` says every container has exited, so the
+  kubelet is done; `running` above 0 means containers are still up past the
+  grace period; `node_ready=False|Unknown|missing` means that node's kubelet
+  cannot confirm the deletion at all. A StatefulSet's `workload.rollout`
+  names such pods in `terminating_pods=`: the controller recreates an
+  ordinal only once its old pod object is gone. Any object being deleted —
+  a bundle target's `spec.resource`, a radius neighbor such as the PVC a pod
+  mounts, a `triage list` row — carries the same `deleting_for=` and
+  `finalizers=`; a Namespace stuck Terminating names its remaining content
+  in `NamespaceContentRemaining` / `NamespaceFinalizersRemaining`
+  `spec.condition` lines (`triage spec Namespace/<name>`).
 - Exit codes: `0` = data (including zero findings), `1` = runtime error
   (diagnostics on stderr only — stdout stays pure payload), `2` = usage
   error (bad flag/argument; fix the invocation, don't retry).

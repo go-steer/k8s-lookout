@@ -71,6 +71,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `pod.notready` | warning | a container in a Running pod has been not-ready past the --pending-age grace, or at any age when the pod had been Ready and a fresh readiness failure took it down (event=Unhealthy) |
 | `pod.probe_flap` | warning | a Running container's readiness keeps failing and recovering — flapping, not down: its readiness failures recur within the last 15m without holding it down, its Ready condition changed within the last 3m45s, and it has not restarted since they began. The read-path counterpart of degradation.probe_flap; status alone reads such a pod as down on half the polls and healthy on the other half. Not held back by --pending-age |
 | `pod.failed` | warning | the pod reached phase Failed |
+| `pod.terminating` | warning | the pod was deleted and still exists more than 1m past its deletionTimestamp (the end of its grace period), whatever its phase reads: what holds it — the finalizers still set (finalizers=, raw names), whether its containers have all exited, which leaves only the finalizers or the kubelet's confirmation (running=0/N), or are still running past the grace period, and its node when that is not Ready or gone (node_ready=). Replaces any other pod.* finding for the pod |
 | `pod.pending` | critical, warning | the pod has been Pending longer than --pending-age with no container-level diagnosis, or at any age when a fresh Warning event says it is failing rather than starting (event=); critical when the scheduler has declared it Unschedulable, which is a capacity or constraint problem rather than latency — then placement= says which of the pod's own terms the current Nodes fail |
 | `workload.replicafailure` | critical | the controller cannot create pods at all (quota, PodSecurity, admission) — no pod exists to diagnose |
 | `workload.stalled` | critical | a Deployment's Progressing condition is False: the rollout has given up |
@@ -144,6 +145,8 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `images` | on rollout.revision: the revision's container images, in container order |
 | `changed` | on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account, and placement: node_selector, node_affinity, tolerations, topology_spread, pod_affinity, pod_anti_affinity), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values |
 | `age` | on a delta finding: how long the abnormal state has persisted; on rollout.revision: time since the ReplicaSet was created |
+| `deleting_for` | on an object being deleted (metadata.deletionTimestamp set) — the target's spec.resource, a radius neighbor (never folded into radius.healthy while deleting), a delta pod.terminating — how long ago the deletion took effect; for a Pod the timestamp is the end of its grace period, so this is how long past it the pod has outlived (0s while inside it) |
+| `finalizers` | beside deleting_for=: the metadata.finalizers still on the object, raw names comma-joined (first 5 then +N more) — it stays until the controller that owns each removes it, which a force delete does not do; omitted when none remain |
 | `triage_status` | triage state from the matched record (investigating\|triaged\|actioned\|escalated) — present only with --store on merged findings |
 | `triage_root_cause` | the incident agent's root-cause hypothesis, from the matched triage-status record |
 | `triage_action` | the incident agent's paper trail (PRs opened, escalations), from the matched triage-status record |
@@ -181,7 +184,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `external_name` | ExternalName service target |
 | `session_affinity` | service session affinity, only when not None |
 | `keys` | ConfigMap/Secret data KEYS with byte sizes — values are never rendered |
-| `condition` | abnormal status condition as Type=Status |
+| `condition` | abnormal status condition as Type=Status (for a type naming a problem — Pressure, Unavailable, Failure, Remaining — True is the abnormal state) |
 | `since` | the condition's lastTransitionTime |
 | `spec` | kinds without a dedicated renderer, and Node: sanitized spec flattened to path=value pairs |
 | `kubelet` | Node: kubelet version |
@@ -203,6 +206,9 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `last_flip` | on pod.probe_flap: how long ago the pod's Ready condition last changed |
 | `probe_failures` | on pod.probe_flap: readiness failures the kubelet's Unhealthy events recorded — a floor, since the kubelet's event spam filter stops counting after a burst of 25 |
 | `period_seconds` | the probe's periodSeconds (default 10); on pod.probe_flap, the readiness probe whose failures were counted |
+| `running` | on pod.terminating: N/M — how many of the pod's M containers (sidecars included) the kubelet last reported running. 0/M: every container has exited, so the kubelet is done and only the finalizers or its final confirmation remain; above 0: containers still running past the grace period |
+| `node_ready` | on pod.terminating, when the Nodes were read: the node's Ready condition when it is not True (False, Unknown), or missing when the Node object no longer exists — that kubelet cannot confirm the deletion, and running= is only its last report |
+| `terminating_pods` | on a StatefulSet's workload.rollout: its pods that are stuck in deletion (each also a pod.terminating finding), first 3 then +N more — the controller creates an ordinal's replacement only after the old pod object is gone |
 | `desired` | desired replica/scheduled count from spec |
 | `ready` | ready count from status |
 | `updated` | updated-to-current-revision count from status |

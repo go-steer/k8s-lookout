@@ -102,6 +102,7 @@ func kccObj(gv schema.GroupVersion, kind, ns, name string, gen, obsGen int64, re
 	}}
 	if delTS != nil {
 		u.Object["metadata"].(map[string]any)["deletionTimestamp"] = delTS.Format(time.RFC3339)
+		u.Object["metadata"].(map[string]any)["finalizers"] = []any{"cnrm.cloud.google.com/finalizer"}
 	}
 	status := map[string]any{}
 	if obsGen > 0 {
@@ -177,6 +178,7 @@ func TestKCCDetectsFailureModes(t *testing.T) {
 		"condition_reason=ManagementConflict",
 		"kind=kcc.not_ready severity=warning namespace=prod kind_of_object=StorageBucket name=nonempty-bucket reason=DeletionBlocked",
 		"condition_reason=DeleteFailed",
+		"finalizers=cnrm.cloud.google.com/finalizer",
 		"kind=kcc.not_ready severity=info namespace=prod kind_of_object=SQLInstance name=replica-db reason=ReconcileStalled",
 		"observed_generation=2 generation=5",
 		"scanned=5 findings=5",

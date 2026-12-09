@@ -55,6 +55,11 @@ type scanner struct {
 
 	findings []emit.Finding
 
+	// terminatingPods are the StatefulSet pods checkTerminating found
+	// stuck in deletion, by namespace/StatefulSet, for the
+	// StatefulSet's workload.rollout finding (terminating.go).
+	terminatingPods map[string][]string
+
 	// Event evidence (evidence.go). deferEvidence makes checkPod set
 	// aside, in deferred, the pods whose verdict may turn on their
 	// events; evidence is what the Events read found (nil: no read).
@@ -177,6 +182,7 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 			s.deferred = s.deferred[:0]
 			s.young = 0
 			clear(occupancy)
+			clear(s.terminatingPods)
 		}, func(p *corev1.Pod) {
 			podScanned++
 			if s.classes[classPods] {
@@ -206,6 +212,7 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 		if err != nil {
 			s.findings = s.findings[:findingsBase]
 			s.deferred, s.young = nil, 0
+			clear(s.terminatingPods)
 			var parts []string
 			if s.classes[classPods] {
 				parts = append(parts, PartPods)
@@ -327,6 +334,11 @@ func (s *scanner) scan(ctx context.Context) (int, []emit.Finding, error) {
 	// nodes class read.
 	if err := s.explainPlacements(ctx); err != nil {
 		return 0, nil, err
+	}
+	// Pods stuck in deletion: whether their node can still confirm it
+	// (terminating.go), from the Nodes the nodes class read.
+	if s.nodesRead {
+		annotateTerminatingNodes(s.findings, s.nodes)
 	}
 
 	return scanned, s.findings, nil

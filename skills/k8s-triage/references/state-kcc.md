@@ -50,6 +50,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `observed_generation` | status.observedGeneration last reconciled by Config Connector |
 | `generation` | metadata.generation of the object |
 | `age` | how long the object has been terminating (DeletionBlocked) or existed |
+| `finalizers` | on an object being deleted: the metadata.finalizers still holding it, raw names comma-joined (first 5 then +N more) — cnrm.cloud.google.com/finalizer is Config Connector's own, waiting on the GCP delete; omitted when none remain |
 | `unavailable` | summary-line note when Config Connector CRDs are not installed (kcc-not-installed) |
 | `resource` | read.unavailable: the resource that could not be read, as resource[.group] |
 

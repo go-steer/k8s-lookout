@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -62,6 +63,9 @@ func init() {
 type SpecDeps struct {
 	Typed   func(ctx context.Context) (kubernetes.Interface, error)
 	Dynamic func(ctx context.Context) (dynamic.Interface, error)
+	// Now is the clock deleting_for= is measured on. Nil means
+	// time.Now.
+	Now func() time.Time
 }
 
 // specKind is one kind `triage spec` fetches through a typed client,
@@ -210,6 +214,8 @@ func SpecCommand(deps SpecDeps) Command {
 			{Name: "labels", Doc: "resource labels as sorted k=v pairs"},
 			{Name: "owner", Doc: "controlling owner as Kind/name"},
 			{Name: "phase", Doc: "status.phase, only when abnormal for the kind (zero nominal state)"},
+			{Name: DetailDeletingFor, Doc: "on an object being deleted (metadata.deletionTimestamp set): how long ago the deletion took effect — for a Pod the timestamp is the end of its grace period, so this is how long past it the pod has outlived, 0s while still inside it; omitted when the object is not being deleted"},
+			{Name: DetailFinalizers, Doc: "beside deleting_for=: the metadata.finalizers still on the object, raw names comma-joined (first 5 then +N more) — the object stays until each is removed by the controller that owns it, which a force delete does not do; omitted when none remain. A terminating Namespace's remaining content is in its NamespaceContentRemaining and NamespaceFinalizersRemaining spec.condition lines"},
 			{Name: "node", Doc: "node the pod is scheduled on"},
 			{Name: "service_account", Doc: "pod's service account (a Pod's spec.resource, a controller's spec.pod_template)"},
 			{Name: "volumes", Doc: "pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template"},
@@ -241,7 +247,7 @@ func SpecCommand(deps SpecDeps) Command {
 			{Name: "external_name", Doc: "ExternalName service target"},
 			{Name: "session_affinity", Doc: "service session affinity, only when not None"},
 			{Name: "keys", Doc: "ConfigMap/Secret data KEYS with byte sizes — values are never rendered"},
-			{Name: "condition", Doc: "abnormal status condition as Type=Status"},
+			{Name: "condition", Doc: "abnormal status condition as Type=Status (for a type naming a problem — Pressure, Unavailable, Failure, Remaining — True is the abnormal state)"},
 			{Name: "since", Doc: "the condition's lastTransitionTime"},
 			{Name: "spec", Doc: "kinds without a dedicated renderer, and Node: sanitized spec flattened to path=value pairs"},
 			{Name: "kubelet", Doc: "Node: kubelet version"},
@@ -269,12 +275,18 @@ func SpecCommand(deps SpecDeps) Command {
 // sanitizer's Secret masking); obj is a typed API object or an
 // unstructured map.
 func SpecFindings(kind, namespace, name string, obj any) ([]emit.Finding, error) {
+	return SpecFindingsAt(time.Now(), kind, namespace, name, obj)
+}
+
+// SpecFindingsAt is SpecFindings on a given clock: an object being
+// deleted carries deleting_for= measured from now (#908).
+func SpecFindingsAt(now time.Time, kind, namespace, name string, obj any) ([]emit.Finding, error) {
 	u, err := toUnstructured(obj)
 	if err != nil {
 		return nil, err
 	}
 	u["kind"] = kind
-	t := specTarget{kindToken: kind, typed: lookupSpecKind(kind), namespace: namespace, name: name}
+	t := specTarget{kindToken: kind, typed: lookupSpecKind(kind), namespace: namespace, name: name, now: now}
 	return specFindings(kind, t, emit.SanitizeUnstructured(u)), nil
 }
 
@@ -287,6 +299,9 @@ type specTarget struct {
 	// hasNamespace records whether the reference carried an
 	// explicit namespace segment (Kind/ns/name form).
 	hasNamespace bool
+	// now is the clock deleting_for= is measured on; zero means
+	// time.Now.
+	now time.Time
 }
 
 func runSpec(ctx context.Context, deps SpecDeps, inv emit.Invocation) (int, error) {
@@ -306,6 +321,9 @@ func runSpec(ctx context.Context, deps SpecDeps, inv emit.Invocation) (int, erro
 			return 0, emitErr
 		}
 		return 0, err
+	}
+	if deps.Now != nil {
+		target.now = deps.Now()
 	}
 	sanitized := emit.SanitizeUnstructured(u)
 	if err := renderSpec(inv.Out, kind, target, sanitized); err != nil {

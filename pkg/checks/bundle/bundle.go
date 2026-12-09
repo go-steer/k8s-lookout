@@ -179,6 +179,8 @@ func New(deps Deps) checks.Command {
 			{Name: "images", Doc: "on rollout.revision: the revision's container images, in container order"},
 			{Name: "changed", Doc: "on rollout.revision: pod-template fields that differ from the revision listed after it, as rendered by the spec section — pod-level fields bare (volumes, image_pull_secrets, service_account, and placement: node_selector, node_affinity, tolerations, topology_spread, pod_affinity, pod_anti_affinity), container fields as container:field (image, command, args, env, resources, …), an added or removed container as +name / -name; names only, never values"},
 			{Name: "age", Doc: "on a delta finding: how long the abnormal state has persisted; on rollout.revision: time since the ReplicaSet was created"},
+			{Name: checks.DetailDeletingFor, Doc: "on an object being deleted (metadata.deletionTimestamp set) — the target's spec.resource, a radius neighbor (never folded into radius.healthy while deleting), a delta pod.terminating — how long ago the deletion took effect; for a Pod the timestamp is the end of its grace period, so this is how long past it the pod has outlived (0s while inside it)"},
+			{Name: checks.DetailFinalizers, Doc: "beside deleting_for=: the metadata.finalizers still on the object, raw names comma-joined (first 5 then +N more) — it stays until the controller that owns each removes it, which a force delete does not do; omitted when none remain"},
 			{Name: memory.DetailTriageStatus, Doc: "triage state from the matched §9.4 record (investigating|triaged|actioned|escalated) — present only with --store on merged findings"},
 			{Name: memory.DetailTriageRootCause, Doc: "the incident agent's root-cause hypothesis, from the matched triage-status record"},
 			{Name: memory.DetailTriageAction, Doc: "the incident agent's paper trail (PRs opened, escalations), from the matched triage-status record"},
@@ -212,6 +214,7 @@ func composedOutput() []checks.OutputField {
 		"sa_grants": true, "sa_missing": true, "resource": true, "env_shadows": true,
 		"neighbors": true, "reasons": true, "revision": true, "current": true,
 		"images": true, "changed": true, "observed": true, "skipped": true,
+		checks.DetailDeletingFor: true, checks.DetailFinalizers: true,
 		memory.DetailTriageStatus: true, memory.DetailTriageRootCause: true,
 		memory.DetailTriageAction: true, memory.DetailTriageSession: true,
 		memory.DetailTriageAge: true,
@@ -372,6 +375,9 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	// defaulted its resources: they name the source of a limit the
 	// template never set (#899).
 	limitRanges, limitRangeErr := bundleLimitRanges(ctx, client, wl.Namespace, pods)
+	// The claims the pods mount, which the List pass does not read: a
+	// claim's existence and its deletion (deletion.go, #908).
+	claims, claimErr := bundleClaims(ctx, client, wl.Namespace, pods)
 
 	// Head: what this bundle is about and how to read it.
 	head := emit.Finding{
@@ -420,6 +426,16 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 			refused = append(refused, r.String())
 		}
 	}
+	if claimErr != nil {
+		if note == "" {
+			note = skippedClaims
+		} else {
+			note += "," + skippedClaims
+		}
+		if r, ok := checks.ForbiddenRefusal(claimErr); ok {
+			refused = append(refused, r.String())
+		}
+	}
 	if note != "" {
 		head.Details = append(head.Details, emit.Field{Key: "skipped", Value: note})
 	}
@@ -455,7 +471,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 
 	// spec: the sanitized target object, straight from the List pass.
 	if obj := cluster.WorkloadObject(wl); obj != nil {
-		specFs, err := checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, obj)
+		specFs, err := checks.SpecFindingsAt(deps.now(), wl.Kind, wl.Namespace, wl.Name, obj)
 		if err != nil {
 			return 0, err
 		}
@@ -512,6 +528,9 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		return 0, err
 	}
 	radiusFs := withDependencyRelations(radiusFindings(cluster.Snapshot(), id, depth), cluster.Snapshot(), refs)
+	objIdx := objectIndex(cluster.Objects())
+	addClaims(objIdx, claims)
+	radiusFs = withDeletions(withClaims(radiusFs, objIdx, claimErr == nil), objIdx, deps.now())
 	if !verbose {
 		flagged := map[objKey]bool{}
 		for _, fs := range [][]emit.Finding{deltaFs, edgeFs} {
@@ -519,7 +538,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 				flagged[findingKey(f)] = true
 			}
 		}
-		radiusFs = foldHealthyNeighbors(radiusFs, wl, objectIndex(cluster.Objects()), flagged)
+		radiusFs = foldHealthyNeighbors(radiusFs, wl, objIdx, flagged)
 	}
 	if err := out(sectionRadius, radiusFs); err != nil {
 		return 0, err

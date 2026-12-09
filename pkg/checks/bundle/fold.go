@@ -344,7 +344,15 @@ func objectIndex(objs []any) map[objKey]any {
 //     has observed its latest spec and every desired replica is ready
 //     (and, where the status says so, updated and available).
 //   - Job: completed, or running with no failed pod.
+//
+// An object being deleted is never healthy here, whatever its status:
+// a claim Bound while its deletion waits on kubernetes.io/pvc-
+// protection is the neighbor a stuck replacement pod hinges on
+// (deletion.go, #908).
 func healthyObject(obj any) bool {
+	if deleting(obj) {
+		return false
+	}
 	switch o := obj.(type) {
 	case *corev1.ConfigMap, *corev1.Secret, *corev1.Service:
 		return true

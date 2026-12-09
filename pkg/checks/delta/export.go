@@ -106,9 +106,11 @@ type Objects struct {
 	// without them it judges from status alone, as it always did.
 	Events []corev1.Event
 	// PlacementNodes are the cluster's Nodes, read only to explain an
-	// Unschedulable pod's placement (placement=, #898) — never judged
-	// themselves, unlike Nodes. `bundle` passes the Nodes its List pass
-	// read; nil (not read) leaves pod.pending without the detail. CPU
+	// Unschedulable pod's placement (placement=, #898) and whether a
+	// pod stuck in deletion has a node that can confirm it (node_ready=
+	// on pod.terminating, #908) — never judged themselves, unlike
+	// Nodes. `bundle` passes the Nodes its List pass read; nil (not
+	// read) leaves both findings without the detail. CPU
 	// and memory room is not judged here: that needs every pod in the
 	// cluster, which a scoped caller has not listed.
 	PlacementNodes []corev1.Node
@@ -226,6 +228,7 @@ func ScanObjects(now time.Time, cfg Config, objs Objects) []emit.Finding {
 	}
 	s.checkPods(objs.Pods)
 	placeFindings(s.findings, objs.Pods, objs.PlacementNodes, nil)
+	annotateTerminatingNodes(s.findings, objs.PlacementNodes)
 	s.checkWorkloads(objs.Deployments, objs.StatefulSets, objs.DaemonSets, objs.SystemAddons)
 	s.checkJobs(objs.Jobs)
 	s.checkCronJobs(objs.CronJobs)
