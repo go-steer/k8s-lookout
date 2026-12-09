@@ -2,7 +2,7 @@
 
 # lookout bundle
 
-The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback and, for an Unschedulable pod, its placement checked against the nodes; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).
+The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback and, for an Unschedulable pod, its placement checked against the nodes; routine Normal events and healthy neighbors are summarized, not listed, and a line another section already says is left out — the same event on every pod is one line with pods=N (verbose lists every row).
 
 MCP tool: `k8s_triage_workload` (MCP profile: `triage`)
 
@@ -22,7 +22,7 @@ MCP tool: `k8s_triage_workload` (MCP profile: `triage`)
 | `--store-cluster` | — | read/write the store for THIS cluster, treating --store as the multi-cluster stem the sentinel was given: --store=/var/lib/lookout/lookout.db --store-cluster=prod-us opens /var/lib/lookout/lookout-prod-us.db (issue #410). Set it only against a sentinel running --clusters/--clusters-from; a single-cluster sentinel writes the literal --store path |
 | `--lists` | all | which cluster resources the List pass reads: 'all' (default), a comma-separated allowlist (pods,deployments), or subtractions (all,-secrets) for a least-privilege posture. Denied or deselected lists degrade to a partial bundle with a skipped= note on the head, never an error. |
 | `--lists-preflight` | — | before listing, SelfSubjectAccessReview each selected resource and drop the denied ones proactively (fewer 403s); falls back to reactive Forbidden-skip if SSAR is not permitted |
-| `--verbose` | — | list every row: one event.normal line per Normal event family instead of one event.normal_summary per object, and one radius.neighbor line per healthy neighbor instead of the radius.healthy summary (the output before #885) |
+| `--verbose` | — | list every row and every repeat: one event.normal line per Normal event family instead of one event.normal_summary per object, one radius.neighbor line per healthy neighbor instead of the radius.healthy summary (the output before #885), and what the default leaves out because another line of the bundle says it (#911) — Warning events a delta finding explains (kept when they are the only events), one event line per pod instead of one per workload with pods=N, radius lines and routine events of the target's own ReplicaSets, radius lines for objects the delta or edges section names, one spec.condition per condition instead of one per reason and message, the Deployment controller's stock MinimumReplicasUnavailable message, the projected ServiceAccount token volume, inline-script blobs past their first 12 characters, and a Job's or CronJob's spec as the generic spec= flatten |
 
 ## Common flags (every lookout command)
 
@@ -51,7 +51,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `bundle.target` | info | the head record: which workload the bundle is about and which sections follow |
 | `rollout.revision` | info | delta section, Deployment targets: one recent revision of the pod template, from its ReplicaSet, newest first and at most 3 — images, desired/ready replicas, age, and which template fields changed from the revision before (names, never values) |
 | `event.normal_summary` | info | events section, default (not --verbose): one object's routine Normal events folded into one line — summed count, reason names, first/last seen; rollout-relevant Normal reasons (ScalingReplicaSet, Killing, DeploymentRollback, Preempted, TriggeredScaleUp, NotTriggerScaleUp, …) stay expanded as event.normal |
-| `radius.healthy` | info | radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line |
+| `radius.healthy` | info | radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line. The target's own ReplicaSets are not counted, and a neighbor a delta or edges finding names is not repeated as a radius.neighbor line by default (#911) |
 | `radius.neighbor` | info | one object in the target's neighborhood, with its direction, relation, and hop distance — an enumeration of impact, not a defect |
 | `radius.missing` | warning | a neighbor the graph references but never observed, in a kind the snapshot does watch: the reference is dangling |
 | `spec.resource` | info | the object itself: metadata, owner, and the kind-specific highlights (one per target) |
@@ -131,6 +131,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `kinds` | on radius.healthy: the folded neighbors by kind, as Kind:count pairs |
 | `reasons` | on event.normal_summary: the Normal reason families folded into it, sorted |
 | `env_shadows` | on spec.container: each variable the container sets more than once, as NAME(<winner> over <hidden>+<hidden>) — e.g. DB_HOST(env over ConfigMap/app-config): the env entry is what the process sees, and editing the ConfigMap changes nothing. The kubelet applies envFrom sources in order, then env entries in order, each over everything before it, so an env entry beats every envFrom key, a later envFrom source beats an earlier one, and of duplicate env entries the last wins (env over earlier env). envFrom keys come from the ConfigMaps and Secrets the List pass read, with the source's prefix applied; a source whose List was refused (skipped= on the head) adds nothing. Names only, never values. First 8, then +N more; omitted when every variable is set once |
+| `pods` | on the bundle.target head: how many pods the workload has; on an events-section line about a Pod (default, not --verbose): how many of the workload's pods had this same event — same reason, and the same message apart from the pod's own name, IPs and UIDs — folded into the line, which names the pod seen last and carries its message, the summed count and the widest first/last seen (#911); omitted when one pod; on a logs or edges line, as the logs and edges sections document it (distinct pods that emitted the template; pods carrying the broken reference) |
 | `live_requests` | on a controller's spec.container: the container's requests on its live Pods, in requests' k=v form (none when empty), when they differ from the template's — after the apiserver's copy of a limit into an unset request, which is not a difference; omitted when they match |
 | `live_limits` | on a controller's spec.container: the container's limits on its live Pods, as live_requests is for requests — e.g. memory=96Mi under a template that sets no limit |
 | `live_source` | beside live_requests/live_limits: LimitRange/<name> when the LimitRanger admission plugin recorded defaulting them (the Pod's kubernetes.io/limit-ranger annotation), a bare LimitRange when the namespace's LimitRanges could not be read (skipped= names them) or none matches any longer; omitted when something else changed them (a mutating webhook, or a rollout still replacing pods — rollout.revision says whether resources changed) |
@@ -147,6 +148,16 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `triage_action` | the incident agent's paper trail (PRs opened, escalations), from the matched triage-status record |
 | `triage_session` | incident session that wrote the matched triage-status record |
 | `triage_age` | how long ago the matched triage-status record was last updated |
+| `parallelism` | on a Job's spec.resource (bundle default): spec.parallelism, when not 1 |
+| `completions` | on a Job's spec.resource (bundle default): spec.completions, when not 1 |
+| `completion_mode` | on a Job's spec.resource (bundle default): spec.completionMode, when Indexed |
+| `backoff_limit` | on a Job's spec.resource (bundle default): spec.backoffLimit, the pod failures the Job retries before it fails |
+| `active_deadline` | on a Job's spec.resource (bundle default): spec.activeDeadlineSeconds, the wall-clock budget after which the Job fails with DeadlineExceeded, however many retries are left |
+| `ttl_after_finished` | on a Job's spec.resource (bundle default): spec.ttlSecondsAfterFinished, after which a finished Job and its pods are deleted |
+| `suspend` | on a Job's or CronJob's spec.resource (bundle default): true when spec.suspend is set; omitted when false |
+| `restart_policy` | on a Job's or CronJob's spec.resource (bundle default): the pod template's restartPolicy (Never: a failed container fails the pod; OnFailure: the kubelet restarts it in place) |
+| `starting_deadline` | on a CronJob's spec.resource (bundle default): spec.startingDeadlineSeconds |
+| `concurrency_policy` | on a CronJob's spec.resource (bundle default): spec.concurrencyPolicy, when not Allow |
 | `labels` | resource labels as sorted k=v pairs |
 | `owner` | controlling owner as Kind/name |
 | `phase` | status.phase, only when abnormal for the kind (zero nominal state) |
@@ -217,7 +228,6 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `last_schedule` | a CronJob's status.lastScheduleTime, or never |
 | `active_jobs` | Jobs a CronJob still has running |
 | `taint` | taint key indicating reclaim/drain |
-| `pods` | pods affected (behind a cordoned node or a PDB) |
 | `healthy` | currently healthy pods behind a PDB |
 | `required` | pods the PDB requires healthy |
 | `addon` | system add-on role: dns, proxy, cni, csi, metrics, connectivity |

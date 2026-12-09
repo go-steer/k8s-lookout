@@ -64,12 +64,20 @@ func TestServiceTargetKeepsTheServiceAndJudgesItsTargetPort(t *testing.T) {
 		`kind=spec.container severity=info namespace=prod kind_of_object=Deployment name=api section=spec container=api image=registry.example.com/api:v2 ports=http-api:8080/TCP`,
 		// ...and the join between them, with the raw fact it rests on.
 		`kind=edge.target_port_unresolved severity=critical namespace=prod kind_of_object=Service name=api reason=TargetPortNotFound message="targetPort http (port http:80): resolves on 0/2 pods (containers expose http-api:8080) — no traffic reaches them on this port" section=edges workload=Deployment/prod/api port=http target_port=http selected=2 resolved=0 container_ports=http-api:8080`,
-		// The flagged Service is not folded away as a healthy neighbor.
-		`kind=radius.neighbor severity=info namespace=prod kind_of_object=Service name=api section=radius relation=upstream hop=1`,
 	} {
 		if !strings.Contains(res.Stdout, want) {
 			t.Errorf("bundle lacks\n  %s\ngot:\n%s", want, res.Stdout)
 		}
+	}
+	// The flagged Service is not folded away as a healthy neighbor, and
+	// by default not repeated as a radius line either: the edges line
+	// names it (#911). --verbose lists it.
+	radiusLine := `kind=radius.neighbor severity=info namespace=prod kind_of_object=Service name=api section=radius relation=upstream hop=1`
+	if strings.Contains(res.Stdout, radiusLine) || strings.Contains(res.Stdout, "Service:1") {
+		t.Errorf("the flagged Service is in the default radius:\n%s", res.Stdout)
+	}
+	if verbose := checktest.Run(t, cmd, "--workload=Service/prod/api", "--verbose"); !strings.Contains(verbose.Stdout, radiusLine) {
+		t.Errorf("--verbose lacks %s:\n%s", radiusLine, verbose.Stdout)
 	}
 	checktest.VerifyContract(t, cmd, "--workload=Service/prod/api")
 }

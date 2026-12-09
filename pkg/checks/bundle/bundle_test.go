@@ -301,7 +301,7 @@ func TestBrokenWorkloadSections(t *testing.T) {
 		"section=edges",
 		"kind=edge.missing_key",
 		"section=radius",
-		"kind=radius.neighbor",
+		"kind=radius.healthy",
 		"section=logs",
 		"kind=log.template",
 		"kind=log.fetch_error",

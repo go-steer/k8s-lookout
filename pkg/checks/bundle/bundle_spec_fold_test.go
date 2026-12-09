@@ -277,8 +277,9 @@ func TestRevisionHistory(t *testing.T) {
 // TestRadiusRelationsAndFold: the imagePullSecrets (the pod spec's and
 // the ServiceAccount's) are radius neighbors with via=, and so are the
 // volume-mounted Secret and ConfigMap — in --verbose. By default the
-// healthy ones fold, while the sick co-tenant and the crash-looping
-// revision's ReplicaSet stay listed.
+// healthy ones fold, the sick co-tenant stays listed, and the
+// crash-looping revision's ReplicaSet — the target's own object, a
+// rollout.revision line in delta — is left out (#911).
 func TestRadiusRelationsAndFold(t *testing.T) {
 	verbose := checktest.Run(t, testCommand(rolloutLogs(), rolloutObjects()...), "--workload=Deployment/prod/keeper", "--verbose")
 	if verbose.Code != emit.ExitData {
@@ -302,7 +303,7 @@ func TestRadiusRelationsAndFold(t *testing.T) {
 	}
 	for _, want := range []string{
 		"kind=radius.neighbor severity=info namespace=prod kind_of_object=Pod name=other-0", // Pending: listed
-		"kind=radius.neighbor severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-c3",
+		"kind=rollout.revision severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-c3",
 		"kind=radius.healthy",
 	} {
 		if !strings.Contains(def.Stdout, want) {
@@ -312,6 +313,7 @@ func TestRadiusRelationsAndFold(t *testing.T) {
 	for _, folded := range []string{
 		"kind_of_object=Node name=node-1 section=radius",
 		"kind_of_object=Secret name=vault-pull section=radius",
+		"kind_of_object=ReplicaSet name=keeper-c3 section=radius",
 	} {
 		if strings.Contains(def.Stdout, folded) {
 			t.Errorf("healthy neighbor %q should fold by default:\n%s", folded, def.Stdout)
@@ -320,8 +322,10 @@ func TestRadiusRelationsAndFold(t *testing.T) {
 }
 
 // TestNormalEventsFold: routine Normal events fold per object; the
-// rollout-relevant ScalingReplicaSet and every warning stay expanded,
-// and --verbose restores one event.normal per family.
+// rollout-relevant ScalingReplicaSet stays expanded, the kubelet's
+// CrashLoopBackOff warning is left to the delta section's
+// pod.crashloop (#911), and --verbose restores one event.normal per
+// family and every warning.
 func TestNormalEventsFold(t *testing.T) {
 	def := checktest.Run(t, testCommand(rolloutLogs(), rolloutObjects()...), "--workload=Deployment/prod/keeper")
 	if def.Code != emit.ExitData {
@@ -329,9 +333,8 @@ func TestNormalEventsFold(t *testing.T) {
 	}
 	for _, want := range []string{
 		"kind=event.normal severity=info namespace=prod kind_of_object=Deployment name=keeper reason=ScalingReplicaSet",
-		"kind=event.warning severity=warning namespace=prod kind_of_object=Pod name=keeper-c3-xxxxx reason=CrashLoopBackOff",
+		"kind=pod.crashloop severity=critical namespace=prod kind_of_object=Pod name=keeper-c3-xxxxx reason=CrashLoopBackOff",
 		"kind=event.normal_summary severity=info namespace=prod kind_of_object=Pod name=keeper-c3-xxxxx section=events count=16 reasons=Created,Pulled,Scheduled,Started",
-		"kind=event.normal_summary severity=info namespace=prod kind_of_object=ReplicaSet name=keeper-c3 section=events count=1 reasons=SuccessfulCreate",
 	} {
 		if !strings.Contains(def.Stdout, want) {
 			t.Errorf("default events missing %q:\n%s", want, def.Stdout)
@@ -340,10 +343,19 @@ func TestNormalEventsFold(t *testing.T) {
 	if strings.Contains(def.Stdout, "reason=Scheduled") {
 		t.Errorf("routine Normal events should fold by default:\n%s", def.Stdout)
 	}
+	// The Deployment's own ReplicaSet creating its pod is what
+	// ScalingReplicaSet and rollout.revision already say (#911).
+	if strings.Contains(def.Stdout, "kind_of_object=ReplicaSet name=keeper-c3 section=events") {
+		t.Errorf("the owned ReplicaSet's SuccessfulCreate should be left out by default:\n%s", def.Stdout)
+	}
+	if strings.Contains(def.Stdout, "kind=event.warning") {
+		t.Errorf("the BackOff warning pod.crashloop explains should be left out by default:\n%s", def.Stdout)
+	}
 
 	verbose := checktest.Run(t, testCommand(rolloutLogs(), rolloutObjects()...), "--workload=Deployment/prod/keeper", "--verbose")
-	if strings.Contains(verbose.Stdout, "kind=event.normal_summary") || !strings.Contains(verbose.Stdout, "reason=Scheduled") {
-		t.Errorf("--verbose must render one event.normal per family:\n%s", verbose.Stdout)
+	if strings.Contains(verbose.Stdout, "kind=event.normal_summary") || !strings.Contains(verbose.Stdout, "reason=Scheduled") ||
+		!strings.Contains(verbose.Stdout, "kind=event.warning severity=warning namespace=prod kind_of_object=Pod name=keeper-c3-xxxxx reason=CrashLoopBackOff") {
+		t.Errorf("--verbose must render one event.normal per family and every warning:\n%s", verbose.Stdout)
 	}
 }
 

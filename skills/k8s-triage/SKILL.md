@@ -110,12 +110,11 @@ part of the bundle a line belongs to):
 kind=bundle.target severity=info namespace=prod kind_of_object=Deployment name=api workload=Deployment/prod/api pods=2 sections=spec,delta,events,edges,radius,logs
 kind=pod.imagepull severity=critical namespace=prod kind_of_object=Pod name=api-7c9d8-bbbbb reason=ImagePullBackOff message="Back-off pulling image \"registry.example.com/api:v3-typo\"" section=delta container=api image=registry.example.com/api:v3-typo
 kind=edge.missing_key severity=critical namespace=prod kind_of_object=ConfigMap name=app-config reason=CreateContainerConfigError message="key log.level not found in configmap app-config (env LOG_LEVEL in container api)" section=edges workload=Deployment/prod/api container=api env=LOG_LEVEL key=log.level pods=2
-kind=radius.neighbor severity=info namespace=prod kind_of_object=Service name=api section=radius relation=upstream hop=1
-kind=radius.neighbor severity=info namespace=prod kind_of_object=ConfigMap name=app-config section=radius relation=downstream hop=1 via=env
-kind=radius.healthy severity=info namespace=prod kind_of_object=Deployment name=api message="healthy neighbors summarized, not listed; --verbose (MCP verbose=true) lists each" section=radius neighbors=2 kinds=EndpointSlice:1,Node:1
+kind=edge.selector_unready severity=warning namespace=prod kind_of_object=Service name=api reason=PodsNotReady message="service selects 2 pod(s), 1 ready" section=edges workload=Deployment/prod/api selector="app=api" selected=2 ready=1
+kind=radius.healthy severity=info namespace=prod kind_of_object=Deployment name=api section=radius neighbors=2 kinds=EndpointSlice:1,Node:1
 kind=log.template severity=warning namespace=prod kind_of_object=Pod name=api-7c9d8-aaaaa section=logs template="ERROR config key log.level missing, using default" count=1 level=error first_seen=2026-07-01T08:00:02Z last_seen=2026-07-01T08:00:02Z
 …
-scanned=12 findings=14 elapsed=100ms
+scanned=12 findings=11 elapsed=100ms
 ```
 
 Read it in this order: `bundle.target` (the head line — what was targeted,
@@ -208,15 +207,28 @@ full listing.** Routine Normal events (Scheduled, Pulled, Created,
 Started, …) fold into one `event.normal_summary` per object with the
 reason names and a summed count; the rollout-relevant ones
 (ScalingReplicaSet, Killing, DeploymentRollback, Preempted,
-TriggeredScaleUp, NotTriggerScaleUp, …) and every warning stay one line
-each. Radius neighbors whose own status says healthy — and that no delta
-or edges finding names — fold into one `radius.healthy` count by kind;
-anything unhealthy or unjudgeable (a pending co-tenant, a cordoned node,
-an Ingress, a NetworkPolicy) stays a `radius.neighbor` line, and
-ConfigMap/Secret neighbors say how they are reached (`via=` `env`,
-`envFrom`, `volume` or `imagePullSecret`, with `service_account=` when
-the pull secret comes from the ServiceAccount). Ask for `--verbose` when the question is
-the neighborhood itself, e.g. "which Secrets does this workload touch".
+TriggeredScaleUp, NotTriggerScaleUp, …) and the warnings stay one line
+each. A line another section already says is left out: a Warning event
+a delta finding explains (the kubelet's CrashLoopBackOff beside
+`pod.crashloop`, FailedScheduling beside `pod.pending
+event=FailedScheduling`) unless it is the only event, and the routine
+events of the workload's own ReplicaSets. The same event on several pods is one line naming the pod
+seen last, with `pods=N` and the summed count. Radius neighbors whose
+own status says healthy — and that no delta or edges finding names —
+fold into one `radius.healthy` count by kind; anything unhealthy or
+unjudgeable (a pending co-tenant, a cordoned node, an Ingress, a
+NetworkPolicy) stays a `radius.neighbor` line, and ConfigMap/Secret
+neighbors say how they are reached (`via=` `env`, `envFrom`, `volume`
+or `imagePullSecret`, with `service_account=` when the pull secret comes
+from the ServiceAccount). The workload's own ReplicaSets, and the
+objects a delta or edges line already names (the Service with unready
+endpoints, its EndpointSlice), are not repeated as radius lines. A Job's
+or CronJob's spec is its failing knobs (`backoff_limit=`,
+`active_deadline=`, `restart_policy=`, …) plus the container line, and
+an inline script's base64 blob is cut to its first 12 characters. Ask
+for `--verbose` when the question is the neighborhood itself, e.g.
+"which Secrets does this workload touch", or when you need every pod's
+own event line.
 
 **Go direct when the question is already narrow** — each command is also an
 MCP tool with the same payload:

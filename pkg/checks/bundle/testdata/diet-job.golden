@@ -1,0 +1,8 @@
+kind=bundle.target severity=info namespace=prod kind_of_object=Job name=orders-export-20260630 workload=Job/prod/orders-export-20260630 pods=0 sections=spec,delta,events,edges,radius,logs
+kind=spec.resource severity=info namespace=prod kind_of_object=Job name=orders-export-20260630 section=spec labels="app.kubernetes.io/name=orders-export" backoff_limit=3 active_deadline=45s restart_policy=Never
+kind=spec.container severity=info namespace=prod kind_of_object=Job name=orders-export-20260630 section=spec container=export image=python:3.12-alpine command="python -u -c \"import zlib,base64;exec(zlib.decompress(base64.b64decode('eNpdUtFq3DAQ…" requests="cpu=100m,memory=64Mi" env="EXPORT_DATE=2026-06-29" env_from=configMapRef:orders-export-config
+kind=spec.condition severity=warning namespace=prod kind_of_object=Job name=orders-export-20260630 reason=DeadlineExceeded message="Job was active longer than specified deadline" section=spec condition="FailureTarget=True,Failed=True" since=2026-06-30T23:54:00Z
+kind=job.failed severity=warning namespace=prod kind_of_object=Job name=orders-export-20260630 reason=DeadlineExceeded message="Job was active longer than specified deadline" section=delta failed=1
+kind=event.normal_summary severity=info namespace=prod kind_of_object=Job name=orders-export-20260630 section=events count=2 reasons=SuccessfulCreate,SuccessfulDelete first_seen=2026-06-30T23:53:00Z last_seen=2026-06-30T23:54:40Z
+kind=radius.healthy severity=info namespace=prod kind_of_object=Job name=orders-export-20260630 section=radius neighbors=1 kinds=ConfigMap:1
+scanned=7 findings=7 elapsed=100ms
