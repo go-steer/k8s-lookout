@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=coordination
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  running=$(kubectl -n "$NS" get pods -l app=raftkv --field-selector=status.phase=Running -o name | wc -l)
+  ready=$(kubectl -n "$NS" get sts raftkv -o jsonpath='{.status.readyReplicas}')
+  waiting=0
+  for i in 0 1 2; do
+    if kubectl -n "$NS" logs "raftkv-$i" --tail=6 2>/dev/null | grep -c 'waiting for quorum.*raftkv-peers.*Name does not resolve' >/dev/null; then
+      waiting=$((waiting + 1))
+    fi
+  done
+  if (( running == 3 && waiting == 3 )) && [[ -z "$ready" || "$ready" == "0" ]]; then
+    echo "raftkv: 3 pods running, 0 ready, all logging unresolvable peer names"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out (running=$running ready=$ready waiting=$waiting)" >&2
+exit 1

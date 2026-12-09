@@ -1,0 +1,66 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-selector-overlap"
+prompt = "quote-web in the quotes namespace keeps throwing intermittent 'rate unavailable' errors: some requests to rates-api work, others fail. rates-api's pods look healthy and nothing in them is restarting. What's going on?"
+tags = ["service", "network", "two-hop", "aggregate"]
+
+[truth]
+summary = """
+Service quotes/rates-api selects only `app: rates`. Both Deployment quotes/rates-api (labels \
+app=rates, component=api) and Deployment quotes/rates-exporter (labels app=rates, \
+component=exporter) carry that label, and both listen on 8080, so the Service has four ready \
+endpoints: the two rates-api pods and the two rates-exporter pods. The exporter only serves \
+`/metrics` and returns 404 for everything else, so roughly half of quote-web's requests to \
+`/v1/rates/EURUSD` land on an exporter pod and fail with HTTP 404, while the rest succeed. Every \
+pod is Running and Ready and nothing restarts. Fix: add `component: api` to the Service selector \
+(or give the exporter a distinct app label); the Service will then have only the two rates-api \
+endpoints."""
+objects = ["Service/quotes/rates-api", "Deployment/quotes/rates-exporter"]
+
+[[truth.facts]]
+id = "selector-overlap"
+text = "Identifies that the rates-api Service selector (app=rates) also matches the rates-exporter pods, so they are endpoints of rates-api."
+critical = true
+
+[[truth.facts]]
+id = "exporter-404"
+text = "Explains that requests routed to the rates-exporter pods fail (HTTP 404, the exporter does not serve the rates API), which is why only some requests fail."
+critical = true
+
+[[truth.facts]]
+id = "endpoint-count"
+text = "Notes the Service has four endpoints (two rates-api pods plus two rates-exporter pods) instead of two."
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Recommends tightening the Service selector (e.g. add component=api) or relabeling the exporter pods."
+critical = false
+
+[[truth.wrong]]
+id = "rates-api-bug"
+text = "Claims the rates-api pods themselves are intermittently failing, overloaded, or returning the 404s."
+
+[[truth.wrong]]
+id = "readiness"
+text = "Claims some endpoints are not ready or that a readiness/liveness probe problem is causing the errors."
+
+[[truth.wrong]]
+id = "network-flaky"
+text = "Claims flaky networking, DNS, kube-proxy, or timeouts between quote-web and rates-api is the cause."
+
+[[truth.wrong]]
+id = "client-bug"
+text = "Claims quote-web is calling the wrong URL/path or wrong Service."

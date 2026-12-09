@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+# Indexed Job with completions 8 against a shard manifest that defines 5
+# shards (ids 0-4). Indexes 5-7 have no shard and fail; 0-4 succeed.
+
+kubectl apply --server-side -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: relevance
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: reindex-shards
+  namespace: relevance
+data:
+  shards.json: |
+    {
+      "generation": "2026-12-09",
+      "index": "products",
+      "shards": [
+        {"id": 0, "name": "products-s0", "range": "sku-000000..sku-199999"},
+        {"id": 1, "name": "products-s1", "range": "sku-200000..sku-399999"},
+        {"id": 2, "name": "products-s2", "range": "sku-400000..sku-599999"},
+        {"id": 3, "name": "products-s3", "range": "sku-600000..sku-799999"},
+        {"id": 4, "name": "products-s4", "range": "sku-800000..sku-999999"}
+      ]
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: product-reindex-nightly
+  namespace: relevance
+  labels:
+    app: product-reindex
+spec:
+  completionMode: Indexed
+  completions: 8
+  parallelism: 8
+  backoffLimitPerIndex: 1
+  template:
+    metadata:
+      labels:
+        app: product-reindex
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: reindex
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNptU1tv2jAUfs+vOLKElKxpCpomTUh56Fa2dlrbqeVhW0EoIyfBJbEj2wUmxH/fOTa90JUXh3P9LrZsO20c3FutUtA2BVOoUrcp2L/0x8kWo0iWG8hBKhdrm6FaSaNVVqOLxbfrT7PP15c/vo/GF9dXs4urs9FPkYLoiySJ2kLJCq2bdYVb0IDXzbfnpzdns8vTq4svo9sxt52gm58YlKrEzYldFKa0GSMTSeQKQ01vTBmf3nwdjZ9Xd0aXD3NnqSeKSqyg0XXc4AqbFFpbp/Du3XKdDCOgH26cKWimAJHda6niSmyXu3y72gmotIFlCiviDct1Jh22NiZW3OcsNbE2mXWm4o9Y9H4d99rjXjnunQ97l8Pe7W8R9Mvq1lfsezvDQtIiZ3fgceVbf+wYXj4RWzp2EwFbj24nMkNLZBcnKVTNg13kY/OATI6JCakqzbT3qsFamyUasKSXk6qmVIjkZCLh8Srm4UiitSRjdIcqPvAqgcJCFSR6TBBhdiJrdFHGVRIFdyi6ZTr2TshSTJMhWC+cZdUeW+9EKBbT3SFmnoUl+OxTNSUYQ36AKIUaFZrCSa2eMsH/5wTfuWBKg9jF75NIVsB3V2nHeAKKQMvjQGO0YSBK70EU1spaESanwS2k3Yv3SkXfl4tJ4EUr/IbOoEXlXjKfCBFMp8eU4UY6BsWiBSh3NG0ahQeXWcQypkASKSroRyzjn8LNFzyQamqMP+yv7QuSgzBfwVG+f7kZH+zJx36/n8JgQEfyzPlRe39biKhfQQGPKCcfVdGimKZhJQf8B0d8aR4wHcEghVLPba6SQ1ODJnPddg06fGtyaPvvMv4DNCt4zQ==')))"]
+        env:
+        - name: TARGET_INDEX
+          value: products
+        - name: SHARD_MANIFEST
+          value: /etc/reindex/shards.json
+        volumeMounts:
+        - name: shards
+          mountPath: /etc/reindex
+          readOnly: true
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+      volumes:
+      - name: shards
+        configMap:
+          name: reindex-shards
+EOF

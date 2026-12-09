@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=profiles
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  running=$(kubectl -n "$NS" get pods -l app=profile-api --field-selector=status.phase=Running -o name | wc -l)
+  ready=$(kubectl -n "$NS" get deploy profile-api -o jsonpath='{.status.readyReplicas}')
+  refused=$(kubectl -n "$NS" get events --field-selector reason=Unhealthy -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' | grep -c 'connection refused' || true)
+  listening=$(kubectl -n "$NS" logs deploy/profile-api 2>/dev/null | grep -c 'addr=127.0.0.1:8080' || true)
+  if (( running == 3 )) && [[ -z "$ready" || "$ready" == "0" ]] && (( refused >= 1 && listening >= 1 )); then
+    echo "profile-api: 3 pods running, none ready, readiness probes refused"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out (running=$running ready=$ready refused_events=$refused)" >&2
+exit 1

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=payroll
+kubectl -n "$NS" rollout status deploy/payroll-api --timeout=120s
+
+deadline=$((SECONDS + 290))
+while (( SECONDS < deadline )); do
+  ready=$(kubectl -n "$NS" get deploy payroll-api -o jsonpath='{.status.readyReplicas}')
+  updated=$(kubectl -n "$NS" get deploy payroll-api -o jsonpath='{.status.updatedReplicas}')
+  total=$(kubectl -n "$NS" get deploy payroll-api -o jsonpath='{.status.replicas}')
+  migrate=$(kubectl -n "$NS" get job payroll-db-migrate-0042 -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' 2>/dev/null || true)
+  render=False
+  [[ -n "$(kubectl -n "$NS" get cronjob payslip-render -o jsonpath='{.status.lastSuccessfulTime}' 2>/dev/null || true)" ]] && render=True
+  allowed=$(kubectl -n "$NS" get pdb payroll-api -o jsonpath='{.status.disruptionsAllowed}')
+  hpa=$(kubectl -n "$NS" get hpa payroll-api -o jsonpath='{.status.conditions[?(@.type=="ScalingActive")].status}' 2>/dev/null || true)
+  restarts=$(kubectl -n "$NS" get pods -l app=payroll-api -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | grep -vc '^0$' || true)
+  if [[ "$ready" == "2" && "$updated" == "2" && "$total" == "2" && "$migrate" == "True" && "$render" == "True" \
+        && "$allowed" == "1" && "$hpa" == "True" && "$restarts" == "0" ]]; then
+    echo "payroll: api 2/2 ready, migration complete, payslip-render succeeded, PDB allows 1, HPA active"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out (ready=$ready updated=$updated total=$total migrate=$migrate render=$render pdb_allowed=$allowed hpa_active=$hpa restarted_pods=$restarts)" >&2
+exit 1

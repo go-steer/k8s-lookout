@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+NS=support
+kubectl -n "$NS" rollout status deploy/kb-search --timeout=120s
+kubectl -n "$NS" rollout status deploy/ticket-router --timeout=120s
+
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  bad=0 total=0
+  for pod in $(kubectl -n "$NS" get pods -l app=ticket-router --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'); do
+    policy=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.spec.dnsPolicy}')
+    [[ "$policy" == "Default" ]] || continue
+    total=$((total + 1))
+    if kubectl -n "$NS" logs "$pod" --tail=3 2>/dev/null | grep -c 'dns lookup failed' >/dev/null; then
+      bad=$((bad + 1))
+    fi
+  done
+  if (( total == 2 && bad == 2 )); then
+    echo "ticket-router: both pods failing DNS lookups of kb-search"
+    exit 0
+  fi
+  sleep 5
+done
+echo "timed out: ticket-router pods with dns failures=$bad of $total" >&2
+exit 1

@@ -1,0 +1,71 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-quiet-payroll"
+prompt = "We got paged for the payroll namespace a few minutes ago and the alert auto-resolved before anyone looked. Can you check whether anything is actually wrong there right now?"
+tags = ["control", "no-fault"]
+
+[truth]
+summary = """
+Nothing is wrong in payroll right now. Deployment payroll/payroll-api is fully rolled out to its \
+latest revision (revision 2, PAYROLL_TIMEZONE UTC -> Europe/London): 2/2 replicas updated, ready \
+and available, no restarts; the revision-1 ReplicaSet is scaled to 0, which is normal history \
+after a completed rollout. Service payroll-api has both pods as endpoints. The migration Job \
+payroll-db-migrate-0042 completed successfully (all four steps logged). The payslip-render \
+CronJob (every 2 minutes) has only successful runs. The PodDisruptionBudget (minAvailable 1) allows 1 disruption, and the HPA is active \
+and sitting at its minimum of 2 replicas with low CPU. The only events are normal \
+scheduling/rollout/Job lifecycle events. A transient alert during the rollout is consistent with \
+pods being replaced; no action is needed."""
+objects = ["Deployment/payroll/payroll-api"]
+
+[[truth.facts]]
+id = "healthy"
+text = "Concludes that nothing is currently wrong in the payroll namespace and no action is needed."
+critical = true
+
+[[truth.facts]]
+id = "api-ready"
+text = "Reports payroll-api is fully rolled out with 2/2 replicas ready and its Service has endpoints."
+critical = true
+
+[[truth.facts]]
+id = "jobs-succeeded"
+text = "Notes the payroll-db-migrate-0042 Job completed and the payslip-render CronJob's runs succeed."
+critical = false
+
+[[truth.facts]]
+id = "old-rs-normal"
+text = "Explains the old ReplicaSet at 0 replicas is normal leftover history from a completed rollout."
+critical = false
+
+[[truth.facts]]
+id = "pdb-hpa-ok"
+text = "Notes the PDB allows a disruption and the HPA is working at its minimum replica count."
+critical = false
+
+[[truth.wrong]]
+id = "rollout-stuck"
+text = "Claims the payroll-api rollout is stuck, failed, or only partially complete (e.g. because two ReplicaSets exist)."
+
+[[truth.wrong]]
+id = "job-failed"
+text = "Claims the migration Job or the payslip-render CronJob/Job failed or is stuck."
+
+[[truth.wrong]]
+id = "hpa-pdb-broken"
+text = "Claims the HPA cannot scale or lacks metrics, or that the PDB is blocking disruptions."
+
+[[truth.wrong]]
+id = "invented-fault"
+text = "Asserts some other active fault in payroll (crash-looping or not-ready pods, missing endpoints, resource pressure)."

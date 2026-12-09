@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+# raftkv's StatefulSet sets serviceName raftkv-peers, but the headless
+# governing Service is named raftkv, so per-pod DNS records never exist
+# under the names the peers dial.
+
+kubectl apply --server-side -f - <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: coordination
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: raftkv
+  namespace: coordination
+  labels:
+    app: raftkv
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: raftkv
+  ports:
+  - name: raft
+    port: 7000
+    targetPort: raft
+  - name: http
+    port: 8080
+    targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: raftkv-client
+  namespace: coordination
+  labels:
+    app: raftkv
+spec:
+  selector:
+    app: raftkv
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: raftkv
+  namespace: coordination
+  labels:
+    app: raftkv
+spec:
+  serviceName: raftkv-peers
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: raftkv
+  template:
+    metadata:
+      labels:
+        app: raftkv
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+      - name: raftkv
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import zlib,base64;exec(zlib.decompress(base64.b64decode('eNqVVVtv2zYUftevIAgYpVJFcdJ1KwxoQJe6TdEWDmztYUsCgbGObc0SqZK0nczwf985lHxL026zAZMmz+U7t49FVWvjmLYRs3o8BxcxNzMg80JNcVtUEBSNiC2mSpZBs8TNItp/o48f0v7wS8RKWd3nkp3IHpqMM3gonOiGYTAxumIz5+rYglmCYa3R36SFqzS9HsLXBVh3JVVegolYusVAlyOvEgQVsKRFGU/BzbR1SlYgwqAGMBYvb2o20YbVrFDkH9SyMFqRsODDt+/T7LrfH454xDgPY1uXiI5HPGTFhNV3gUeUoK4TzysPhinp/tLtdjkGZZ10BGnNCewj77H3srSwCYIghwkr9VSUsIQyYpXFZJ6czFdhL2D4gQdnJGpyxuO/dKHEhK/nm2S93HAfwDxiS4phvooLB5UV6I30HAVJRYmtMxPaCN7547RTnXbytHPV63zpdUZ/8qZw8bTyEq1ubSgwdOTshnlcydovG4KX3PI1LptbztYe3YbHBp0UtQgjNikXdpakZgEhBjcupbXsSjxfvDbENgNZBdbKKQgL5QRzINtrjwjNBDvhXGcf+qmXO5DBytBJXEs3w6ClcXZVuJngZz7nf2Px0C1TGhuUynHT1uJub4I+Y51DxO51/ogJfN19hfsXa04aC8t7XGn2daHNouKbFzs9wFr+wMpFt/vEip4fqnvYFlSeGbC1VhYE6YfPCMwQMhjBL7VyoNzpZ1BTN8MyYgGwhZQgl2H4RHWvif1xfLWaFCXEK4PN0+i2LWnkxGVlYdEL+mvTbPdT1SytNYvgHJ3o2olWYDT4nI0Gl5/66ZYv8Cgb9n8f9d++ezeM2PlW975QuRC8G/svxkLTFW5vGwzi/OfmYDVDvIz6a5/wccQyQhbL8RhqdxDiOB6X2tLcB8GOrOKGMgS2CE5s8gyBHKF5033Txca+ChtCynDqcBaQeXIJlVZNrzcNh36+5+Uon9/RJRrghZpoog5SmC+xXXNgXgBt4jn9TyrsLU9kCZXc7xChd0G5S3wCg0A6ZISaiKobPM3b9u5lws79AYIdz+R9iaarwlr0RnoRu7nz1zuy9N72uSdqRcF6y5E9Ht507w6HkiS2t7G/ZUnCqicDs3O/R7SfJYXBL2B36MzjsbLMc3NE+HRAiRTkvGko/DXa6aQV+nh9PRykgyy9vCZINz/dHcL2nYbksTU5RngOMkSiYOwKrYQgF22rNiSqFy65CI+B/SAyeKBe3WGWBRiDOZaWPclMW41Y1jXOMdEyBbURa0/tXmsT8vCp4cGo//8NZpln7CzDHT2YWbYzrQByzPG+4djZGbtgL9uQsND7QH9NvPgRN/8b7x41f0OxDJ8KtFfYGeSHrb9zlBw0LTlM6OeA4I7cIXhq/+Bbwv5Gzj/Oh+C309Jhr6h5z5+BvpJGEfSVLGhU/cC0L8V/hh6xhdpL8FvOMb9ktHn628KFdIh37UPv3/gSoBavw+Af16DncA==')))"]
+        env:
+        - name: RAFT_PORT
+          value: "7000"
+        - name: RAFT_PEERS
+          value: raftkv-0.raftkv-peers.coordination.svc.cluster.local:7000,raftkv-1.raftkv-peers.coordination.svc.cluster.local:7000,raftkv-2.raftkv-peers.coordination.svc.cluster.local:7000
+        ports:
+        - name: raft
+          containerPort: 7000
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          initialDelaySeconds: 5
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 20m
+            memory: 48Mi
+          limits:
+            memory: 128Mi
+EOF

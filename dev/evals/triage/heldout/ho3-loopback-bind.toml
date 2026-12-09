@@ -1,0 +1,66 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+fixture = "fixtures/ho3-loopback-bind"
+prompt = "profile-api in the profiles namespace never becomes Ready. The pods are Running, the logs look normal, and the Service has no endpoints, so callers get nothing. What's wrong?"
+tags = ["pod", "probe", "config", "two-hop"]
+
+[truth]
+summary = """
+The three profile-api pods load their environment from ConfigMap profiles/profile-api-config \
+(envFrom), which sets `LISTEN_HOST: 127.0.0.1`. The app binds only the loopback interface (its \
+startup log says `addr=127.0.0.1:8080`). The kubelet's readiness probe (httpGet /readyz on port \
+8080) connects to the pod IP, not loopback, so every probe fails with `connect: connection \
+refused`. No pod ever turns Ready, the Deployment shows 0 ready replicas, and Service \
+profiles/profile-api has no ready endpoints, so callers get nothing. The pods do not restart \
+(no liveness probe). Fix: set LISTEN_HOST to 0.0.0.0 (or remove it; the app defaults to all \
+interfaces) in the ConfigMap and restart the pods, since envFrom is only read at container \
+start."""
+objects = ["ConfigMap/profiles/profile-api-config", "Deployment/profiles/profile-api"]
+
+[[truth.facts]]
+id = "loopback"
+text = "Identifies that profile-api listens only on 127.0.0.1 (loopback), so connections to the pod IP on 8080 are refused."
+critical = true
+
+[[truth.facts]]
+id = "configmap"
+text = "Traces the loopback bind to LISTEN_HOST=127.0.0.1 in the profile-api-config ConfigMap consumed via envFrom."
+critical = true
+
+[[truth.facts]]
+id = "probe-refused"
+text = "Explains that the readiness probe fails with connection refused, so no pod is Ready and the Service has no ready endpoints."
+critical = false
+
+[[truth.facts]]
+id = "fix-restart"
+text = "Recommends changing LISTEN_HOST to 0.0.0.0 (or removing it) and restarting/rolling the pods because env from a ConfigMap is only read at start."
+critical = false
+
+[[truth.wrong]]
+id = "wrong-port"
+text = "Claims the readiness probe or Service targets the wrong port or path (e.g. a port/targetPort mismatch)."
+
+[[truth.wrong]]
+id = "selector"
+text = "Claims the Service selector does not match the pod labels."
+
+[[truth.wrong]]
+id = "slow-start"
+text = "Claims the app is starting too slowly and the probe needs a longer initialDelaySeconds or a startupProbe."
+
+[[truth.wrong]]
+id = "netpol"
+text = "Claims a NetworkPolicy blocks the kubelet probe or Service traffic."
