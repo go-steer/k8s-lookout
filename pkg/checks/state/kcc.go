@@ -63,6 +63,7 @@ func KCCCommand(deps KCCDeps) checks.Command {
 			{Name: "observed_generation", Doc: "status.observedGeneration last reconciled by Config Connector"},
 			{Name: "generation", Doc: "metadata.generation of the object"},
 			{Name: "age", Doc: "how long the object has been terminating (DeletionBlocked) or existed"},
+			{Name: checks.DetailFinalizers, Doc: "on an object being deleted: the metadata.finalizers still holding it, raw names comma-joined (first 5 then +N more) — cnrm.cloud.google.com/finalizer is Config Connector's own, waiting on the GCP delete; omitted when none remain"},
 			{Name: "unavailable", Doc: "summary-line note when Config Connector CRDs are not installed (kcc-not-installed)"},
 		}, UnreadFields()...),
 		Examples: []string{
@@ -301,6 +302,10 @@ func buildKCCFinding(
 	}
 	if delTS != nil && !delTS.IsZero() && now.After(delTS.Time) {
 		details = append(details, emit.Field{Key: "age", Value: now.Sub(delTS.Time).Round(time.Second).String()})
+		// What holds the deletion, by raw name (#908).
+		if f := checks.FinalizerList(obj.GetFinalizers()); f != "" {
+			details = append(details, emit.Field{Key: checks.DetailFinalizers, Value: f})
+		}
 	} else if created := obj.GetCreationTimestamp(); !created.IsZero() && now.After(created.Time) {
 		details = append(details, emit.Field{Key: "age", Value: now.Sub(created.Time).Round(time.Second).String()})
 	}

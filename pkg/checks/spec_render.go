@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-steer/k8s-lookout/pkg/emit"
@@ -91,6 +92,11 @@ func specFindings(kind string, t specTarget, u map[string]any) []emit.Finding {
 		}
 	}
 	appendPhase(&head, u, t.typed)
+	now := t.now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	head.Details = append(head.Details, UnstructuredDeletionFields(u, now)...)
 
 	out := append([]emit.Finding{head}, containers...)
 	return append(out, abnormalConditionFindings(head, u)...)
@@ -729,7 +735,10 @@ func abnormalConditionFindings(head emit.Finding, u map[string]any) []emit.Findi
 // NetworkUnavailable) are healthy at False. Unknown status is
 // abnormal for both polarities.
 func conditionAbnormal(condType, status string) bool {
-	for _, bad := range []string{"Pressure", "Unavailable", "Problem", "Failure", "Failed"} {
+	// "Remaining" is a terminating Namespace's NamespaceContentRemaining
+	// and NamespaceFinalizersRemaining: True names what still holds its
+	// deletion (#908).
+	for _, bad := range []string{"Pressure", "Unavailable", "Problem", "Failure", "Failed", "Remaining"} {
 		if strings.Contains(condType, bad) {
 			return !strings.EqualFold(status, "False")
 		}

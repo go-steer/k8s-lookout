@@ -68,6 +68,11 @@ func (s *scanner) checkPods(pods []corev1.Pod) {
 }
 
 func (s *scanner) checkPod(pod *corev1.Pod) {
+	// A pod stuck in deletion is judged by what holds it, whatever its
+	// phase reads (terminating.go, #908).
+	if s.checkTerminating(pod) {
+		return
+	}
 	switch pod.Status.Phase {
 	case corev1.PodSucceeded:
 		return // completed work is nominal
@@ -481,6 +486,12 @@ func (s *scanner) checkStatefulSet(st *appsv1.StatefulSet) {
 		if st.Status.ReadyReplicas == 0 {
 			sev = emit.SeverityCritical
 		}
+		details := rolloutDetails(desired, st.Status.ReadyReplicas, st.Status.UpdatedReplicas, st.Status.AvailableReplicas)
+		// The controller recreates an ordinal only once its old pod
+		// object is gone (terminating.go, #908).
+		if names := s.terminatingPodsOf(st.Namespace, st.Name); names != "" {
+			details = append(details, emit.Field{Key: detailTerminatingPods, Value: names})
+		}
 		s.add(emit.Finding{
 			Kind:         "workload.rollout",
 			Severity:     sev,
@@ -488,7 +499,7 @@ func (s *scanner) checkStatefulSet(st *appsv1.StatefulSet) {
 			KindOfObject: "StatefulSet",
 			Name:         st.Name,
 			Reason:       "RolloutIncomplete",
-			Details:      rolloutDetails(desired, st.Status.ReadyReplicas, st.Status.UpdatedReplicas, st.Status.AvailableReplicas),
+			Details:      details,
 		})
 	}
 }

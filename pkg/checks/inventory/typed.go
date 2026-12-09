@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/go-steer/k8s-lookout/pkg/checks"
 	"github.com/go-steer/k8s-lookout/pkg/kube"
 )
 
@@ -78,7 +79,7 @@ func listWorkloadTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(d *appsv1.Deployment) object {
-			return newTypedObject("Deployment", d.Namespace, d.Name, d.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Deployment", d.Namespace, d.Name, d, now, func(kv *kv) {
 				desired := int32(1)
 				if d.Spec.Replicas != nil {
 					desired = *d.Spec.Replicas
@@ -98,7 +99,7 @@ func listWorkloadTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(s *appsv1.StatefulSet) object {
-			return newTypedObject("StatefulSet", s.Namespace, s.Name, s.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("StatefulSet", s.Namespace, s.Name, s, now, func(kv *kv) {
 				desired := int32(1)
 				if s.Spec.Replicas != nil {
 					desired = *s.Spec.Replicas
@@ -116,7 +117,7 @@ func listWorkloadTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(d *appsv1.DaemonSet) object {
-			return newTypedObject("DaemonSet", d.Namespace, d.Name, d.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("DaemonSet", d.Namespace, d.Name, d, now, func(kv *kv) {
 				kv.addf("ready", "%d/%d", d.Status.NumberReady, d.Status.DesiredNumberScheduled)
 				kv.addf("up_to_date", "%d", d.Status.UpdatedNumberScheduled)
 				kv.addf("available", "%d", d.Status.NumberAvailable)
@@ -132,7 +133,7 @@ func listWorkloadTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(r *appsv1.ReplicaSet) object {
-			return newTypedObject("ReplicaSet", r.Namespace, r.Name, r.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("ReplicaSet", r.Namespace, r.Name, r, now, func(kv *kv) {
 				desired := int32(1)
 				if r.Spec.Replicas != nil {
 					desired = *r.Spec.Replicas
@@ -150,7 +151,7 @@ func listWorkloadTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(cj *batchv1.CronJob) object {
-			return newTypedObject("CronJob", cj.Namespace, cj.Name, cj.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("CronJob", cj.Namespace, cj.Name, cj, now, func(kv *kv) {
 				kv.add("schedule", cj.Spec.Schedule)
 				if cj.Spec.TimeZone != nil {
 					kv.add("timezone", *cj.Spec.TimeZone)
@@ -174,7 +175,7 @@ func listWorkloadTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(j *batchv1.Job) object {
-			return newTypedObject("Job", j.Namespace, j.Name, j.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Job", j.Namespace, j.Name, j, now, func(kv *kv) {
 				kv.add("status", typedJobStatus(j))
 				want := int32(1)
 				if j.Spec.Completions != nil {
@@ -198,7 +199,7 @@ func listCorePodNetTypedKind(
 	switch k.gvr {
 	case gvr("", "v1", "pods"):
 		items, err = kube.ListClusterPodsMap(ctx, client, listNS, func(p *corev1.Pod) (object, bool) {
-			return newTypedObject("Pod", p.Namespace, p.Name, p.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Pod", p.Namespace, p.Name, p, now, func(kv *kv) {
 				ready, restarts := 0, 0
 				for i := range p.Status.ContainerStatuses {
 					if p.Status.ContainerStatuses[i].Ready {
@@ -232,7 +233,7 @@ func listCorePodNetTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(s *corev1.Service) object {
-			return newTypedObject("Service", s.Namespace, s.Name, s.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Service", s.Namespace, s.Name, s, now, func(kv *kv) {
 				kv.add("type", string(s.Spec.Type))
 				kv.add("cluster_ip", s.Spec.ClusterIP)
 				kv.add("external_ip", typedServiceExternalIPs(s))
@@ -262,7 +263,7 @@ func listCorePodNetTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(ep *corev1.Endpoints) object { //nolint:staticcheck // SA1019: kubectl-equivalent Endpoints inventory row
-			return newTypedObject("Endpoints", ep.Namespace, ep.Name, ep.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Endpoints", ep.Namespace, ep.Name, ep, now, func(kv *kv) {
 				n := 0
 				for i := range ep.Subsets {
 					n += len(ep.Subsets[i].Addresses)
@@ -280,7 +281,7 @@ func listCorePodNetTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(ing *networkingv1.Ingress) object {
-			return newTypedObject("Ingress", ing.Namespace, ing.Name, ing.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Ingress", ing.Namespace, ing.Name, ing, now, func(kv *kv) {
 				if ing.Spec.IngressClassName != nil {
 					kv.add("class", *ing.Spec.IngressClassName)
 				}
@@ -323,7 +324,7 @@ func listCoreConfigTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(cm *corev1.ConfigMap) object {
-			return newTypedObject("ConfigMap", cm.Namespace, cm.Name, cm.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("ConfigMap", cm.Namespace, cm.Name, cm, now, func(kv *kv) {
 				kv.addf("keys", "%d", len(cm.Data)+len(cm.BinaryData))
 			})
 		})
@@ -337,7 +338,7 @@ func listCoreConfigTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(sec *corev1.Secret) object {
-			return newTypedObject("Secret", sec.Namespace, sec.Name, sec.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Secret", sec.Namespace, sec.Name, sec, now, func(kv *kv) {
 				kv.add("type", string(sec.Type))
 				kv.addf("keys", "%d", len(sec.Data)+len(sec.StringData))
 			})
@@ -352,7 +353,7 @@ func listCoreConfigTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(pvc *corev1.PersistentVolumeClaim) object {
-			return newTypedObject("PersistentVolumeClaim", pvc.Namespace, pvc.Name, pvc.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("PersistentVolumeClaim", pvc.Namespace, pvc.Name, pvc, now, func(kv *kv) {
 				kv.add("phase", string(pvc.Status.Phase))
 				kv.add("volume", pvc.Spec.VolumeName)
 				if q, ok := pvc.Status.Capacity[corev1.ResourceStorage]; ok {
@@ -374,7 +375,7 @@ func listCoreConfigTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(sa *corev1.ServiceAccount) object {
-			return newTypedObject("ServiceAccount", sa.Namespace, sa.Name, sa.CreationTimestamp, now, nil)
+			return newTypedObject("ServiceAccount", sa.Namespace, sa.Name, sa, now, nil)
 		})
 		return items, true, err
 
@@ -386,7 +387,7 @@ func listCoreConfigTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(rq *corev1.ResourceQuota) object {
-			return newTypedObject("ResourceQuota", rq.Namespace, rq.Name, rq.CreationTimestamp, now, nil)
+			return newTypedObject("ResourceQuota", rq.Namespace, rq.Name, rq, now, nil)
 		})
 		return items, true, err
 
@@ -398,7 +399,7 @@ func listCoreConfigTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(lr *corev1.LimitRange) object {
-			return newTypedObject("LimitRange", lr.Namespace, lr.Name, lr.CreationTimestamp, now, nil)
+			return newTypedObject("LimitRange", lr.Namespace, lr.Name, lr, now, nil)
 		})
 		return items, true, err
 	}
@@ -421,7 +422,7 @@ func listPolicyClusterTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(hpa *autoscalingv2.HorizontalPodAutoscaler) object {
-			return newTypedObject("HorizontalPodAutoscaler", hpa.Namespace, hpa.Name, hpa.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("HorizontalPodAutoscaler", hpa.Namespace, hpa.Name, hpa, now, func(kv *kv) {
 				ref := hpa.Spec.ScaleTargetRef
 				if ref.Kind != "" || ref.Name != "" {
 					kv.add("scale_target", ref.Kind+"/"+ref.Name)
@@ -445,7 +446,7 @@ func listPolicyClusterTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(pdb *policyv1.PodDisruptionBudget) object {
-			return newTypedObject("PodDisruptionBudget", pdb.Namespace, pdb.Name, pdb.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("PodDisruptionBudget", pdb.Namespace, pdb.Name, pdb, now, func(kv *kv) {
 				if pdb.Spec.MinAvailable != nil {
 					kv.add("min_available", pdb.Spec.MinAvailable.String())
 				}
@@ -465,7 +466,7 @@ func listPolicyClusterTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(np *networkingv1.NetworkPolicy) object {
-			return newTypedObject("NetworkPolicy", np.Namespace, np.Name, np.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("NetworkPolicy", np.Namespace, np.Name, np, now, func(kv *kv) {
 				kv.add("pod_selector", typedPodSelector(np.Spec.PodSelector))
 			})
 		})
@@ -479,7 +480,7 @@ func listPolicyClusterTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(n *corev1.Node) object {
-			return newTypedObject("Node", "", n.Name, n.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Node", "", n.Name, n, now, func(kv *kv) {
 				kv.add("status", typedNodeStatus(n))
 				kv.add("roles", typedNodeRoles(n.Labels))
 				kv.add("version", n.Status.NodeInfo.KubeletVersion)
@@ -495,7 +496,7 @@ func listPolicyClusterTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(nsObj *corev1.Namespace) object {
-			return newTypedObject("Namespace", "", nsObj.Name, nsObj.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("Namespace", "", nsObj.Name, nsObj, now, func(kv *kv) {
 				kv.add("phase", string(nsObj.Status.Phase))
 			})
 		})
@@ -509,7 +510,7 @@ func listPolicyClusterTypedKind(
 			}
 			return l.Items, l.Continue, nil
 		}, func(pv *corev1.PersistentVolume) object {
-			return newTypedObject("PersistentVolume", "", pv.Name, pv.CreationTimestamp, now, func(kv *kv) {
+			return newTypedObject("PersistentVolume", "", pv.Name, pv, now, func(kv *kv) {
 				kv.add("phase", string(pv.Status.Phase))
 				if q, ok := pv.Spec.Capacity[corev1.ResourceStorage]; ok {
 					kv.add("capacity", q.String())
@@ -547,7 +548,7 @@ func listAndSortTyped[T any](
 	return out, nil
 }
 
-func newTypedObject(kind, ns, name string, created metav1.Time, now time.Time, format func(*kv)) object {
+func newTypedObject(kind, ns, name string, meta metav1.Object, now time.Time, format func(*kv)) object {
 	o := object{
 		kind:      kind,
 		namespace: ns,
@@ -558,9 +559,10 @@ func newTypedObject(kind, ns, name string, created metav1.Time, now time.Time, f
 	if format != nil {
 		format(k)
 	}
-	if !created.IsZero() {
+	if created := meta.GetCreationTimestamp(); !created.IsZero() {
 		k.add("age", compactAge(now.Sub(created.Time)))
 	}
+	k.fields = append(k.fields, checks.DeletionFieldsOf(meta, now)...)
 	o.details = k.fields
 	return o
 }

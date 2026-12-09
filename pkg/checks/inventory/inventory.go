@@ -188,6 +188,8 @@ func newCommand(deps Deps, now func() time.Time) checks.Command {
 			{Name: "roles", Doc: "a Node's node-role.kubernetes.io/* labels, or \"none\""},
 			{Name: "version", Doc: "a Node's kubelet version"},
 			{Name: "age", Doc: "time since metadata.creationTimestamp, kubectl-style (45s, 3h20m, 12d)"},
+			{Name: checks.DetailDeletingFor, Doc: "on any object being deleted (metadata.deletionTimestamp set; kubectl shows it Terminating): how long ago the deletion took effect — for a Pod, how long past the end of its grace period, 0s while inside it"},
+			{Name: checks.DetailFinalizers, Doc: "beside deleting_for=: the metadata.finalizers still holding the object, raw names comma-joined (first 5 then +N more); omitted when none remain"},
 			{Name: "kinds", Doc: "summary-line note: how many kinds the listing covered"},
 			{Name: "count", Doc: "on inventory.count: how many objects of kind_of_object the namespace holds"},
 			{Name: "counts_only", Doc: "summary-line note: \"true\" when the listing was scoped by neither --kinds nor --namespace, so it returned one inventory.count row per namespace and kind instead of one inventory.object per object; pass either (or --verbose) for the rows"},
@@ -611,6 +613,7 @@ func newObject(kind string, u *unstructured.Unstructured, now time.Time) object 
 	if ts := u.GetCreationTimestamp(); !ts.IsZero() {
 		k.add("age", compactAge(now.Sub(ts.Time)))
 	}
+	k.fields = append(k.fields, checks.DeletionFieldsOf(u, now)...)
 	o.details = k.fields
 	return o
 }

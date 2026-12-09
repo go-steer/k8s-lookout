@@ -757,7 +757,7 @@ func deltaCategory(kind string) string {
 		strings.HasPrefix(kind, "job."),
 		strings.HasPrefix(kind, "cron."):
 		return "rollouts"
-	default: // pod.crashloop, pod.imagepull, pod.oomkilled, restarts, waiting, notready, failed
+	default: // pod.crashloop, pod.imagepull, pod.oomkilled, restarts, waiting, notready, failed, terminating
 		return "crashloops"
 	}
 }

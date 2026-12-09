@@ -27,6 +27,8 @@ Output fields (beyond the shared envelope fields kind, severity, namespace, kind
   labels              resource labels as sorted k=v pairs
   owner               controlling owner as Kind/name
   phase               status.phase, only when abnormal for the kind (zero nominal state)
+  deleting_for        on an object being deleted (metadata.deletionTimestamp set): how long ago the deletion took effect — for a Pod the timestamp is the end of its grace period, so this is how long past it the pod has outlived, 0s while still inside it; omitted when the object is not being deleted
+  finalizers          beside deleting_for=: the metadata.finalizers still on the object, raw names comma-joined (first 5 then +N more) — the object stays until each is removed by the controller that owns it, which a force delete does not do; omitted when none remain. A terminating Namespace's remaining content is in its NamespaceContentRemaining and NamespaceFinalizersRemaining spec.condition lines
   node                node the pod is scheduled on
   service_account     pod's service account (a Pod's spec.resource, a controller's spec.pod_template)
   volumes             pod volumes as name:source (source names its referent, never its payload) — on a Pod's spec.resource and a controller's spec.pod_template
@@ -58,7 +60,7 @@ Output fields (beyond the shared envelope fields kind, severity, namespace, kind
   external_name       ExternalName service target
   session_affinity    service session affinity, only when not None
   keys                ConfigMap/Secret data KEYS with byte sizes — values are never rendered
-  condition           abnormal status condition as Type=Status
+  condition           abnormal status condition as Type=Status (for a type naming a problem — Pressure, Unavailable, Failure, Remaining — True is the abnormal state)
   since               the condition's lastTransitionTime
   spec                kinds without a dedicated renderer, and Node: sanitized spec flattened to path=value pairs
   kubelet             Node: kubelet version
