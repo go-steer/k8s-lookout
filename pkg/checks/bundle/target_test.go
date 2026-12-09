@@ -67,7 +67,7 @@ func TestServiceTargetResolvesToItsOneWorkload(t *testing.T) {
 	got := strings.Replace(viaService.Stdout, " resolved_from=Service/prod/api", "", 1)
 	got = strings.Replace(got, svcSpec, "", 1)
 	// One more finding line, so the summary's findings= differs by one.
-	got = strings.Replace(got, "findings=15 ", "findings=14 ", 1)
+	got = strings.Replace(got, "findings=12 ", "findings=11 ", 1)
 	if got != direct.Stdout {
 		t.Errorf("a Service-resolved bundle differs from the workload's own:\n got: %s\nwant: %s", got, direct.Stdout)
 	}

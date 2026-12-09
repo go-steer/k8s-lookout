@@ -83,16 +83,18 @@ uat_toplevel_bundle() {
     "bundle edges → the Service selects the pod but has 0 ready"
 
   # (d) blast radius. By default (#885) the neighbors judged healthy
-  # fold into one radius.healthy line; the crash-looping ReplicaSet and
-  # the Service with no ready endpoints are not healthy, so the upstream
-  # hop-1 lines survive the fold.
-  uat_expect_stdout 'kind=radius\.neighbor.*section=radius relation=upstream hop=1' \
-    "bundle radius → the unhealthy upstream owners at hop 1 stay listed"
+  # fold into one radius.healthy line. The crash-looping ReplicaSet and
+  # the Service with no ready endpoints are not healthy, but by default
+  # neither is repeated as a radius line (#911): the ReplicaSet is the
+  # workload's own (a rollout.revision line in delta) and the edges
+  # section already reports the Service. --verbose lists both, below.
   uat_expect_stdout 'kind=radius\.healthy.*section=radius neighbors=[0-9]+ kinds=.*Node:' \
     "bundle radius → the healthy node folds into the summary"
+  uat_refute_stdout 'kind=radius\.neighbor .*kind_of_object=(ReplicaSet|Service) .*section=radius' \
+    "bundle radius → the own ReplicaSet and the reported Service are not repeated"
 
   # (d') events: routine Normal events fold per object (#885); the
-  # crash loop's warnings stay one line each.
+  # kubelet's CrashLoopBackOff warning is left to pod.crashloop (#911).
   uat_expect_stdout 'kind=event\.normal_summary.*section=events.*reasons=' \
     "bundle events → routine Normal events folded per object"
   uat_refute_stdout 'kind=event\.normal .*reason=Scheduled' \
@@ -105,6 +107,8 @@ uat_toplevel_bundle() {
   uat_expect_exit 0 "bundle --verbose → exit 0"
   uat_expect_stdout 'kind=radius\.neighbor.*section=radius relation=downstream hop=1' \
     "bundle --verbose radius → the node it depends on, listed"
+  uat_expect_stdout 'kind=radius\.neighbor.*section=radius relation=upstream hop=1' \
+    "bundle --verbose radius → the unhealthy upstream owners at hop 1, listed"
   uat_refute_stdout 'kind=radius\.healthy|kind=event\.normal_summary' \
     "bundle --verbose → nothing folded"
 

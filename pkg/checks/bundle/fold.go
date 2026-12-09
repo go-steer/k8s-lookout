@@ -70,11 +70,13 @@ func withDependencyRelations(fs []emit.Finding, snap *graph.Snapshot, refs []sta
 	}
 	vias := map[objKey][]string{}
 	sas := map[objKey]string{}
+	kinds := map[objKey]graph.NodeKind{}
 	var order []objKey
 	for _, r := range refs {
 		k := objKey{r.Kind.String(), r.Namespace, r.Name}
 		if _, ok := vias[k]; !ok {
 			order = append(order, k)
+			kinds[k] = r.Kind
 		}
 		if !slices.Contains(vias[k], r.Via) {
 			vias[k] = append(vias[k], r.Via)
@@ -113,14 +115,18 @@ func withDependencyRelations(fs []emit.Finding, snap *graph.Snapshot, refs []sta
 		if sa := sas[k]; sa != "" {
 			f.Details = append(f.Details, emit.Field{Key: "service_account", Value: sa})
 		}
+		// Looked up as its own kind: a Job with no live pods reaches
+		// its envFrom ConfigMap only through this walk, and looking
+		// that up as a Secret reported an existing ConfigMap missing
+		// (#911).
 		observed := false
-		if id, ok := snap.Lookup(graph.KindSecret, k.namespace, k.name); ok {
+		if id, ok := snap.Lookup(kinds[k], k.namespace, k.name); ok {
 			if ref, ok := snap.Resolve(id); ok {
 				observed = ref.Observed
 			}
 		}
 		if !observed {
-			if snap.Watches(graph.KindSecret) {
+			if snap.Watches(kinds[k]) {
 				f.Kind = KindRadiusMissing
 				f.Severity = emit.SeverityWarning
 				f.Reason = "ReferencedNotFound"
@@ -185,7 +191,6 @@ func foldHealthyNeighbors(fs []emit.Finding, wl emit.WorkloadRef, objects map[ob
 		Namespace:    wl.Namespace,
 		KindOfObject: wl.Kind,
 		Name:         wl.Name,
-		Message:      "healthy neighbors summarized, not listed; --verbose (MCP verbose=true) lists each",
 		Details: []emit.Field{
 			{Key: "neighbors", Value: strconv.Itoa(folded)},
 			{Key: "kinds", Value: strings.Join(parts, ",")},

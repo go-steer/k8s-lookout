@@ -127,7 +127,7 @@ func New(deps Deps) checks.Command {
 			"triage": {Hide: []string{"cert-warn", "store-cluster", "lists", "lists-preflight"}},
 		},
 		UsesSince: true, // the events and logs sections' lookback
-		Summary:   "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback and, for an Unschedulable pod, its placement checked against the nodes; routine Normal events and healthy neighbors are summarized, not listed (verbose lists every row).",
+		Summary:   "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback and, for an Unschedulable pod, its placement checked against the nodes; routine Normal events and healthy neighbors are summarized, not listed, and a line another section already says is left out — the same event on every pod is one line with pods=N (verbose lists every row).",
 		Flags: []emit.FlagSpec{
 			{Name: "incident", Type: emit.FlagString, Default: "",
 				Help: "inject payload JSON (the message a lookout-watch incident session starts with); its object reference resolves to the target workload via the owner chain, or for a Service via its selector — alternative to --workload"},
@@ -145,13 +145,13 @@ func New(deps Deps) checks.Command {
 			{Name: "lists-preflight", Type: emit.FlagBool, Default: "false",
 				Help: "before listing, SelfSubjectAccessReview each selected resource and drop the denied ones proactively (fewer 403s); falls back to reactive Forbidden-skip if SSAR is not permitted"},
 			{Name: "verbose", Type: emit.FlagBool, Default: "false",
-				Help: "list every row: one event.normal line per Normal event family instead of one event.normal_summary per object, and one radius.neighbor line per healthy neighbor instead of the radius.healthy summary (the output before #885)"},
+				Help: "list every row and every repeat: one event.normal line per Normal event family instead of one event.normal_summary per object, one radius.neighbor line per healthy neighbor instead of the radius.healthy summary (the output before #885), and what the default leaves out because another line of the bundle says it (#911) — Warning events a delta finding explains (kept when they are the only events), one event line per pod instead of one per workload with pods=N, radius lines and routine events of the target's own ReplicaSets, radius lines for objects the delta or edges section names, one spec.condition per condition instead of one per reason and message, the Deployment controller's stock MinimumReplicasUnavailable message, the projected ServiceAccount token volume, inline-script blobs past their first 12 characters, and a Job's or CronJob's spec as the generic spec= flatten"},
 		},
 		Kinds: append([]checks.KindField{
 			checks.Kind("bundle.target", "the head record: which workload the bundle is about and which sections follow", emit.SeverityInfo),
 			checks.Kind(KindRolloutRevision, "delta section, Deployment targets: one recent revision of the pod template, from its ReplicaSet, newest first and at most 3 — images, desired/ready replicas, age, and which template fields changed from the revision before (names, never values)", emit.SeverityInfo),
 			checks.Kind(KindEventNormalSummary, "events section, default (not --verbose): one object's routine Normal events folded into one line — summed count, reason names, first/last seen; rollout-relevant Normal reasons (ScalingReplicaSet, Killing, DeploymentRollback, Preempted, TriggeredScaleUp, NotTriggerScaleUp, …) stay expanded as event.normal", emit.SeverityInfo),
-			checks.Kind(KindRadiusHealthy, "radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line", emit.SeverityInfo),
+			checks.Kind(KindRadiusHealthy, "radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line. The target's own ReplicaSets are not counted, and a neighbor a delta or edges finding names is not repeated as a radius.neighbor line by default (#911)", emit.SeverityInfo),
 		}, composedKinds()...),
 		Output: append([]checks.OutputField{
 			{Name: "section", Doc: "which bundle section the finding belongs to: spec|delta|events|edges|radius|logs"},
@@ -170,6 +170,7 @@ func New(deps Deps) checks.Command {
 			{Name: "kinds", Doc: "on radius.healthy: the folded neighbors by kind, as Kind:count pairs"},
 			{Name: "reasons", Doc: "on event.normal_summary: the Normal reason families folded into it, sorted"},
 			{Name: "env_shadows", Doc: "on spec.container: each variable the container sets more than once, as NAME(<winner> over <hidden>+<hidden>) — e.g. DB_HOST(env over ConfigMap/app-config): the env entry is what the process sees, and editing the ConfigMap changes nothing. The kubelet applies envFrom sources in order, then env entries in order, each over everything before it, so an env entry beats every envFrom key, a later envFrom source beats an earlier one, and of duplicate env entries the last wins (env over earlier env). envFrom keys come from the ConfigMaps and Secrets the List pass read, with the source's prefix applied; a source whose List was refused (skipped= on the head) adds nothing. Names only, never values. First 8, then +N more; omitted when every variable is set once"},
+			{Name: "pods", Doc: "on the bundle.target head: how many pods the workload has; on an events-section line about a Pod (default, not --verbose): how many of the workload's pods had this same event — same reason, and the same message apart from the pod's own name, IPs and UIDs — folded into the line, which names the pod seen last and carries its message, the summed count and the widest first/last seen (#911); omitted when one pod; on a logs or edges line, as the logs and edges sections document it (distinct pods that emitted the template; pods carrying the broken reference)"},
 			{Name: "live_requests", Doc: "on a controller's spec.container: the container's requests on its live Pods, in requests' k=v form (none when empty), when they differ from the template's — after the apiserver's copy of a limit into an unset request, which is not a difference; omitted when they match"},
 			{Name: "live_limits", Doc: "on a controller's spec.container: the container's limits on its live Pods, as live_requests is for requests — e.g. memory=96Mi under a template that sets no limit"},
 			{Name: "live_source", Doc: "beside live_requests/live_limits: LimitRange/<name> when the LimitRanger admission plugin recorded defaulting them (the Pod's kubernetes.io/limit-ranger annotation), a bare LimitRange when the namespace's LimitRanges could not be read (skipped= names them) or none matches any longer; omitted when something else changed them (a mutating webhook, or a rollout still replacing pods — rollout.revision says whether resources changed)"},
@@ -186,7 +187,7 @@ func New(deps Deps) checks.Command {
 			{Name: memory.DetailTriageAction, Doc: "the incident agent's paper trail (PRs opened, escalations), from the matched triage-status record"},
 			{Name: memory.DetailTriageSession, Doc: "incident session that wrote the matched triage-status record"},
 			{Name: memory.DetailTriageAge, Doc: "how long ago the matched triage-status record was last updated"},
-		}, composedOutput()...),
+		}, append(checks.JobSpecOutput(), composedOutput()...)...),
 		Examples: []string{
 			"lookout bundle --workload=Deployment/prod/api",
 			"lookout bundle --workload=StatefulSet/db/postgres --since=30m --format=json",
@@ -218,6 +219,10 @@ func composedOutput() []checks.OutputField {
 		memory.DetailTriageStatus: true, memory.DetailTriageRootCause: true,
 		memory.DetailTriageAction: true, memory.DetailTriageSession: true,
 		memory.DetailTriageAge: true,
+		"pods":                 true, // #911: the head, the events fold, logs and edges
+	}
+	for _, f := range checks.JobSpecOutput() {
+		seen[f.Name] = true
 	}
 	var out []checks.OutputField
 	for _, name := range []string{"triage spec", "triage delta", "triage events", "triage logs", "state edges"} {
@@ -471,13 +476,20 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 
 	// spec: the sanitized target object, straight from the List pass.
 	if obj := cluster.WorkloadObject(wl); obj != nil {
-		specFs, err := checks.SpecFindingsAt(deps.now(), wl.Kind, wl.Namespace, wl.Name, obj)
+		render := checks.CompactSpecFindings
+		if verbose {
+			render = checks.SpecFindingsAt
+		}
+		specFs, err := render(deps.now(), wl.Kind, wl.Namespace, wl.Name, obj)
 		if err != nil {
 			return 0, err
 		}
 		specFs = withServiceAccountGrants(specFs, wl, obj, cluster, refusedServiceAccounts(logFs))
 		specFs = withLiveResources(specFs, obj, pods, limitRanges)
 		specFs = withEnvShadows(specFs, wl, obj, cluster)
+		if !verbose {
+			specFs = dietSpec(specFs)
+		}
 		if err := out(sectionSpec, specFs); err != nil {
 			return 0, err
 		}
@@ -504,9 +516,15 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {
 		return 0, err
 	}
+	// The target's ownership subtree (its ReplicaSets): by default
+	// neither listed as neighbors nor their routine events (#911).
+	own := ownedObjects(cluster.Snapshot(), id)
 
 	// events: bounded timeline of Kubernetes Events across the workload
 	// and its owned pods/controllers (§5).
+	if !verbose {
+		eventFs = dietEvents(eventFs, deltaFs, own)
+	}
 	if err := out(sectionEvents, eventFs); err != nil {
 		return 0, err
 	}
@@ -539,6 +557,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 				flagged[findingKey(f)] = true
 			}
 		}
+		radiusFs = dietRadius(radiusFs, own, flagged, objIdx)
 		radiusFs = foldHealthyNeighbors(radiusFs, wl, objIdx, flagged)
 	}
 	if err := out(sectionRadius, radiusFs); err != nil {
