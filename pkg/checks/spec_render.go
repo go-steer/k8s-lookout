@@ -384,6 +384,14 @@ func containerPort(pm map[string]any) string {
 	if proto := str(pm, "protocol"); proto != "" {
 		s += "/" + proto
 	}
+	// The node port it also binds, which one pod per node can hold
+	// (#909): the scheduler's "didn't have free ports" is about this.
+	if hp := num(pm, "hostPort"); hp != "" {
+		if ip := str(pm, "hostIP"); ip != "" {
+			hp = ip + ":" + hp
+		}
+		s += "@hostPort:" + hp
+	}
 	return s
 }
 

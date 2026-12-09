@@ -142,3 +142,26 @@ func TestSpecPodPlacementElidesPlatformTolerations(t *testing.T) {
 		}
 	}
 }
+
+// A container port that also binds a node port says so, with its host
+// IP when it names one (#909); a plain container port is unchanged.
+func TestSpecContainerHostPort(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "geo-api-1", Namespace: "maps"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "api", Image: "registry.example.com/geo-api:v3",
+			Ports: []corev1.ContainerPort{
+				{Name: "http", ContainerPort: 8080, HostPort: 8080, Protocol: corev1.ProtocolTCP},
+				{Name: "dns", ContainerPort: 53, HostPort: 5353, HostIP: "10.0.0.5", Protocol: corev1.ProtocolUDP},
+				{Name: "metrics", ContainerPort: 9090, Protocol: corev1.ProtocolTCP},
+			},
+		}}},
+	}
+	res := checktest.Run(t, specCmd(pod), "Pod/maps/geo-api-1")
+	if res.Code != emit.ExitData {
+		t.Fatalf("exit = %d, stderr: %s", res.Code, res.Stderr)
+	}
+	if want := ` ports=http:8080/TCP@hostPort:8080,dns:53/UDP@hostPort:10.0.0.5:5353,metrics:9090/TCP`; !strings.Contains(res.Stdout, want) {
+		t.Errorf("ports:\n got: %s\nwant: …%s", res.Stdout, want)
+	}
+}

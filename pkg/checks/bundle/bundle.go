@@ -498,6 +498,7 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	deltaObjs := deltaObjectsFor(cluster.WorkloadObject(wl), pods)
 	deltaObjs.Events = podEvents
 	deltaObjs.PlacementNodes = NodesOf(cluster.Objects())
+	deltaObjs.PlacementHostPorts = HostPortsOf(ctx, client, cluster, listNS)
 	deltaObjs.LimitRanges = limitRanges
 	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjs)
 	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {

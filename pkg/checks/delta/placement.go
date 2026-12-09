@@ -32,8 +32,9 @@ package delta
 // matching/total nodes with the distinct values the nodes carry for
 // that label; then how many nodes pass every term, and, when the pass
 // read every pod in the cluster, how many of those have room for its
-// CPU and memory requests. What it sets that is not evaluated here
-// (pod affinity, topology spread, PVC volumes, host ports) is named
+// CPU and memory requests, and whether the host ports it asks for are
+// free on them (#909, hostports.go). What it sets that is not
+// evaluated here (pod affinity, topology spread, PVC volumes) is named
 // rather than guessed at. Terms every node satisfies are left out.
 // The scheduler's verdict stays the finding's message: placement= is
 // the derivation, the message the raw fact it can be checked against.
@@ -115,7 +116,10 @@ func (s *scanner) explainPlacements(ctx context.Context) error {
 	if s.ns == "" {
 		room = roomByNode(nodes, s.scheduledPods)
 	}
-	placeFindings(s.findings, s.pendingCandidates, nodes, room)
+	// Host ports are judged on what was read: every pod cluster-wide,
+	// or the namespace's, whose holders are certain but not the only
+	// possible ones (hostports.go).
+	placeFindings(s.findings, s.pendingCandidates, nodes, room, hostPortsOf(s.scheduledPods, s.ns))
 	return nil
 }
 
@@ -140,9 +144,10 @@ func roomByNode(nodes []corev1.Node, scheduled []scheduledPodReq) map[string]nod
 
 // placeFindings appends placement= to each Unschedulable pod.pending
 // in fs whose pod is among pods, evaluated against nodes; room, when
-// non-nil, adds the resource fit. No nodes, no detail: the scheduler's
-// "no nodes available" says it.
-func placeFindings(fs []emit.Finding, pods []corev1.Pod, nodes []corev1.Node, room map[string]nodeRoom) {
+// non-nil, adds the resource fit; ports, the host ports the read pods
+// bind (nil: none read). No nodes, no detail: the scheduler's "no
+// nodes available" says it.
+func placeFindings(fs []emit.Finding, pods []corev1.Pod, nodes []corev1.Node, room map[string]nodeRoom, ports *HostPorts) {
 	if len(nodes) == 0 {
 		return
 	}
@@ -158,7 +163,7 @@ func placeFindings(fs []emit.Finding, pods []corev1.Pod, nodes []corev1.Node, ro
 		if p == nil {
 			continue
 		}
-		if text := placementText(p, nodes, room); text != "" {
+		if text := placementText(p, nodes, room, ports); text != "" {
 			fs[i].Details = append(fs[i].Details, emit.Field{Key: detailPlacement, Value: text})
 		}
 	}
@@ -329,7 +334,7 @@ func schedulingTaints(n *corev1.Node) []corev1.Taint {
 
 // placementText is the placement= value for one pod, or "" when there
 // is nothing to evaluate it against.
-func placementText(pod *corev1.Pod, nodes []corev1.Node, room map[string]nodeRoom) string {
+func placementText(pod *corev1.Pod, nodes []corev1.Node, room map[string]nodeRoom, ports *HostPorts) string {
 	total := len(nodes)
 	if total == 0 {
 		return ""
@@ -414,7 +419,9 @@ func placementText(pod *corev1.Pod, nodes []corev1.Node, room map[string]nodeRoo
 			}
 		}
 		clauses = append(clauses, c)
-		if fits != 0 {
+		portClauses, portsBlock := hostPortClauses(pod, admitted, ports)
+		clauses = append(clauses, portClauses...)
+		if fits != 0 && !portsBlock {
 			if ne := notEvaluated(pod); ne != "" {
 				clauses = append(clauses, "not evaluated here: "+ne)
 			}
@@ -475,17 +482,6 @@ func notEvaluated(pod *corev1.Pod) string {
 			out = append(out, "PVC volume node affinity")
 			break
 		}
-	}
-	hostPort := false
-	for _, c := range append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
-		for _, p := range c.Ports {
-			if p.HostPort != 0 {
-				hostPort = true
-			}
-		}
-	}
-	if hostPort {
-		out = append(out, "host ports")
 	}
 	return strings.Join(out, ", ")
 }

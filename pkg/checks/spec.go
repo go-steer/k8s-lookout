@@ -234,7 +234,7 @@ func SpecCommand(deps SpecDeps) Command {
 			{Name: "mounts", Doc: "the container's volumeMounts as volume[/subPath]:mountPath[:ro]; the volume's source is in volumes"},
 			{Name: "requests", Doc: "resource requests as sorted k=v pairs"},
 			{Name: "limits", Doc: "resource limits as sorted k=v pairs"},
-			{Name: "ports", Doc: "container or service ports, compact ([name:]port[->target][/proto])"},
+			{Name: "ports", Doc: "container or service ports, compact: a Service port as [name:]port[->target][/proto][@nodePort], a container port as [name:]port[/proto][@hostPort:[hostIP:]port], the hostPort shown only when set"},
 			{Name: "liveness", Doc: "liveness probe one-liner (kind, target, non-default timings)"},
 			{Name: "readiness", Doc: "readiness probe one-liner"},
 			{Name: "env", Doc: "env vars; literal credential values are [REDACTED], valueFrom entries render as named references"},

@@ -105,7 +105,11 @@ them all and, on a cluster-wide scan, how many of those have room for
 its requests. `0/N` passing means no existing node could take the pod
 however empty it were: the spec asks for something no node is, or only
 a node pool with no nodes yet would match it. Nodes that pass but lack
-room is capacity.
+room is capacity. A pod asking for a `hostPort` also gets `hostPort
+8080/TCP: free on 0/2 schedulable nodes (held by maps/geo-api-…)`:
+one pod per node can bind it, so the named holder (often the same
+workload's previous revision, mid-rollout) is the cause rather than
+CPU or memory.
 
 The sentinel observes the same incident from up to three angles —
 the reactive `FailedScheduling` Event, the CA's `NotTriggerScaleUp`

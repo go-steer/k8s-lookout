@@ -467,6 +467,7 @@ func (e *enricher) scopedIncident(ctx context.Context, sig engine.Signal, b *enr
 	b.stage(ctx, enrichSectionDelta, deltaCmd(wl), func() ([]emit.Finding, error) {
 		objs := bundle.DeltaObjectsFor(cluster.WorkloadObject(wl), pods)
 		objs.PlacementNodes = bundle.NodesOf(cluster.Objects())
+		objs.PlacementHostPorts = bundle.HostPortsOf(ctx, e.client, cluster, sig.Namespace)
 		return delta.ScanObjects(e.now(), delta.Config{}, objs), nil
 	})
 	b.stage(ctx, enrichSectionEvents, eventsCmd(wl), func() ([]emit.Finding, error) {
