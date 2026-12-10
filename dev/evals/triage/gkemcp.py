@@ -12,20 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The gke-mcp arm's identity: the impersonation ADC file core-agent runs
-with, and the probe gate that proves, through the hosted server itself, that
-the service account reads what the reader reads and nothing more."""
+"""The gke-mcp arm's identity: the external_account ADC file core-agent runs
+with (a KSA token exchanged at STS, Workload Identity Federation for GKE),
+and the probe gate that proves, through the hosted server itself, that the
+federated identity reads what the reader reads and nothing more."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-import subprocess
+import urllib.parse
 from pathlib import Path
 from typing import Callable
 
-from arms import GKE_MCP_URL, GkeTarget, impersonation_adc
+from arms import GKE_MCP_URL, JWT_TOKEN_TYPE, STS_URL, GkeTarget, external_account_adc
 from cluster import DEMO_NS, SENTINEL_NS, ClusterError
 
 # check_k8s_auth calls (verb, resourceType, namespace) and the answer the
@@ -46,44 +47,21 @@ GKE_PROBE_WANT = {k: want for k, (*_, want) in GKE_PROBE_AUTH.items()} | {"senti
 PROTOCOL_VERSION = "2025-06-18"
 
 
-def operator_adc_path(env: dict[str, str] | None = None) -> Path:
-    """Where Google's libraries find the operator's ADC."""
-    env = os.environ if env is None else env
-    if env.get("GOOGLE_APPLICATION_CREDENTIALS"):
-        return Path(env["GOOGLE_APPLICATION_CREDENTIALS"])
-    gcloud = Path(env["CLOUDSDK_CONFIG"]) if env.get("CLOUDSDK_CONFIG") else Path.home() / ".config" / "gcloud"
-    return gcloud / "application_default_credentials.json"
-
-
-def write_impersonation_adc(dest: Path, service_account: str, source: Path) -> Path:
-    """Write an impersonated_service_account ADC file (0600, never wider)
-    whose source is the operator's ADC. It holds the operator's refresh
-    token, so it lives in the run's scratch dir and is deleted with it."""
-    try:
-        src = json.loads(source.read_text())
-    except (OSError, json.JSONDecodeError) as e:
-        raise ClusterError(f"operator ADC at {source}: {e} (run `gcloud auth application-default login`)") from e
-    if not isinstance(src, dict) or not src.get("type"):
-        raise ClusterError(f"operator ADC at {source} has no credential type")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+def write_private(path: Path, text: str) -> Path:
+    """Create path 0600 (never wider, never over an existing file)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(impersonation_adc(src, service_account), f)
-    return dest
+        f.write(text)
+    return path
 
 
-def impersonated_token(service_account: str, timeout: int = 60) -> str:
-    """An access token for service_account, minted with the operator's gcloud."""
-    try:
-        p = subprocess.run(["gcloud", "auth", "print-access-token", f"--impersonate-service-account={service_account}"],
-                           capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise ClusterError(f"gcloud: {e}") from e
-    token = p.stdout.strip()
-    if p.returncode != 0 or not token:
-        raise ClusterError(f"cannot impersonate {service_account} (the operator needs "
-                           f"roles/iam.serviceAccountTokenCreator on it): {p.stderr.strip()[-500:]}")
-    return token
+def write_wif_adc(dest_dir: Path, target: GkeTarget, ksa_token: str) -> tuple[Path, Path]:
+    """The KSA token and an external_account ADC file reading it, both 0600
+    in dest_dir. (token file, ADC file); the caller deletes both."""
+    token = write_private(dest_dir / "ksa-token", ksa_token)
+    adc = write_private(dest_dir / "adc.json", json.dumps(external_account_adc(target, token)))
+    return token, adc
 
 
 Post = Callable[[str, bytes, dict[str, str]], tuple[int, dict[str, str], str]]
@@ -99,7 +77,29 @@ def urllib_post(url: str, body: bytes, headers: dict[str, str], timeout: int = 6
     except urllib.error.HTTPError as e:
         return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read().decode(errors="replace")
     except OSError as e:
-        raise ClusterError(f"GKE MCP server {url}: {e}") from e
+        raise ClusterError(f"POST {url}: {e}") from e
+
+
+def sts_token(target: GkeTarget, ksa_token: str, post: Post | None = None,
+              scope: str = "https://www.googleapis.com/auth/cloud-platform") -> str:
+    """Exchange a KSA token at STS for the federated access token, as
+    core-agent's external_account credentials do (no impersonation)."""
+    body = urllib.parse.urlencode({
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "audience": target.sts_audience,
+        "scope": scope,
+        "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "subject_token_type": JWT_TOKEN_TYPE,
+        "subject_token": ksa_token,
+    }).encode()
+    status, _, raw = (post or urllib_post)(STS_URL, body, {"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        token = json.loads(raw).get("access_token", "") if status == 200 else ""
+    except (json.JSONDecodeError, AttributeError):
+        token = ""
+    if not token:
+        raise ClusterError(f"STS exchange for {target.k8s_user}: HTTP {status}: {raw.strip()[-500:]}")
+    return token
 
 
 def _sse_messages(raw: str) -> list[dict]:
@@ -209,7 +209,7 @@ def pod_names(result: dict) -> list[str]:
 
 
 def run_probe(client: McpHttp, target: GkeTarget) -> dict:
-    """Ask the server, as the service account, what the reader contract says."""
+    """Ask the server, as the workload identity, what the reader contract says."""
     client.initialize()
     result: dict = {}
     for key, (verb, res, ns, _) in GKE_PROBE_AUTH.items():
@@ -246,5 +246,5 @@ def prove_gke(target: GkeTarget, token: str, post: Post = urllib_post, url: str 
     result = run_probe(McpHttp(url, token, post), target)
     bad = check_gke_probe(result)
     if bad:
-        raise ClusterError(f"GKE MCP identity {target.service_account}: " + "; ".join(bad))
+        raise ClusterError(f"GKE MCP identity {target.k8s_user}: " + "; ".join(bad))
     return result

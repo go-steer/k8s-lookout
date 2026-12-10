@@ -41,7 +41,8 @@ class Arm:
     # eval's reader identity (cluster.kode_manifest).
     kode_gopher: bool = False
     # The hosted GKE MCP server (gke_server_entry), reached over HTTP with
-    # Google credentials that impersonate GKE_GSA. core-agent harness only.
+    # the federated credentials of a GKE workload identity (GkeTarget).
+    # core-agent harness only.
     gke_mcp: bool = False
 
     @property
@@ -132,13 +133,19 @@ GKE_TOOL_NOTES = {
     "have to make twice. Going back to an object you already listed because you now need a field off its spec is a "
     "different read, not a repeated one.",
 }
-# The Google service account the gke-mcp arm's core-agent authenticates as.
-# IAM grants it roles/mcp.toolUser and roles/container.clusterViewer only;
-# what it reads in the cluster comes from the reader's RBAC
-# (cluster.reader_manifest adds it as a subject), never from IAM.
-GKE_GSA = "triage-eval-gke-reader"
+# The gke-mcp arm's identity: Workload Identity Federation for GKE with a
+# direct principal, the scheme core-agent's examples/gke-deploy uses. A
+# Kubernetes ServiceAccount's token is exchanged at Google STS for a federated
+# access token; no Google service account is involved. The KSA lives in the
+# reader's namespace (cluster.READER_NS) and has no RBAC of its own: what the
+# federated identity reads in the cluster comes from the reader's bindings
+# (cluster.reader_manifest adds it as a User subject), never from IAM.
+GKE_KSA_NAMESPACE = "triage-eval"
+GKE_KSA = "gke-mcp-reader"
+STS_URL = "https://sts.googleapis.com/v1/token"
+JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
 # Host env the gke-mcp arm's core-agent must not inherit: it authenticates
-# from the impersonation ADC file alone, never from the operator's gcloud.
+# from its external_account ADC file alone, never from the operator's gcloud.
 _GKE_DROP_ENV = ("GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_QUOTA_PROJECT", "CLOUDSDK_CONFIG")
 
 
@@ -151,19 +158,33 @@ def gke_server_entry() -> dict:
 
 @dataclass(frozen=True)
 class GkeTarget:
-    """The cluster the gke-mcp arm's tools address: they take cluster
-    coordinates (`parent`), not a kubeconfig."""
+    """The cluster the gke-mcp arm's tools address (they take cluster
+    coordinates, `parent`, not a kubeconfig) and the workload identity the
+    arm authenticates as."""
     project: str
     location: str
     cluster: str
+    ksa_namespace: str = GKE_KSA_NAMESPACE
+    ksa: str = GKE_KSA
 
     @property
     def parent(self) -> str:
         return f"projects/{self.project}/locations/{self.location}/clusters/{self.cluster}"
 
     @property
-    def service_account(self) -> str:
-        return f"{GKE_GSA}@{self.project}.iam.gserviceaccount.com"
+    def workload_pool(self) -> str:
+        """The cluster's workload identity pool; also the KSA token's audience."""
+        return f"{self.project}.svc.id.goog"
+
+    @property
+    def sts_audience(self) -> str:
+        return f"identitynamespace:{self.workload_pool}:https://container.googleapis.com/v1/{self.parent}"
+
+    @property
+    def k8s_user(self) -> str:
+        """The username the API server sees for the federated token: the RBAC
+        User subject. Name-based, so recreating the namespace keeps it."""
+        return f"serviceAccount:{self.workload_pool}[{self.ksa_namespace}/{self.ksa}]"
 
     @property
     def kube_context(self) -> str:
@@ -172,20 +193,20 @@ class GkeTarget:
 
     def to_json(self) -> dict:
         return {"project": self.project, "location": self.location, "cluster": self.cluster,
-                "service_account": self.service_account}
+                "identity": self.k8s_user}
 
 
-def impersonation_adc(source: dict, service_account: str) -> dict:
-    """An ADC file of type impersonated_service_account: the operator's ADC
-    (source) mints tokens for service_account through IAM Credentials, so a
-    process holding only this file acts as service_account. The operator
-    needs roles/iam.serviceAccountTokenCreator on it."""
+def external_account_adc(target: GkeTarget, ksa_token_file: Path) -> dict:
+    """An ADC file of type external_account that exchanges the KSA token in
+    ksa_token_file at STS for a federated access token, used directly (no
+    service_account_impersonation_url). The file holds no secret itself;
+    the token it points at is short-lived."""
     return {
-        "type": "impersonated_service_account",
-        "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
-                                             f"{service_account}:generateAccessToken",
-        "source_credentials": source,
-        "delegates": [],
+        "type": "external_account",
+        "audience": target.sts_audience,
+        "subject_token_type": JWT_TOKEN_TYPE,
+        "token_url": STS_URL,
+        "credential_source": {"file": str(ksa_token_file)},
     }
 
 

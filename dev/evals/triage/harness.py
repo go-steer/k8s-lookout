@@ -51,7 +51,7 @@ class KodeEnv:
 class GkeEnv:
     """What the gke-mcp arm's core-agent needs (run: gke_setup)."""
     target: GkeTarget
-    adc: Path  # impersonated_service_account ADC file for target.service_account; 0600, in the scratch dir
+    adc: Path  # external_account ADC file (gkemcp.write_wif_adc), per agent run; 0600, beside the workdir
 
 
 @dataclass

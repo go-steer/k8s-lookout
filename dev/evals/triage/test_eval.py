@@ -22,6 +22,7 @@ import os
 import stat
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 import report
@@ -30,7 +31,7 @@ from arms import (ARMS, DEFAULT_ARMS, PROXIES_DIR, GkeTarget, clean_kode_env, gk
 from cluster import (DEMO_NS, KODE_CONTROLLER_NS, KODE_NS, KODE_PROBE, KODE_PROBE_WANT, SENTINEL_NS, ClusterError,
                      check_kode_probe, kode_controller_yaml, kode_manifest, reader_manifest, token_secret)
 from cases import CASE_SETS, CaseError, load_all, load_case, load_every, load_set, select
-from gkemcp import GKE_PROBE_WANT, McpHttp, check_gke_probe, operator_adc_path, prove_gke, write_impersonation_adc
+from gkemcp import GKE_PROBE_WANT, McpHttp, check_gke_probe, prove_gke, sts_token, write_wif_adc
 from grade import score, transcript_flags
 from harness import (ClaudeCodeHarness, CoreAgentHarness, GkeEnv, KodeEnv, RunResult, RunSpec, ToolCall, classify,
                      classify_core_agent, clean_env, core_agent_mcp, mcp_servers, parse_claude_stream,
@@ -598,9 +599,13 @@ class GkeMcpArmTest(unittest.TestCase):
 
     def test_target(self):
         self.assertEqual(self.T.parent, self.PARENT)
-        self.assertEqual(self.T.service_account, "triage-eval-gke-reader@eval-proj.iam.gserviceaccount.com")
+        self.assertEqual(self.T.workload_pool, "eval-proj.svc.id.goog")
+        self.assertEqual(self.T.k8s_user, "serviceAccount:eval-proj.svc.id.goog[triage-eval/gke-mcp-reader]")
+        self.assertEqual(self.T.sts_audience, "identitynamespace:eval-proj.svc.id.goog:https://container.googleapis.com/"
+                                              "v1/projects/eval-proj/locations/us-central1-a/clusters/triage-eval-gke")
         self.assertEqual(self.T.kube_context, "gke_eval-proj_us-central1-a_triage-eval-gke")
-        self.assertEqual(self.T.to_json()["cluster"], "triage-eval-gke")
+        self.assertEqual(self.T.to_json(), {"project": "eval-proj", "location": "us-central1-a",
+                                            "cluster": "triage-eval-gke", "identity": self.T.k8s_user})
 
     def test_system_prompt(self):
         p = system_prompt(ARMS["gke-mcp"], self.T)
@@ -655,39 +660,57 @@ class GkeMcpArmTest(unittest.TestCase):
                          "ap")
         self.assertEqual(base["GOOGLE_CLOUD_PROJECT"], "vp")  # not mutated
 
-    def test_impersonation_adc(self):
-        src = {"type": "authorized_user", "client_id": "c", "client_secret": "s", "refresh_token": "r"}
+    def test_external_account_adc(self):
         with tempfile.TemporaryDirectory() as td:
-            source = Path(td) / "operator.json"
-            source.write_text(json.dumps(src))
-            dest = write_impersonation_adc(Path(td) / "gke" / "adc.json", self.T.service_account, source)
-            self.assertEqual(stat.S_IMODE(os.stat(dest).st_mode), 0o600)
-            adc = json.loads(dest.read_text())
-            self.assertEqual(adc["type"], "impersonated_service_account")
-            self.assertEqual(adc["service_account_impersonation_url"],
-                             "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
-                             "triage-eval-gke-reader@eval-proj.iam.gserviceaccount.com:generateAccessToken")
-            self.assertEqual(adc["source_credentials"], src)
+            token, adc = write_wif_adc(Path(td) / "agent-x.gke", self.T, "ksa.jwt")
+            for f in (token, adc):
+                self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o600, f)
+            self.assertEqual(token.read_text(), "ksa.jwt")
+            self.assertEqual(json.loads(adc.read_text()), {
+                "type": "external_account",
+                "audience": self.T.sts_audience,
+                "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+                "token_url": "https://sts.googleapis.com/v1/token",
+                "credential_source": {"file": str(token)},
+            })  # no service_account_impersonation_url: the federated token is used directly
             with self.assertRaises(FileExistsError):  # never reuses a file someone else wrote
-                write_impersonation_adc(dest, self.T.service_account, source)
-            with self.assertRaises(ClusterError):
-                write_impersonation_adc(Path(td) / "x.json", self.T.service_account, Path(td) / "missing.json")
-        self.assertEqual(operator_adc_path({"GOOGLE_APPLICATION_CREDENTIALS": "/a.json", "CLOUDSDK_CONFIG": "/g"}),
-                         Path("/a.json"))
-        self.assertEqual(operator_adc_path({"CLOUDSDK_CONFIG": "/g"}), Path("/g/application_default_credentials.json"))
-        self.assertEqual(operator_adc_path({}).name, "application_default_credentials.json")
+                write_wif_adc(Path(td) / "agent-x.gke", self.T, "other")
 
-    def test_rbac_adds_the_service_account_to_every_binding(self):
-        sa = self.T.service_account
-        m = reader_manifest(["pods"], [DEMO_NS, SENTINEL_NS, "triage-eval", KODE_NS, "lookout-storm-1"], (sa,))
+    def test_sts_exchange(self):
+        seen = {}
+
+        def post(url, body, headers):
+            seen.update(url=url, form=dict(urllib.parse.parse_qsl(body.decode())), headers=headers)
+            return 200, {}, json.dumps({"access_token": "fed", "token_type": "Bearer", "expires_in": 3599})
+
+        self.assertEqual(sts_token(self.T, "ksa.jwt", post), "fed")
+        self.assertEqual(seen["url"], "https://sts.googleapis.com/v1/token")
+        self.assertEqual(seen["headers"]["Content-Type"], "application/x-www-form-urlencoded")
+        self.assertEqual(seen["form"], {
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange", "audience": self.T.sts_audience,
+            "scope": "https://www.googleapis.com/auth/cloud-platform",
+            "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt", "subject_token": "ksa.jwt"})
+        with self.assertRaisesRegex(ClusterError, "HTTP 400"):
+            sts_token(self.T, "ksa.jwt", lambda u, b, h: (400, {}, '{"error": "invalid_grant"}'))
+
+    def test_rbac_adds_the_workload_identity_to_every_binding(self):
+        m = reader_manifest(["pods"], [DEMO_NS, SENTINEL_NS, "triage-eval", KODE_NS, "lookout-storm-1"], self.T)
         bindings = [i for i in m["items"] if i["kind"] in ("ClusterRoleBinding", "RoleBinding")]
         self.assertEqual(sorted(i["metadata"].get("namespace", "") for i in bindings), ["", DEMO_NS, "lookout-storm-1"])
         for b in bindings:
             self.assertEqual(b["subjects"], [
                 {"kind": "ServiceAccount", "name": "triage-eval-reader", "namespace": "triage-eval"},
-                {"kind": "User", "apiGroup": "rbac.authorization.k8s.io", "name": sa}])
+                {"kind": "User", "apiGroup": "rbac.authorization.k8s.io",
+                 "name": "serviceAccount:eval-proj.svc.id.goog[triage-eval/gke-mcp-reader]"}])
+        # The KSA exists beside the reader, and no binding names it: its token reads nothing by itself.
+        ksa = [i for i in m["items"] if i["kind"] == "ServiceAccount" and i["metadata"]["name"] == "gke-mcp-reader"]
+        self.assertEqual(ksa, [{"apiVersion": "v1", "kind": "ServiceAccount", "automountServiceAccountToken": False,
+                                "metadata": {"name": "gke-mcp-reader", "namespace": "triage-eval"}}])
+        self.assertNotIn("gke-mcp-reader", json.dumps([b["subjects"] for b in bindings]).replace(self.T.k8s_user, ""))
         plain = reader_manifest(["pods"], [DEMO_NS])
         self.assertTrue(all(len(i["subjects"]) == 1 for i in plain["items"] if "subjects" in i))
+        self.assertNotIn("gke-mcp-reader", json.dumps(plain))
 
     def test_classify_and_operations(self):
         self.assertEqual(classify_core_agent("gke_get_k8s_resource", {}), "gke-mcp")
