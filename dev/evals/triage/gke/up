@@ -14,9 +14,11 @@
 # limitations under the License.
 
 # up — the triage eval's GKE cluster (#921): a small throwaway Standard
-# cluster with the examples stack, and the hosted GKE MCP arm's service
-# account. Idempotent: re-running skips what exists. IAM bindings are NOT
-# here; they live in ./grant-iam, which a human reviews and runs.
+# cluster (Workload Identity on) with the examples stack. The hosted GKE
+# MCP arm's identity is a Kubernetes service account the eval runner
+# creates, so there is no Google service account to make here. Idempotent:
+# re-running skips what exists. IAM bindings are NOT here; they live in
+# ./grant-iam, which a human reviews and runs.
 #
 # STAGING PROJECTS ONLY: the eval's scenarios deliberately break workloads.
 #
@@ -48,12 +50,6 @@ fi
 KUBECONFIG="$KUBECONFIG_GKE" gcloud container clusters get-credentials "$CLUSTER" --zone "$ZONE" \
   --project "$PROJECT" >/dev/null 2>&1
 export KUBECONFIG="$KUBECONFIG_GKE" LOOKOUT_EXAMPLES_CONTEXT="$CTX"
-
-if ! exists gcloud iam service-accounts describe "$READER_EMAIL" --project "$PROJECT"; then
-  log "creating GSA $READER_GSA"
-  gcloud iam service-accounts create "$READER_GSA" --project "$PROJECT" \
-    --display-name "triage eval: hosted GKE MCP arm reader (#921)"
-fi
 
 log "examples stack: sentinel, stub daemon, demo workloads"
 (cd "$root" && examples/sentinel/up)

@@ -20,11 +20,19 @@ PROJECT="${PROJECT:-$(gcloud config get-value project 2>/dev/null)}"
 ZONE="${ZONE:-us-central1-a}"
 CLUSTER="${CLUSTER:-triage-eval-gke}"
 CTX="gke_${PROJECT}_${ZONE}_${CLUSTER}"
-# The hosted GKE MCP arm's identity. Its IAM roles (./grant-iam) grant no
-# Kubernetes reads; what it may read in the cluster comes from the eval
-# runner's RBAC, the same grants as triage-eval-reader.
-READER_GSA="triage-eval-gke-reader"
-READER_EMAIL="$READER_GSA@$PROJECT.iam.gserviceaccount.com"
+# The hosted GKE MCP arm's identity: the Kubernetes service account
+# triage-eval/gke-mcp-reader as a Workload Identity Federation principal,
+# with no Google service account, as in core-agent's examples/gke-deploy.
+# The eval runner creates the KSA. Its IAM roles (./grant-iam) grant no
+# Kubernetes reads; what it may read in the cluster comes from the runner's
+# RBAC, the same grants as triage-eval-reader.
+KSA_NS="triage-eval"
+KSA_NAME="gke-mcp-reader"
+principal() {
+  local num
+  num="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
+  echo "principal://iam.googleapis.com/projects/$num/locations/global/workloadIdentityPools/$PROJECT.svc.id.goog/subject/ns/$KSA_NS/sa/$KSA_NAME"
+}
 LABELS="purpose=triage-eval-gke,issue=921"
 # Where core-agent's model calls go (anthropic-vertex).
 VERTEX_PROJECT="${ANTHROPIC_VERTEX_PROJECT_ID:-$PROJECT}"

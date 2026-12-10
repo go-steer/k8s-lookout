@@ -14,8 +14,7 @@
 # limitations under the License.
 
 # down — delete everything ./up and ./grant-iam created: the cluster, the
-# reader's project role bindings, the service account (and with it the
-# operator's binding on it), and the kubeconfig. Safe to re-run.
+# arm principal's project role bindings, and the kubeconfig. Safe to re-run.
 
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -26,16 +25,14 @@ log() { printf '%s down: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 log "deleting cluster $CLUSTER"
 gcloud container clusters delete "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --quiet 2>&1 | tail -1
 
-log "removing the reader's project role bindings"
+log "removing the arm principal's project role bindings"
+member="$(principal)"
 for role in roles/mcp.toolUser roles/container.clusterViewer; do
-  gcloud projects remove-iam-policy-binding "$PROJECT" --member "serviceAccount:$READER_EMAIL" \
+  gcloud projects remove-iam-policy-binding "$PROJECT" --member "$member" \
     --role "$role" --condition None --quiet >/dev/null 2>&1
 done
-gcloud projects remove-iam-policy-binding "$VERTEX_PROJECT" --member "serviceAccount:$READER_EMAIL" \
+gcloud projects remove-iam-policy-binding "$VERTEX_PROJECT" --member "$member" \
   --role roles/aiplatform.user --condition None --quiet >/dev/null 2>&1
-
-log "deleting service account $READER_GSA"
-gcloud iam service-accounts delete "$READER_EMAIL" --project "$PROJECT" --quiet >/dev/null 2>&1
 
 rm -f "$KUBECONFIG_GKE"
 left="$(gcloud container clusters list --project "$PROJECT" --filter "resourceLabels.purpose=triage-eval-gke" \
