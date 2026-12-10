@@ -64,8 +64,8 @@ def operations(tool_calls: list[dict]) -> int:
     (`kubectl get pods; kubectl get events | tail`), so count each kubectl /
     lookout invocation in it; one kode-gopher program can make many, so count
     its client-go request call sites (at least one); a kode-gopher docs or
-    auth lookup reads no cluster and is none; any other MCP or skill call is
-    one; a denied call is none."""
+    auth lookup reads no cluster and is none; any other MCP call (a gke-mcp
+    tool call included) or skill call is one; a denied call is none."""
     n = 0
     for t in tool_calls:
         if t["denied"] or t["kind"] == "kode-other":

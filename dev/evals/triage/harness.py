@@ -29,7 +29,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from arms import KODE_SERVER, Arm, kode_command, kode_env, mcp_command
+from arms import (GKE_SERVER, KODE_SERVER, Arm, GkeTarget, gke_env, gke_server_entry, kode_command, kode_env,
+                  mcp_command)
 
 # Environment variables of an enclosing Claude Code session. A nested
 # headless run must not inherit them (session ids, messaging sockets, effort
@@ -47,6 +48,13 @@ class KodeEnv:
 
 
 @dataclass
+class GkeEnv:
+    """What the gke-mcp arm's core-agent needs (run: gke_setup)."""
+    target: GkeTarget
+    adc: Path  # impersonated_service_account ADC file for target.service_account; 0600, in the scratch dir
+
+
+@dataclass
 class RunSpec:
     prompt: str
     system: str
@@ -59,10 +67,12 @@ class RunSpec:
     timeout_s: int
     budget_usd: float
     kode: KodeEnv | None = None  # set for kode-gopher arms
+    gke: GkeEnv | None = None  # set for gke-mcp arms
 
 
 def mcp_servers(spec: RunSpec) -> dict[str, dict]:
-    """The stdio MCP servers an arm registers: name -> {command, args, env}."""
+    """The MCP servers an arm registers: name -> {command, args, env} for a
+    stdio server, or a core-agent http entry ({"transport": "http", …})."""
     servers = {}
     if spec.arm.lookout_mcp:
         cmd, args = mcp_command(spec.arm, spec.lookout_bin)
@@ -72,6 +82,10 @@ def mcp_servers(spec: RunSpec) -> dict[str, dict]:
             raise RuntimeError(f"arm {spec.arm.name} needs a kode-gopher environment (run kode-up / --kode-gopher-bin)")
         cmd, args = kode_command(spec.kode.binary, spec.kode.namespace)
         servers[KODE_SERVER] = {"command": cmd, "args": args, "env": kode_env(spec.kode.kubeconfig, spec.kode.home)}
+    if spec.arm.gke_mcp:
+        if spec.gke is None:
+            raise RuntimeError(f"arm {spec.arm.name} needs a GKE environment (--gke-project/--gke-location/--gke-cluster)")
+        servers[GKE_SERVER] = gke_server_entry()
     return servers
 
 
@@ -79,7 +93,7 @@ def mcp_servers(spec: RunSpec) -> dict[str, dict]:
 class ToolCall:
     name: str
     input: dict
-    kind: str  # kubectl | lookout-cli | lookout-mcp | kode-exec | kode-other | skill | other
+    kind: str  # kubectl | lookout-cli | lookout-mcp | kode-exec | kode-other | gke-mcp | skill | other
     ok: bool | None = None  # None: no result seen (run cut off)
     denied: bool = False
     output_chars: int = 0
@@ -234,6 +248,9 @@ class ClaudeCodeHarness(Harness):
         return cmd
 
     def run(self, spec: RunSpec, transcript: Path) -> RunResult:
+        if spec.arm.gke_mcp:
+            # Claude Code has no Google OAuth for HTTP MCP servers.
+            raise RuntimeError(f"arm {spec.arm.name} runs on the core-agent harness only")
         wd = spec.workdir
         cfg = wd.parent / (wd.name + ".claude-config")
         cfg.mkdir(parents=True, exist_ok=True)
@@ -379,6 +396,8 @@ class CoreAgentHarness(Harness):
             allow.append("mcp:lookout_*")
         if arm.kode_gopher:
             allow.append(f"mcp:{KODE_SERVER}_*")
+        if arm.gke_mcp:
+            allow.append(f"mcp:{GKE_SERVER}_*")
         if arm.skills:
             allow.append("skill:*")
         disable = list(_CORE_AGENT_OTHER_TOOLS) + ([] if arm.shell else ["bash"])
@@ -411,8 +430,7 @@ class CoreAgentHarness(Harness):
         (agents / "config.json").write_text(json.dumps(self.config(spec), indent=2))
         servers = mcp_servers(spec)
         if servers:
-            (agents / "mcp.json").write_text(json.dumps({"version": 1, "agentic_wrap": False, "servers": {
-                name: {"transport": "stdio", **s, "agentic_never": True} for name, s in servers.items()}}, indent=2))
+            (agents / "mcp.json").write_text(json.dumps(core_agent_mcp(servers), indent=2))
         if spec.arm.skills:
             install_skills(agents / "skills", spec.skills_dir)
 
@@ -426,6 +444,9 @@ class CoreAgentHarness(Harness):
         if "GOOGLE_APPLICATION_CREDENTIALS" not in env and adc.exists():
             env["GOOGLE_APPLICATION_CREDENTIALS"] = str(adc)
         env.setdefault("CLOUDSDK_CONFIG", str(real_home / ".config" / "gcloud"))
+        if spec.gke:  # mcp_servers refused a gke-mcp arm without one
+            # One ADC per process: model calls on anthropic-vertex use it too.
+            env = gke_env(env, spec.gke.adc)
 
         start = time.monotonic()
         status, error = "ok", ""
@@ -448,11 +469,20 @@ class CoreAgentHarness(Harness):
         return res
 
 
+def core_agent_mcp(servers: dict[str, dict]) -> dict:
+    """core-agent's .agents/mcp.json for mcp_servers' entries: stdio unless
+    an entry names its own transport (gke-mcp: http), never digested."""
+    return {"version": 1, "agentic_wrap": False, "servers": {
+        name: {"transport": "stdio", **s, "agentic_never": True} for name, s in servers.items()}}
+
+
 def classify_core_agent(name: str, args: dict) -> str:
     if name.startswith("lookout_"):
         return "lookout-mcp"
     if name.startswith(f"{KODE_SERVER}_"):
         return classify_kode(name.removeprefix(f"{KODE_SERVER}_"))
+    if name.startswith(f"{GKE_SERVER}_"):
+        return "gke-mcp"
     if name in ("list_skills", "load_skill", "load_skill_resource"):
         return "skill"
     if name == "bash":

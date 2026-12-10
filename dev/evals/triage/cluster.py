@@ -75,18 +75,22 @@ HIDDEN_NAMESPACES = (SENTINEL_NS, READER_NS, KODE_NS, KODE_CONTROLLER_NS)
 NODE_SUBRESOURCES = ["nodes/proxy", "nodes/stats", "nodes/metrics"]
 
 
-def _binding(kind: str, name: str, role: str, namespace: str | None = None) -> dict:
+def _binding(kind: str, name: str, role: str, namespace: str | None = None, users: tuple[str, ...] = ()) -> dict:
     meta = {"name": name} | ({"namespace": namespace} if namespace else {})
     return {
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": kind, "metadata": meta,
         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": role},
-        "subjects": [{"kind": "ServiceAccount", "name": READER, "namespace": READER_NS}],
+        "subjects": [{"kind": "ServiceAccount", "name": READER, "namespace": READER_NS}]
+        + [{"kind": "User", "apiGroup": "rbac.authorization.k8s.io", "name": u} for u in users],
     }
 
 
-def reader_manifest(resource_names: list[str], namespaces: list[str]) -> dict:
+def reader_manifest(resource_names: list[str], namespaces: list[str], users: tuple[str, ...] = ()) -> dict:
     """RBAC objects for the reader. resource_names: `kubectl api-resources -o name`
-    output (`pods`, `deployments.apps`, …)."""
+    output (`pods`, `deployments.apps`, …). users: other identities that read
+    exactly what the reader reads (the gke-mcp arm's Google service account,
+    which GKE authenticates as User <email>); each is a subject on every
+    binding, so it loses the hidden namespaces' logs the same way."""
     by_group: dict[str, set[str]] = {}
     for name in resource_names:
         res, _, group = name.partition(".")
@@ -100,11 +104,12 @@ def reader_manifest(resource_names: list[str], namespaces: list[str]) -> dict:
         {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": READER, "namespace": READER_NS}},
         {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": READER},
          "rules": rules},
-        _binding("ClusterRoleBinding", READER, READER),
+        _binding("ClusterRoleBinding", READER, READER, users=users),
         {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": LOGS_ROLE},
          "rules": [{"apiGroups": [""], "resources": ["pods/log"], "verbs": ["get"]}]},
     ]
-    items += [_binding("RoleBinding", LOGS_ROLE, LOGS_ROLE, ns) for ns in namespaces if ns not in HIDDEN_NAMESPACES]
+    items += [_binding("RoleBinding", LOGS_ROLE, LOGS_ROLE, ns, users)
+              for ns in namespaces if ns not in HIDDEN_NAMESPACES]
     return {"apiVersion": "v1", "kind": "List", "items": items}
 
 
@@ -320,9 +325,10 @@ def expected_context() -> str:
 
 
 class Cluster:
-    def __init__(self, lookout_bin: Path, state_dir: Path):
+    def __init__(self, lookout_bin: Path, state_dir: Path, reader_users: tuple[str, ...] = ()):
         self.lookout_bin = lookout_bin
         self.state_dir = state_dir
+        self.reader_users = reader_users  # see reader_manifest
 
     def kubectl(self, *args: str, input: str | None = None, timeout: int = 120, check: bool = True) -> str:
         p = subprocess.run(["kubectl", *args], input=input, capture_output=True, text=True, timeout=timeout)
@@ -367,7 +373,7 @@ class Cluster:
         # A reverted scenario's namespace may still be terminating; it refuses new objects.
         listing = json.loads(self.kubectl("get", "ns", "-o", "json"))["items"]
         namespaces = [n["metadata"]["name"] for n in listing if n.get("status", {}).get("phase") != "Terminating"]
-        self.kubectl("apply", "-f", "-", input=json.dumps(reader_manifest(names, namespaces)))
+        self.kubectl("apply", "-f", "-", input=json.dumps(reader_manifest(names, namespaces, self.reader_users)))
         # A namespace that became hidden after a binding was made (an older
         # runner, a kode namespace created later) must lose it.
         for ns in HIDDEN_NAMESPACES:
