@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# grant-iam — the one step of the GKE eval setup that changes IAM, kept out
+# of ./up so a human reviews and runs it. ./down removes every binding
+# added here.
+#
+# The hosted GKE MCP arm's service account gets the three project roles
+# core-agent's examples/gke-deploy gives its agent:
+#   mcp.toolUser              call the MCP server's tools at all
+#   container.clusterViewer   clusters.get, so the server can reach the cluster
+#   aiplatform.user           Vertex inference: core-agent has one Google
+#                             identity per process, so its model calls go out
+#                             as this account too
+# None grants Kubernetes object reads: those come from the eval runner's
+# RBAC, which gives this account the same grants as triage-eval-reader.
+# Vertex runs in $VERTEX_PROJECT (ANTHROPIC_VERTEX_PROJECT_ID, default the
+# cluster's project).
+#
+# The operator running the eval gets serviceAccountTokenCreator on that one
+# account, so the runner can mint its tokens (impersonation) without a key.
+
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=dev/evals/triage/gke/env
+source "$here/env"
+
+operator="${OPERATOR:-$(gcloud config get-value account 2>/dev/null)}"
+echo "granting $READER_EMAIL on project $PROJECT:" >&2
+for role in roles/mcp.toolUser roles/container.clusterViewer; do
+  gcloud projects add-iam-policy-binding "$PROJECT" --member "serviceAccount:$READER_EMAIL" \
+    --role "$role" --condition None --quiet >/dev/null
+  echo "  $role" >&2
+done
+gcloud projects add-iam-policy-binding "$VERTEX_PROJECT" --member "serviceAccount:$READER_EMAIL" \
+  --role roles/aiplatform.user --condition None --quiet >/dev/null
+echo "  roles/aiplatform.user (on $VERTEX_PROJECT)" >&2
+echo "letting $operator impersonate it (serviceAccountTokenCreator on that account only)" >&2
+gcloud iam service-accounts add-iam-policy-binding "$READER_EMAIL" --project "$PROJECT" \
+  --role roles/iam.serviceAccountTokenCreator --member "user:$operator" --quiet >/dev/null
+echo "done; IAM changes take a minute or two to propagate" >&2

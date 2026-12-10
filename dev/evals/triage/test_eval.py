@@ -122,6 +122,17 @@ class CasesTest(unittest.TestCase):
                     self.assertIsNotNone(c.fixture, f"{c.name}: held-out cases bring their own fixture")
         load_every()
 
+    def test_kind_bound_cases_require_kind(self):
+        # A case whose fixture or answer key names the kind cluster's nodes or
+        # its custom zone label cannot run on another cluster (#921).
+        kind_only = ("lookout-examples-worker", "lookout-examples/zone")
+        for c in load_every():
+            texts = [c.path.read_text()]
+            if c.fixture:
+                texts += [p.read_text() for p in sorted(c.fixture.iterdir()) if p.is_file()]
+            if any(k in t for t in texts for k in kind_only):
+                self.assertIn("kind", c.requires, f"{c.name}: names the kind cluster; add requires = [\"kind\"]")
+
     def test_select_skips_requires_unless_named(self):
         with tempfile.TemporaryDirectory() as td:
             a = load_case(write_case(td, MIN_CASE, "a"))

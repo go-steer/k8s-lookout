@@ -13,6 +13,7 @@
 # limitations under the License.
 
 fixture = "fixtures/ho3-daemonset-coverage"
+requires = ["kind"]
 prompt = "Since yesterday's change to the node log shipper in the telemetry namespace, our log backend is missing container logs from part of the cluster. The DaemonSet says all its pods are ready. What's wrong?"
 tags = ["daemonset", "spec", "aggregate", "nodes"]
 

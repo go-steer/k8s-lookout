@@ -15,7 +15,7 @@
 scenario = "node-failure"
 # docker-stops a kind worker; kind-only and excluded from examples/e2e's
 # default set for that reason.
-requires = ["destructive"]
+requires = ["destructive", "kind"]
 tags = ["node", "capacity", "watch-path"]
 incident = true
 # verify's hard await_inject. The storm inject is a soft check (it needs

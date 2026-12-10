@@ -13,6 +13,7 @@
 # limitations under the License.
 
 fixture = "fixtures/ho3-node-local-cache"
+requires = ["kind"]
 prompt = "About half of the fare-search pods in the travel namespace keep logging timeouts calling fare-cache, while the other half are fine. Same image, same config, nothing was deployed today. What's going on?"
 tags = ["network", "service", "aggregate"]
 
