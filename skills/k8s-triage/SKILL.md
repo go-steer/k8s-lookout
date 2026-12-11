@@ -122,7 +122,13 @@ which sections follow), then critical `delta`/`edges` findings (usually the
 root cause is here), then `logs` templates for the application's own words,
 then `radius` for what else is affected.
 
-What the spec section answers without a `kubectl get -o yaml`: each
+The spec section's `spec.resource` line carries `spec=`, the target's
+**complete** spec as `path=value` pairs
+(`spec.template.spec.dnsPolicy=Default spec.paused=true …`), secrets
+masked. It leaves out only the values the API server writes by default, so
+**a field absent from `spec=` is at its default, not hidden** — read it
+before concluding something is not set. The other details are what lookout
+derives from the same object. Each
 `spec.container` carries `command` and `args` (sanitized like env — a
 credential flag or a secret-shaped argument reads `[REDACTED]`) and its
 `mounts`, and its `ports` show a `hostPort` when set
@@ -147,8 +153,10 @@ forbidden`). The scheduler's own message stays the finding's
 Deployment, the delta section ends with up to three `rollout.revision`
 lines, newest first — the second one's `images` is what a rollback
 restores, and `changed=` on the first names the template fields that
-differ (`keeper:command`, `keeper:image`, `volumes`, …; names, never
-values):
+differ (`keeper:command`, `keeper:image`, `volumes`, …, then any other
+pod-spec or container field by its own name: `dnsPolicy`,
+`keeper:securityContext`, `annotations` for a `kubectl rollout restart`;
+names, never values):
 
 ```lookout-golden
 kind=spec.container severity=info namespace=prod kind_of_object=Deployment name=keeper section=spec container=keeper image=registry.example.com/keeper:v3 command="python -c \"raise SystemExit(1)\"" args="--hmac [REDACTED] --db-password=[REDACTED] --log-level=debug" mounts=creds:/etc/creds:ro,conf/keeper.yaml:/etc/keeper/keeper.yaml
@@ -239,7 +247,7 @@ MCP tool with the same payload:
 | anything wrong in this cluster / namespace? | `lookout triage delta` | whole cluster by default; `--namespace=X` to scope; `--only=pods,nodes,pdb,system,quota,hpa` to trim classes |
 | what is this container actually logging? | `lookout triage logs --workload=Deployment/prod/api --since=30m` | Drain-clustered templates with counts, not raw lines; `--previous` reads what a crashed container said before it died |
 | is its config/dependency wiring broken? | `lookout state edges --workload=Deployment/prod/api` | verifies ConfigMap/Secret keys, Service selectors + endpoints + targetPorts, Ingress backends, RBAC refs, TLS expiry — emits only broken edges (`lookout state edges -A` or `--namespace=prod` sweeps every workload in scope, plus every `kubernetes.io/tls` Secret for expiry, referenced or not, with `referenced_by=` saying what uses it) |
-| what exactly is this object's spec? | `lookout triage spec Deployment/prod/api` | kubectl describe, but token-dense and secret-safe; accepts kubectl aliases (`po`, `deploy`, `svc`, `cm`, …) and CRDs via discovery. A workload's own spec is already in the bundle; reach for this (MCP `k8s_resource_spec`, in the `triage` profile) for an object the bundle names but does not join — a Node, a PVC or StorageClass, a custom resource |
+| what exactly is this object's spec? | `lookout triage spec Deployment/prod/api` | the complete spec (`spec=`, defaults left out), secret-safe; accepts kubectl aliases (`po`, `deploy`, `svc`, `cm`, …) and CRDs via discovery. A workload's own spec is already in the bundle; reach for this (MCP `k8s_resource_spec`, in the `triage` profile) for an object the bundle names but does not join — a Node, a PVC or StorageClass, a custom resource |
 | what changed before it broke? | `lookout triage changes Deployment/prod/api --since=30m` | rollouts, config/secret updates, rescales, node ops in the target's graph neighborhood, chronological — see "What changed before onset" |
 | what has the *system* done to it lately? | `lookout triage events --workload=Deployment/prod/api --since=1h` | deduped event timeline over the whole owner-reference tree, with HPA-thrash detection — see "Event timeline vs logs" |
 | who else is affected? | `lookout triage radius Deployment/prod/api` | upstream routes, lateral co-tenants, downstream dependencies, with hop counts — see "Impact" |

@@ -87,8 +87,16 @@ func specFindings(kind string, t specTarget, u map[string]any) []emit.Finding {
 		}
 		head.Details = append(head.Details, nodeDetails(u)...)
 	default:
+		if completeSpecKinds[kind] {
+			break // Job, CronJob: spec= below drops their defaults
+		}
 		if flat := flattenSpec(u); flat != "" {
 			head.Details = append(head.Details, emit.Field{Key: "spec", Value: flat})
+		}
+	}
+	if completeSpecKinds[kind] {
+		if f, ok := completeSpecDetail(kind, u); ok {
+			head.Details = append(head.Details, f)
 		}
 	}
 	appendPhase(&head, u, t.typed)
@@ -756,9 +764,13 @@ func conditionAbnormal(condType, status string) bool {
 
 // --- Generic fallback -----------------------------------------------------
 
-// specFlattenMax caps the generic spec detail; past it the value ends
-// with an explicit truncation marker rather than silently stopping.
-const specFlattenMax = 4096
+// specFlattenMax caps spec=; past it the value ends with an explicit
+// truncation marker rather than silently stopping. It guards against a
+// pathological object (a custom resource carrying a large document),
+// not a workload: the largest pod template measured on a GKE cluster
+// (#918), a system DaemonSet with every default kept, flattens to
+// about 19 KiB. Missing a field costs more than the tokens.
+const specFlattenMax = 64 << 10
 
 // flattenSpec renders every non-system top-level field (everything
 // but kind/apiVersion/metadata/status) as sorted path=value pairs —

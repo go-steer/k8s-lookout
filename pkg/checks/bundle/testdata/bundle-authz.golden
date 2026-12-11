@@ -1,5 +1,5 @@
 kind=bundle.target severity=info namespace=reports kind_of_object=Deployment name=scheduler workload=Deployment/reports/scheduler pods=1 sections=spec,delta,events,edges,radius,logs
-kind=spec.resource severity=info namespace=reports kind_of_object=Deployment name=scheduler section=spec replicas=1 selector="app=scheduler"
+kind=spec.resource severity=info namespace=reports kind_of_object=Deployment name=scheduler section=spec replicas=1 selector="app=scheduler" spec="spec.replicas=1 spec.selector.matchLabels.app=scheduler spec.template.metadata.labels.app=scheduler spec.template.spec.containers[0].image=registry.example.com/scheduler:v1 spec.template.spec.containers[0].name=app spec.template.spec.serviceAccountName=scheduler"
 kind=spec.pod_template severity=info namespace=reports kind_of_object=Deployment name=scheduler section=spec service_account=scheduler sa_grants=none
 kind=spec.container severity=info namespace=reports kind_of_object=Deployment name=scheduler section=spec container=app image=registry.example.com/scheduler:v1
 kind=workload.rollout severity=critical namespace=reports kind_of_object=Deployment name=scheduler reason=RolloutIncomplete section=delta desired=1 ready=0 updated=1 available=0

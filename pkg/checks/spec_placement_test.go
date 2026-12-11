@@ -118,7 +118,7 @@ func TestSpecPodPlacementElidesPlatformTolerations(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "orders-1", Namespace: "prod"}, Spec: spec}
 	res := checktest.Run(t, specCmd(pod), "Pod/prod/orders-1")
-	if !strings.Contains(res.Stdout, ` tolerations="dedicated=orders:NoSchedule"`+"\n") {
+	if !strings.Contains(res.Stdout, ` tolerations="dedicated=orders:NoSchedule" `) {
 		t.Errorf("tolerations:\n%s", res.Stdout)
 	}
 
@@ -130,7 +130,7 @@ func TestSpecPodPlacementElidesPlatformTolerations(t *testing.T) {
 		corev1.Toleration{Key: "node.kubernetes.io/disk-pressure", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
 		corev1.Toleration{Key: "node.kubernetes.io/unreachable", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute})
 	res = checktest.Run(t, specCmd(ds), "Pod/prod/orders-1")
-	if !strings.Contains(res.Stdout, ` tolerations="dedicated=orders:NoSchedule"`+"\n") {
+	if !strings.Contains(res.Stdout, ` tolerations="dedicated=orders:NoSchedule" `) {
 		t.Errorf("DaemonSet pod tolerations:\n%s", res.Stdout)
 	}
 

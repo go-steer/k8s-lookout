@@ -1,5 +1,5 @@
 kind=bundle.target severity=info namespace=prod kind_of_object=Deployment name=api workload=Deployment/prod/api pods=2 sections=spec,delta,events,edges,radius,logs
-kind=spec.resource severity=info namespace=prod kind_of_object=Deployment name=api section=spec labels="app=api" replicas=2 selector="app=api"
+kind=spec.resource severity=info namespace=prod kind_of_object=Deployment name=api section=spec labels="app=api" replicas=2 selector="app=api" spec="spec.replicas=2 spec.selector.matchLabels.app=api spec.template.metadata.labels.app=api spec.template.spec.containers[0].image=registry.example.com/api:v2 spec.template.spec.containers[0].name=api"
 kind=spec.container severity=info namespace=prod kind_of_object=Deployment name=api section=spec container=api image=registry.example.com/api:v2
 kind=pod.imagepull severity=critical namespace=prod kind_of_object=Pod name=api-7c9d8-bbbbb reason=ImagePullBackOff message="Back-off pulling image \"registry.example.com/api:v3-typo\"" section=delta container=api image=registry.example.com/api:v3-typo
 kind=workload.rollout severity=warning namespace=prod kind_of_object=Deployment name=api reason=RolloutIncomplete section=delta desired=2 ready=1 updated=2 available=1
