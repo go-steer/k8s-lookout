@@ -326,7 +326,8 @@ def cmd_kode_up(args) -> int:
         else:
             with urllib.request.urlopen(AGENT_SANDBOX_URL, timeout=120) as r:
                 upstream = r.read().decode()
-        cluster.kode_up(args.image, args.kind_cluster, upstream)
+        kind = args.kind_cluster if expected_context().startswith("kind-") else ""
+        cluster.kode_up(args.image, kind, upstream)
     except (ClusterError, OSError, subprocess.SubprocessError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1

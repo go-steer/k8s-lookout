@@ -365,16 +365,24 @@ class CoreAgentHarness(Harness):
     tools, background agents, the watchdog, session titles.
 
     Env: CORE_AGENT_BIN (default: core-agent on PATH), CORE_AGENT_PROVIDER
-    (default anthropic-vertex; project/region from ANTHROPIC_VERTEX_PROJECT_ID
-    and CLOUD_ML_REGION).
+    (default: from the model, see provider_for; project/region from
+    ANTHROPIC_VERTEX_PROJECT_ID and CLOUD_ML_REGION, which also default
+    GOOGLE_CLOUD_PROJECT/GOOGLE_CLOUD_LOCATION for Gemini on vertex).
     """
 
     name = "core-agent"
 
     def __init__(self, binary: str | None = None, provider: str | None = None):
         self.binary = binary or os.environ.get("CORE_AGENT_BIN") or shutil.which("core-agent") or "core-agent"
-        self.provider = provider or os.environ.get("CORE_AGENT_PROVIDER", "anthropic-vertex")
+        self.provider = provider or os.environ.get("CORE_AGENT_PROVIDER", "")
         self._version = None
+
+    def provider_for(self, model: str) -> str:
+        """The pinned provider, else Gemini models on vertex and everything
+        else (Claude) on anthropic-vertex, so one run can mix the two."""
+        if self.provider:
+            return self.provider
+        return "vertex" if model.startswith("gemini") else "anthropic-vertex"
 
     def version(self) -> str:
         if self._version is None:
@@ -403,7 +411,7 @@ class CoreAgentHarness(Harness):
         disable = list(_CORE_AGENT_OTHER_TOOLS) + ([] if arm.shell else ["bash"])
         return {
             "version": 1,
-            "model": {"provider": self.provider, "name": spec.model, "builtin_tools": {"web_search": False}},
+            "model": {"provider": self.provider_for(spec.model), "name": spec.model, "builtin_tools": {"web_search": False}},
             "permissions": {"mode": "allow", "use_builtin_allow": False, "allow": allow},
             "tools": {"disable": disable},
             "agent": {"session_title": False, "max_wallclock_seconds": spec.timeout_s},
@@ -412,7 +420,7 @@ class CoreAgentHarness(Harness):
     def command(self, spec: RunSpec, config_path: Path) -> list[str]:
         return [
             self.binary, "-p", spec.prompt, "-c", str(config_path),
-            "--provider", self.provider, "--model", spec.model,
+            "--provider", self.provider_for(spec.model), "--model", spec.model,
             "--append-system-prompt", spec.system,
             "--permission-mode", "allow",
             "--no-mcp-digest", "--agentic-tools=false", "--no-background-agents",
@@ -444,9 +452,17 @@ class CoreAgentHarness(Harness):
         if "GOOGLE_APPLICATION_CREDENTIALS" not in env and adc.exists():
             env["GOOGLE_APPLICATION_CREDENTIALS"] = str(adc)
         env.setdefault("CLOUDSDK_CONFIG", str(real_home / ".config" / "gcloud"))
+        if "ANTHROPIC_VERTEX_PROJECT_ID" in env:
+            env.setdefault("GOOGLE_CLOUD_PROJECT", env["ANTHROPIC_VERTEX_PROJECT_ID"])
+        # Gemini 4 models are served from the global endpoint only.
+        env.setdefault("GOOGLE_CLOUD_LOCATION", env.get("CLOUD_ML_REGION", "global"))
         if spec.gke:  # mcp_servers refused a gke-mcp arm without one
             # One ADC per process: model calls on anthropic-vertex use it too.
             env = gke_env(env, spec.gke.adc)
+            if self.provider_for(spec.model) == "vertex":
+                # gke_env blanks GOOGLE_CLOUD_PROJECT, which is how vertex
+                # finds its project; give it the model project back.
+                env["GOOGLE_CLOUD_PROJECT"] = env.get("ANTHROPIC_VERTEX_PROJECT_ID", "")
 
         start = time.monotonic()
         status, error = "ok", ""
@@ -464,7 +480,7 @@ class CoreAgentHarness(Harness):
         res.duration_s = round(time.monotonic() - start, 1)
         if status != "ok":
             res.status, res.error = status, error
-        elif p.returncode != 0 and res.status == "ok":
+        elif p.returncode != 0 and (res.status == "ok" or res.error == "no result event"):
             res.status, res.error = "error", f"exit {p.returncode}: {stderr.strip()[-500:]}"
         return res
 
