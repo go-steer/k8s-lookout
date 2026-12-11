@@ -181,9 +181,13 @@ def tool_payload(result: dict) -> tuple[dict, bool]:
 
 def auth_allowed(result: dict) -> bool | None:
     """check_k8s_auth's `kubectl auth can-i` answer: True, False, or None
-    when it gave neither."""
+    when it gave neither. Like kubectl, the server prefixes a colored
+    warning for a subresource (`pods/log`, `pods/exec`) discovery doesn't
+    list, then answers on the last line, so read only that line."""
     body, _ = tool_payload(result)
-    answer = str(body.get("result", "")).strip().lower()
+    text = _ANSI.sub("", str(body.get("result", "")))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    answer = lines[-1].lower() if lines else ""
     if answer.startswith("yes"):
         return True
     if answer.startswith("no"):
@@ -191,6 +195,7 @@ def auth_allowed(result: dict) -> bool | None:
     return None
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _POD_KIND = re.compile(r'"kind"\s*:\s*"Pod"')
 
 

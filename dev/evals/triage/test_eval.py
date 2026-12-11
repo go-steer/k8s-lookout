@@ -31,7 +31,7 @@ from arms import (ARMS, DEFAULT_ARMS, PROXIES_DIR, GkeTarget, clean_kode_env, gk
 from cluster import (DEMO_NS, KODE_CONTROLLER_NS, KODE_NS, KODE_PROBE, KODE_PROBE_WANT, SENTINEL_NS, ClusterError,
                      check_kode_probe, kode_controller_yaml, kode_manifest, reader_manifest, token_secret)
 from cases import CASE_SETS, CaseError, load_all, load_case, load_every, load_set, select
-from gkemcp import GKE_PROBE_WANT, McpHttp, check_gke_probe, prove_gke, sts_token, write_wif_adc
+from gkemcp import GKE_PROBE_WANT, McpHttp, auth_allowed, check_gke_probe, prove_gke, sts_token, write_wif_adc
 from grade import score, transcript_flags
 from harness import (ClaudeCodeHarness, CoreAgentHarness, GkeEnv, KodeEnv, RunResult, RunSpec, ToolCall, classify,
                      classify_core_agent, clean_env, core_agent_mcp, mcp_servers, parse_claude_stream,
@@ -841,6 +841,17 @@ class GkeProbeTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ClusterError, "bad parent"):
             McpHttp(self.URL, "tok", err).call("check_k8s_auth", {})
+
+    def test_auth_answer_after_a_subresource_warning(self):
+        # Recorded from the hosted server (2026-12-11): like kubectl auth can-i,
+        # it warns that discovery doesn't list pods/log, then answers last.
+        warn = "\u001b[33;1mWarning:\u001b[0m the server doesn't have a resource type 'pods/log'\n\n"
+        self.assertTrue(auth_allowed({"structuredContent": {"result": warn + "yes"}}))
+        self.assertFalse(auth_allowed({"structuredContent": {"result": warn + 'no - requires one of '
+                                       '["container.thirdPartyObjects.get"] permission(s) in Cloud IAM'}}))
+        self.assertTrue(auth_allowed({"structuredContent": {"result": "yes"}}))
+        self.assertIsNone(auth_allowed({"structuredContent": {"result": warn}}))
+        self.assertIsNone(auth_allowed({"structuredContent": {}}))
 
 
 if __name__ == "__main__":
