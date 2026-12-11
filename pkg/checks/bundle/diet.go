@@ -38,7 +38,8 @@ package bundle
 //     condition= joining them), the Deployment controller's stock
 //     "does not have minimum availability" message, the projected
 //     ServiceAccount token volume every pod carries, and the base64
-//     blob of an inline script (unreadable, and truncated anyway).
+//     blob of an inline script (unreadable, and truncated anyway), in
+//     command=, args= and the complete spec= alike.
 //
 // The facts each cut line carried stay in the bundle: nothing here
 // drops the only line saying something. Measured against the core
@@ -154,6 +155,11 @@ func dietSpec(fs []emit.Finding) []emit.Finding {
 		switch f.Kind {
 		case "spec.resource":
 			f.Details = dropListItems(f.Details, "volumes", isTokenVolume)
+			for i, d := range f.Details {
+				if d.Key == "spec" {
+					f.Details[i].Value = elideBlobs(d.Value)
+				}
+			}
 		case "spec.container":
 			f.Details = dropListItems(f.Details, "mounts", isTokenVolume)
 			for i, d := range f.Details {
