@@ -13,6 +13,7 @@
 # limitations under the License.
 
 fixture = "fixtures/ho3-spread-label"
+requires = ["kind"]
 prompt = "We shipped the new ranker for search-api in the search namespace a while ago and the rollout still hasn't finished. The cluster has plenty of free capacity. Why is it stuck?"
 tags = ["scheduling", "rollout", "spec", "two-hop"]
 

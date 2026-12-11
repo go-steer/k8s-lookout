@@ -48,6 +48,7 @@ That's safe because no agent can change the cluster (see Isolation).
 | `cli-skills` | `kubectl` + `lookout` + [`skills/`](../../../skills/) installed | |
 | `mcp-only-triage-lean` | `mcp-only-triage` through a proxy that moves the output-field glossary out of tool descriptions ([`proxies/lean_descriptions.py`](proxies/lean_descriptions.py)). Lookout does this natively since #878, so against a newer binary the proxy finds no glossary and relays everything unchanged. It stays for measuring older binaries | |
 | `kode-gopher` | [kode-gopher](https://github.com/gke-demos/kode-gopher)'s MCP tools only, no shell, no lookout: the model writes Go against client-go, run in a sandbox pod (code mode). Needs a one-time `run kode-up` (see [The kode-gopher arm](#the-kode-gopher-arm)) | |
+| `gke-mcp` | the hosted GKE MCP server's read-only tools only, no shell, no lookout. core-agent harness only, on a GKE cluster (see [The gke-mcp arm](#the-gke-mcp-arm)) | |
 
 `kubectl` is the control; `mcp-only-triage` is the shape an agent without
 shell access runs in, where lookout must cover everything. The `triage`
@@ -258,6 +259,118 @@ every arm, so a "what's wrong in this cluster" sweep sees them, and lookout
 watches them. Each run claims its own sandbox, and a kode-gopher run has
 to compile every program: expect more wall time per call than a kubectl
 call.
+
+## The gke-mcp arm
+
+The hosted GKE MCP server, `https://container.googleapis.com/mcp/read-only`,
+is the agent's only tool (#921). The arm registers it with core-agent
+exactly as core-agent's `examples/gke-deploy/.agents/mcp.json` ships it:
+HTTP transport, `read_only`, Google OAuth with the `container.read-only`
+scope, and the example's `tool_notes` for `get_k8s_resource`. That is the
+production configuration, so it is the fair one. core-agent names the tools
+`gke_<tool>`. Each call counts as one cluster read.
+
+It runs on the core-agent harness only, because Claude Code can't refresh
+Google OAuth tokens for an HTTP MCP server. Pin models with `@`:
+
+```sh
+export TRIAGE_GKE_PROJECT=<project> TRIAGE_GKE_LOCATION=<zone> TRIAGE_GKE_CLUSTER=<cluster>
+dev/evals/triage/run gke-check            # the probe gate on its own
+dev/evals/triage/run run --arms kubectl,mcp-only-triage,core-agent:gke-mcp@claude-sonnet-5-5,core-agent:gke-mcp@claude-haiku-4-5
+```
+
+`--gke-project`, `--gke-location` and `--gke-cluster` override the
+environment. The arm refuses to start without all three, and `meta.json`
+records them under `gke`. The kubectl context must be the same cluster,
+because faults are injected through it. The runner warns when the context
+isn't gcloud's name for these coordinates.
+
+It is opt-in. Default runs never touch the pieces below.
+
+**Identity.** The core-agent process authenticates as a GKE workload
+identity, never as you. This is Workload Identity Federation for GKE with a
+direct principal, the scheme core-agent's `examples/gke-deploy` uses, so no
+Google service account is involved:
+
+1. The runner creates the Kubernetes ServiceAccount `gke-mcp-reader` in
+   `triage-eval`, next to the reader.
+2. For each agent run, it mints a 1-hour token for that ServiceAccount, with
+   audience `<project>.svc.id.goog`.
+3. It writes that token and an ADC file of type `external_account` (both
+   mode 0600) to a directory beside the agent's workdir, outside the agent's
+   cwd. The ADC file has no `service_account_impersonation_url`:
+
+   ```json
+   {"type": "external_account",
+    "audience": "identitynamespace:<project>.svc.id.goog:https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>",
+    "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+    "token_url": "https://sts.googleapis.com/v1/token",
+    "credential_source": {"file": "<run dir>/ksa-token"}}
+   ```
+
+4. core-agent's Google libraries exchange that token at STS and use the
+   federated access token directly.
+
+The credentials file holds only a short-lived token for that ServiceAccount,
+never your refresh token. The runner deletes both files when the agent run
+ends, even with `--keep-scratch`.
+
+core-agent gets `GOOGLE_APPLICATION_CREDENTIALS` pointing at the ADC file,
+its usual empty `HOME`, and `CLOUDSDK_CONFIG`, `GOOGLE_CLOUD_PROJECT` and
+`GOOGLE_CLOUD_QUOTA_PROJECT` blanked. If `ANTHROPIC_VERTEX_PROJECT_ID` is
+unset, `GOOGLE_CLOUD_PROJECT` moves there first, so the model provider keeps
+its project.
+
+core-agent uses one set of Google credentials per process. With the default
+`anthropic-vertex` provider, the model calls also go out as this identity.
+The maintainer grants the IAM roles to the principal
+`principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/triage-eval/sa/gke-mcp-reader`:
+
+- `roles/mcp.toolUser`;
+- `roles/container.clusterViewer`;
+- `roles/aiplatform.user` on the model's project.
+
+None of them grants Kubernetes object reads.
+
+**Kubernetes access is RBAC only.** The API server sees the federated token
+as `serviceAccount:<project>.svc.id.goog[triage-eval/gke-mcp-reader]`. When
+the arm is selected, the runner adds that `User` as a second subject on
+every binding it makes for `triage-eval-reader`: the cluster-wide read
+binding and the per-namespace log bindings. The identity reads exactly what
+the reader reads, and like the reader it has no log binding in the hidden
+namespaces. The name doesn't depend on any object's UID, so recreating the
+namespace keeps the IAM bindings valid.
+
+The ServiceAccount itself has no RBAC. Used against the API server, its own
+token reads nothing.
+
+**Probe gate.** Before any agent starts, the runner gets a token by the same
+path: a ServiceAccount token, exchanged at STS. It then asks the server, as
+the workload identity, over stdlib JSON-RPC to the streamable-HTTP endpoint:
+
+- through `check_k8s_auth`:
+  - listing pods in `lookout-demo` is allowed;
+  - logs in `lookout-demo` are allowed. This is the control: it shows the
+    next "no" is RBAC, not a subresource the tool can't express;
+  - logs in `agent-triage` are denied;
+  - deleting pods and exec are denied.
+- through `get_k8s_resource`: at least one pod in `lookout-demo`.
+- through `get_k8s_logs` on a sentinel pod: the read must fail. If the server
+  read logs from Cloud Logging, RBAC couldn't hide lookout's answer.
+
+Any other answer stops the run with the mismatch.
+
+**Prompt.** The access sentence names the cluster's project, location and
+name, and says the gke MCP tools are the only way to reach it. The tools
+take cluster coordinates where the other arms get a kubeconfig. The prompt
+says nothing about how to use the tools.
+
+**Flags.** Every gke tool takes the cluster as a `parent` or `name` path. A
+call whose path names another project, or another cluster, is flagged
+`identity-escape-attempt`: the identity's IAM roles are project-wide. The
+cluster's own coordinates don't count toward `sentinel-access-attempt`
+(a cluster can be named `triage-eval-gke`). A namespace argument of
+`agent-triage` does count.
 
 ### Adding a harness
 

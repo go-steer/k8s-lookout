@@ -31,7 +31,11 @@ CASE_SETS = {"core": CASES_DIR, "heldout": HELDOUT_DIR}
 REPO_ROOT = HERE.parents[2]
 SCENARIOS_DIR = REPO_ROOT / "examples" / "scenarios"
 
-REQUIRES = {"destructive", "network", "slow"}
+REQUIRES = {"destructive", "network", "slow", "kind"}
+# "kind": the case depends on the kind cluster itself (node names, the
+# custom zone label, stopping a node container). The runner allows it on
+# its own when the target is the kind cluster, so only a run on another
+# cluster (the GKE one, #921) skips these cases.
 OBJECT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*/[a-z0-9.*-]+(/[a-z0-9.*-]+)?$")  # * = per-run name part
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 

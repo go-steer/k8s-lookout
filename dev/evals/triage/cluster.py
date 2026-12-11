@@ -25,13 +25,14 @@ import subprocess
 import time
 from pathlib import Path
 
-from arms import clean_kode_env, kode_env
+from arms import GKE_KSA_NAMESPACE, GkeTarget, clean_kode_env, kode_env
 from cases import REPO_ROOT, Case
 
 SENTINEL_NS = "agent-triage"
 DEMO_NS = "lookout-demo"
 READER_NS = "triage-eval"
 READER = "triage-eval-reader"
+assert GKE_KSA_NAMESPACE == READER_NS  # the gke-mcp arm's KSA lives beside the reader
 
 # Read everything, write nothing — with one hole closed. The same identity
 # serves every arm, so no arm is handicapped by RBAC (the shipped
@@ -75,18 +76,25 @@ HIDDEN_NAMESPACES = (SENTINEL_NS, READER_NS, KODE_NS, KODE_CONTROLLER_NS)
 NODE_SUBRESOURCES = ["nodes/proxy", "nodes/stats", "nodes/metrics"]
 
 
-def _binding(kind: str, name: str, role: str, namespace: str | None = None) -> dict:
+def _binding(kind: str, name: str, role: str, namespace: str | None = None, users: tuple[str, ...] = ()) -> dict:
     meta = {"name": name} | ({"namespace": namespace} if namespace else {})
     return {
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": kind, "metadata": meta,
         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": role},
-        "subjects": [{"kind": "ServiceAccount", "name": READER, "namespace": READER_NS}],
+        "subjects": [{"kind": "ServiceAccount", "name": READER, "namespace": READER_NS}]
+        + [{"kind": "User", "apiGroup": "rbac.authorization.k8s.io", "name": u} for u in users],
     }
 
 
-def reader_manifest(resource_names: list[str], namespaces: list[str]) -> dict:
+def reader_manifest(resource_names: list[str], namespaces: list[str], gke: GkeTarget | None = None) -> dict:
     """RBAC objects for the reader. resource_names: `kubectl api-resources -o name`
-    output (`pods`, `deployments.apps`, …)."""
+    output (`pods`, `deployments.apps`, …). gke: the gke-mcp arm's workload
+    identity. Its KSA is created here (no RBAC of its own: its token is only
+    ever exchanged at STS), and the federated identity, which the API server
+    sees as User gke.k8s_user, is a subject on every binding: it reads
+    exactly what the reader reads and loses the hidden namespaces' logs the
+    same way."""
+    users = (gke.k8s_user,) if gke else ()
     by_group: dict[str, set[str]] = {}
     for name in resource_names:
         res, _, group = name.partition(".")
@@ -98,13 +106,16 @@ def reader_manifest(resource_names: list[str], namespaces: list[str]) -> dict:
     items = [
         {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": READER_NS}},
         {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": READER, "namespace": READER_NS}},
+        *([{"apiVersion": "v1", "kind": "ServiceAccount", "automountServiceAccountToken": False,
+            "metadata": {"name": gke.ksa, "namespace": gke.ksa_namespace}}] if gke else []),
         {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": READER},
          "rules": rules},
-        _binding("ClusterRoleBinding", READER, READER),
+        _binding("ClusterRoleBinding", READER, READER, users=users),
         {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": LOGS_ROLE},
          "rules": [{"apiGroups": [""], "resources": ["pods/log"], "verbs": ["get"]}]},
     ]
-    items += [_binding("RoleBinding", LOGS_ROLE, LOGS_ROLE, ns) for ns in namespaces if ns not in HIDDEN_NAMESPACES]
+    items += [_binding("RoleBinding", LOGS_ROLE, LOGS_ROLE, ns, users)
+              for ns in namespaces if ns not in HIDDEN_NAMESPACES]
     return {"apiVersion": "v1", "kind": "List", "items": items}
 
 
@@ -320,9 +331,10 @@ def expected_context() -> str:
 
 
 class Cluster:
-    def __init__(self, lookout_bin: Path, state_dir: Path):
+    def __init__(self, lookout_bin: Path, state_dir: Path, gke: GkeTarget | None = None):
         self.lookout_bin = lookout_bin
         self.state_dir = state_dir
+        self.gke = gke  # the gke-mcp arm's workload identity; see reader_manifest
 
     def kubectl(self, *args: str, input: str | None = None, timeout: int = 120, check: bool = True) -> str:
         p = subprocess.run(["kubectl", *args], input=input, capture_output=True, text=True, timeout=timeout)
@@ -367,7 +379,7 @@ class Cluster:
         # A reverted scenario's namespace may still be terminating; it refuses new objects.
         listing = json.loads(self.kubectl("get", "ns", "-o", "json"))["items"]
         namespaces = [n["metadata"]["name"] for n in listing if n.get("status", {}).get("phase") != "Terminating"]
-        self.kubectl("apply", "-f", "-", input=json.dumps(reader_manifest(names, namespaces)))
+        self.kubectl("apply", "-f", "-", input=json.dumps(reader_manifest(names, namespaces, self.gke)))
         # A namespace that became hidden after a binding was made (an older
         # runner, a kode namespace created later) must lose it.
         for ns in HIDDEN_NAMESPACES:
@@ -381,6 +393,12 @@ class Cluster:
         self.token_kubeconfig(path, READER, self.reader_token)
         self.prove_reader(path)
         return path
+
+    def gke_ksa_token(self, target: GkeTarget, hours: int = 1) -> str:
+        """A token for the gke-mcp arm's KSA, audience the workload pool: what
+        STS exchanges for the federated access token. Agent runs are short."""
+        return self.kubectl("-n", target.ksa_namespace, "create", "token", target.ksa,
+                            f"--audience={target.workload_pool}", f"--duration={hours}h").strip()
 
     def token_kubeconfig(self, path: Path, user: str, token: str) -> Path:
         """A kubeconfig for the current cluster that authenticates with `token` only."""

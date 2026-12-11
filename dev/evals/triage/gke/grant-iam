@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# grant-iam — the one step of the GKE eval setup that changes IAM, kept out
+# of ./up so a human reviews and runs it. ./down removes every binding
+# added here.
+#
+# The hosted GKE MCP arm's identity is the Kubernetes service account
+# triage-eval/gke-mcp-reader, bound directly as a Workload Identity
+# Federation principal: no Google service account, no impersonation, no
+# key. It gets the three project roles core-agent's examples/gke-deploy
+# gives its agent:
+#   mcp.toolUser              call the MCP server's tools at all
+#   container.clusterViewer   clusters.get, so the server can reach the cluster
+#   aiplatform.user           Vertex inference: core-agent has one Google
+#                             identity per process, so its model calls go out
+#                             as this principal too
+# None grants Kubernetes object reads: those come from the eval runner's
+# RBAC, which gives this identity the same grants as triage-eval-reader.
+# Vertex runs in $VERTEX_PROJECT (ANTHROPIC_VERTEX_PROJECT_ID, default the
+# cluster's project).
+
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=dev/evals/triage/gke/env
+source "$here/env"
+
+member="$(principal)"
+echo "granting $member" >&2
+for role in roles/mcp.toolUser roles/container.clusterViewer; do
+  gcloud projects add-iam-policy-binding "$PROJECT" --member "$member" \
+    --role "$role" --condition None --quiet >/dev/null
+  echo "  $role (on $PROJECT)" >&2
+done
+gcloud projects add-iam-policy-binding "$VERTEX_PROJECT" --member "$member" \
+  --role roles/aiplatform.user --condition None --quiet >/dev/null
+echo "  roles/aiplatform.user (on $VERTEX_PROJECT)" >&2
+echo "done; IAM changes take a minute or two to propagate" >&2

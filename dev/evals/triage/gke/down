@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# down — delete everything ./up and ./grant-iam created: the cluster, the
+# arm principal's project role bindings, and the kubeconfig. Safe to re-run.
+
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=dev/evals/triage/gke/env
+source "$here/env"
+log() { printf '%s down: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+
+log "deleting cluster $CLUSTER"
+gcloud container clusters delete "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --quiet 2>&1 | tail -1
+
+log "removing the arm principal's project role bindings"
+member="$(principal)"
+for role in roles/mcp.toolUser roles/container.clusterViewer; do
+  gcloud projects remove-iam-policy-binding "$PROJECT" --member "$member" \
+    --role "$role" --condition None --quiet >/dev/null 2>&1
+done
+gcloud projects remove-iam-policy-binding "$VERTEX_PROJECT" --member "$member" \
+  --role roles/aiplatform.user --condition None --quiet >/dev/null 2>&1
+
+rm -f "$KUBECONFIG_GKE"
+left="$(gcloud container clusters list --project "$PROJECT" --filter "resourceLabels.purpose=triage-eval-gke" \
+  --format 'value(name)' 2>/dev/null)"
+[ -n "$left" ] && log "WARNING: labelled clusters still present: $left"
+log "done"
