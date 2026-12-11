@@ -268,6 +268,13 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual([t.ok for t in res.tool_calls], [True, False, True])
         self.assertEqual([t.denied for t in res.tool_calls], [False, True, False])
 
+    def test_core_agent_provider_follows_the_model(self):
+        h = CoreAgentHarness(binary="core-agent")
+        h.provider = ""  # whatever CORE_AGENT_PROVIDER says
+        self.assertEqual(h.provider_for("gemini-4-hydrogen"), "vertex")
+        self.assertEqual(h.provider_for("claude-sonnet-5-5"), "anthropic-vertex")
+        self.assertEqual(CoreAgentHarness(binary="core-agent", provider="p").provider_for("gemini-4-hydrogen"), "p")
+
     def test_core_agent_config_per_arm(self):
         h = CoreAgentHarness(binary="core-agent", provider="anthropic-vertex")
 

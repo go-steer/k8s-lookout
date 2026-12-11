@@ -446,9 +446,10 @@ class Cluster:
                      input=kode_controller_yaml(controller_yaml), timeout=300)
         self.kubectl("-n", KODE_CONTROLLER_NS, "rollout", "status", "deploy/kode-agent-sandbox-controller",
                      "--timeout=240s", timeout=270)
-        # A 2.6 GB image: load it once from the local docker daemon if it is
-        # there, rather than have every node pull it.
-        if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode == 0:
+        # A 2.6 GB image: on kind, load it once from the local docker daemon
+        # if it is there, rather than have every node pull it. Elsewhere
+        # (kind_cluster "") the nodes pull it.
+        if kind_cluster and subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode == 0:
             subprocess.run(["kind", "load", "docker-image", image, "--name", kind_cluster], check=True,
                            timeout=1800)
         self.kubectl("apply", "-f", "-", input=json.dumps(kode_manifest(self.api_endpoints(), image)))

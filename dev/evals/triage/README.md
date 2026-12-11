@@ -181,7 +181,7 @@ default: `node-failure` stops a node; `gateway-cert` downloads releases;
 | harness | how it runs | notes |
 | --- | --- | --- |
 | `claude-code` (default) | `claude -p … --output-format stream-json`, `--permission-mode dontAsk`, tool allowlist per arm, `--mcp-config` / project `.claude/skills/` | Read-only filters on a pipe (`kubectl … \| grep x`) are allowed; file reads and redirects are denied. |
-| `core-agent` | `core-agent -p … -c <per-run config>`, permission mode `allow`, `use_builtin_allow: false`, every non-shell built-in disabled, MCP digesting / agentic tools / watchdog / session titles off | Pipes are denied outright. `CORE_AGENT_BIN` and `CORE_AGENT_PROVIDER` (default `anthropic-vertex`) select the binary and provider. Its system prompt and tool definitions are much larger than Claude Code's, which shows in tokens and cost per run. |
+| `core-agent` | `core-agent -p … -c <per-run config>`, permission mode `allow`, `use_builtin_allow: false`, every non-shell built-in disabled, MCP digesting / agentic tools / watchdog / session titles off | Pipes are denied outright. `CORE_AGENT_BIN` selects the binary. The provider follows the model: `gemini-*` (e.g. `@gemini-4-hydrogen`) runs on `vertex`, project from `ANTHROPIC_VERTEX_PROJECT_ID` and location from `CLOUD_ML_REGION` (default `global`, the only location Gemini 4 models are served from); everything else runs on `anthropic-vertex`. `CORE_AGENT_PROVIDER` pins one provider for every arm. Its system prompt and tool definitions are much larger than Claude Code's, which shows in tokens and cost per run. |
 
 ## The kode-gopher arm
 
@@ -196,7 +196,8 @@ It is opt-in. Default runs never touch the pieces below.
 
 **Setup, once per cluster** (needs internet: the agent-sandbox release and
 images, and kode-gopher's 2.6 GB sandbox image, which `kode-up` loads into
-kind from the local docker daemon when it's there):
+kind from the local docker daemon when it's there; on other clusters, such as
+the GKE one, the nodes pull it):
 
 ```sh
 docker pull ghcr.io/gke-demos/kode-gopher/sandbox:p-d25235875ff1   # optional; else every node pulls it
@@ -319,10 +320,11 @@ core-agent gets `GOOGLE_APPLICATION_CREDENTIALS` pointing at the ADC file,
 its usual empty `HOME`, and `CLOUDSDK_CONFIG`, `GOOGLE_CLOUD_PROJECT` and
 `GOOGLE_CLOUD_QUOTA_PROJECT` blanked. If `ANTHROPIC_VERTEX_PROJECT_ID` is
 unset, `GOOGLE_CLOUD_PROJECT` moves there first, so the model provider keeps
-its project.
+its project. For a Gemini model, `GOOGLE_CLOUD_PROJECT` is then set back to
+that project, since it is how the `vertex` provider finds it.
 
-core-agent uses one set of Google credentials per process. With the default
-`anthropic-vertex` provider, the model calls also go out as this identity.
+core-agent uses one set of Google credentials per process, so the model
+calls (`anthropic-vertex` or `vertex`) also go out as this identity.
 The maintainer grants the IAM roles to the principal
 `principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/triage-eval/sa/gke-mcp-reader`:
 
