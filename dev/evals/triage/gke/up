@@ -38,12 +38,14 @@ mkdir -p "$OUT"
 
 # Standard, not Autopilot: cases use hostPorts, DaemonSet nodeSelectors and
 # node-pinned pods. Zonal with two workers, like the kind cluster's two.
+# Dataplane V2 enforces NetworkPolicy, which ho2-checkout-web's fault needs
+# (it is chosen at creation only).
 if ! exists gcloud container clusters describe "$CLUSTER" --zone "$ZONE" --project "$PROJECT"; then
   log "creating cluster $CLUSTER in $ZONE ($PROJECT)"
   gcloud container clusters create "$CLUSTER" --zone "$ZONE" --project "$PROJECT" \
     --machine-type e2-standard-4 --num-nodes 2 \
     --workload-pool "$PROJECT.svc.id.goog" \
-    --enable-ip-alias \
+    --enable-ip-alias --enable-dataplane-v2 \
     --logging SYSTEM,WORKLOAD \
     --labels "$LABELS" --quiet
 fi
