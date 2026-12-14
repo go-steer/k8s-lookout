@@ -127,7 +127,11 @@ The spec section's `spec.resource` line carries `spec=`, the target's
 (`spec.template.spec.dnsPolicy=Default spec.paused=true …`), secrets
 masked. It leaves out only the values the API server writes by default, so
 **a field absent from `spec=` is at its default, not hidden** — read it
-before concluding something is not set. The other details are what lookout
+before concluding something is not set. `status=` beside it is the
+complete status the same way (every condition, each container's last
+state and restart count, a Job's failed indexes), and `quantity_notes=`
+on a `spec.container` flags a unit that is almost certainly wrong
+(`memory=512m` is 0.512 bytes). The other details are what lookout
 derives from the same object. Each
 `spec.container` carries `command` and `args` (sanitized like env — a
 credential flag or a secret-shaped argument reads `[REDACTED]`) and its

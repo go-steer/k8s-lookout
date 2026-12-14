@@ -182,8 +182,10 @@ func TestSpecPodGolden(t *testing.T) {
 	if !strings.Contains(res.Stdout, "DB_PASSWORD=[REDACTED]") {
 		t.Errorf("credential env var should render as name + [REDACTED]:\n%s", res.Stdout)
 	}
-	if strings.Contains(res.Stdout, "PodScheduled") {
-		t.Errorf("healthy condition must be elided:\n%s", res.Stdout)
+	// A healthy condition gets no spec.condition line; status= carries
+	// it, as the complete status carries everything.
+	if strings.Contains(res.Stdout, "condition=\"PodScheduled=") || !strings.Contains(res.Stdout, "type=PodScheduled") {
+		t.Errorf("healthy condition must have no spec.condition line and stay in status=:\n%s", res.Stdout)
 	}
 
 	// The contract sweep in both formats, and the JSON stream is
@@ -265,8 +267,10 @@ func TestSpecDeploymentGolden(t *testing.T) {
 	}
 	checktest.Golden(t, "testdata/spec-deployment.golden", res.Stdout)
 	assertNoLeak(t, res.Stdout)
-	if strings.Contains(res.Stdout, "Progressing") {
-		t.Errorf("healthy condition must be elided:\n%s", res.Stdout)
+	// A healthy condition gets no spec.condition line; status= carries
+	// it, as the complete status carries everything.
+	if strings.Contains(res.Stdout, "condition=\"Progressing=") || !strings.Contains(res.Stdout, "type=Progressing") {
+		t.Errorf("healthy condition must have no spec.condition line and stay in status=:\n%s", res.Stdout)
 	}
 	checktest.VerifyContract(t, specCmd(dep), "Deployment/prod/api")
 }

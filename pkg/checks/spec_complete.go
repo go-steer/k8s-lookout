@@ -60,6 +60,44 @@ func completeSpecDetail(kind string, u map[string]any) (emit.Field, bool) {
 	return emit.Field{}, false
 }
 
+// completeStatusDetail is status=, the object's status flattened to
+// path=value pairs the way spec= flattens its spec: everything the
+// controller or kubelet reports — every condition with its reason and
+// message, healthy ones included, each container's state, last state,
+// restart count and ready flag — so nothing the dedicated details
+// leave out reads as absent. Left out as pure noise: a container
+// status's volumeMounts (the spec's, repeated) and user (the process
+// uid/gid), and the plural hostIPs/podIPs beside their singular
+// forms. The sanitizer already dropped observedGeneration, image and
+// container IDs, and probe timestamps.
+func completeStatusDetail(u map[string]any) (emit.Field, bool) {
+	st, ok := deepCopy(u["status"]).(map[string]any)
+	if !ok || len(st) == 0 {
+		return emit.Field{}, false
+	}
+	for _, k := range []string{"containerStatuses", "initContainerStatuses", "ephemeralContainerStatuses"} {
+		list, _ := st[k].([]any)
+		for _, e := range list {
+			if cs, ok := e.(map[string]any); ok {
+				delete(cs, "volumeMounts")
+				delete(cs, "user")
+			}
+		}
+	}
+	if _, ok := st["hostIP"]; ok {
+		delete(st, "hostIPs")
+	}
+	if _, ok := st["podIP"]; ok {
+		delete(st, "podIPs")
+	}
+	var pairs []string
+	flattenValue("status", st, &pairs)
+	if len(pairs) == 0 {
+		return emit.Field{}, false
+	}
+	return emit.Field{Key: "status", Value: cutFlat(strings.Join(pairs, " "))}, true
+}
+
 // specCopy deep-copies the fields flattenSpec renders, so eliding
 // defaults never touches the object the dedicated renderers read.
 func specCopy(u map[string]any) map[string]any {
@@ -503,7 +541,7 @@ func CompleteSpec(kind string, obj any) (map[string]any, error) {
 	return c, nil
 }
 
-// WithoutCompleteSpec drops spec= from the findings of the kinds that
+// WithoutCompleteSpec drops spec= and status= from the findings of the kinds that
 // carry it since #918, leaving everything else as rendered. The watch
 // path's enrichment uses it: its bundle has a fixed byte budget sized
 // for the agent's per-inject ceiling (--enrich-cap), cut at section
@@ -518,7 +556,7 @@ func WithoutCompleteSpec(fs []emit.Finding) []emit.Finding {
 		if f.Kind == "spec.resource" && completeSpecKinds[f.KindOfObject] {
 			var keep []emit.Field
 			for _, d := range f.Details {
-				if d.Key != "spec" {
+				if d.Key != "spec" && d.Key != "status" {
 					keep = append(keep, d)
 				}
 			}

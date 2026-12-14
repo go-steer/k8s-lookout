@@ -99,6 +99,9 @@ func specFindings(kind string, t specTarget, u map[string]any) []emit.Finding {
 		if f, ok := completeSpecDetail(kind, u); ok {
 			head.Details = append(head.Details, f)
 		}
+		if f, ok := completeStatusDetail(u); ok {
+			head.Details = append(head.Details, f)
+		}
 	}
 	appendPhase(&head, u, t.typed)
 	now := t.now
@@ -316,6 +319,7 @@ func containerDetails(c map[string]any, init bool) []emit.Field {
 	res := subMap(c, "resources")
 	add("requests", sortedKV(subMap(res, "requests")))
 	add("limits", sortedKV(subMap(res, "limits")))
+	add("quantity_notes", quantityNotes(res))
 	var ports []string
 	for _, p := range subSlice(c, "ports") {
 		if pm, ok := p.(map[string]any); ok {
@@ -848,7 +852,12 @@ func flattenSpec(u map[string]any) string {
 	for _, k := range roots {
 		flattenValue(k, u[k], &pairs)
 	}
-	out := strings.Join(pairs, " ")
+	return cutFlat(strings.Join(pairs, " "))
+}
+
+// cutFlat applies the specFlattenMax guard to a flattened value, at a
+// pair boundary.
+func cutFlat(out string) string {
 	if len(out) > specFlattenMax {
 		cut := strings.LastIndexByte(out[:specFlattenMax], ' ')
 		if cut < 0 {
