@@ -36,9 +36,9 @@ import (
 	"github.com/go-steer/k8s-lookout/pkg/emit"
 )
 
-// Values planted in the fixture that must never reach output: a
-// ConfigMap value, a Secret value and the shadowed env literal's
-// credential-shaped twin.
+// Values planted in the fixture: a ConfigMap value, which the spec
+// section's spec.config_data line shows, and a Secret value, which
+// must never reach output.
 const (
 	envCMValue     = "db-from-configmap.prod.svc"
 	envSecretValue = "Zx9qLm2Vt7Rk4Hs8Wn3Pb6Yc"
@@ -127,7 +127,9 @@ func containerLine(t *testing.T, stdout, container string) string {
 
 // TestBundleEnvShadows is the ho2-reconciler shape: the spec.container
 // says the env entry, not the ConfigMap, sets DB_HOST — beside env_from,
-// names only.
+// names only — and the ConfigMap's own value follows on a
+// spec.config_data line, so both values are on the page. The Secret's
+// value never is.
 func TestBundleEnvShadows(t *testing.T) {
 	res := checktest.Run(t, testCommand(envLogs(), envObjects()...), "--workload=Deployment/prod/reconciler")
 	if res.Code != emit.ExitData {
@@ -142,10 +144,13 @@ func TestBundleEnvShadows(t *testing.T) {
 	if side := containerLine(t, res.Stdout, "sidecar"); strings.Contains(side, "env_shadows") {
 		t.Errorf("sidecar sets every variable once, yet: %s", side)
 	}
-	for _, v := range []string{envCMValue, envSecretValue, "trace"} {
+	for _, v := range []string{envSecretValue, "trace"} {
 		if strings.Contains(res.Stdout, v) {
 			t.Errorf("value %q reached the bundle:\n%s", v, res.Stdout)
 		}
+	}
+	if want := "kind=spec.config_data severity=info namespace=prod kind_of_object=ConfigMap name=reconciler-config section=spec data_key=DB_HOST data_value=" + envCMValue; !strings.Contains(res.Stdout, want) {
+		t.Errorf("bundle lacks the shadowed ConfigMap value %s:\n%s", want, res.Stdout)
 	}
 }
 

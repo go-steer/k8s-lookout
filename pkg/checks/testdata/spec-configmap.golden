@@ -1,2 +1,7 @@
-kind=spec.resource severity=info namespace=prod kind_of_object=ConfigMap name=payments-config keys=app.conf(34B),log.level(5B)
-scanned=1 findings=1 elapsed=100ms
+kind=spec.resource severity=info namespace=prod kind_of_object=ConfigMap name=payments-config keys=DB_PASSWORD(10B),app.conf(43B),db.yaml(47B),dsn(52B),log.level(5B),logo.png(4B)
+kind=spec.config_data severity=info namespace=prod kind_of_object=ConfigMap name=payments-config data_key=DB_PASSWORD data_value=[REDACTED]
+kind=spec.config_data severity=info namespace=prod kind_of_object=ConfigMap name=payments-config data_key=app.conf data_value="listen 127.0.0.1:8080\nupstream db.prod.svc\n"
+kind=spec.config_data severity=info namespace=prod kind_of_object=ConfigMap name=payments-config data_key=db.yaml data_value="host: pg.prod\nuser: payments\npassword: [REDACTED]\n"
+kind=spec.config_data severity=info namespace=prod kind_of_object=ConfigMap name=payments-config data_key=dsn data_value=postgres://payments:[REDACTED]@pg.prod:5432/payments
+kind=spec.config_data severity=info namespace=prod kind_of_object=ConfigMap name=payments-config data_key=log.level data_value=debug
+scanned=1 findings=6 elapsed=100ms

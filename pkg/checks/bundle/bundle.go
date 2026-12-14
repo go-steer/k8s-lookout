@@ -487,6 +487,9 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		specFs = withServiceAccountGrants(specFs, wl, obj, cluster, refusedServiceAccounts(logFs))
 		specFs = withLiveResources(specFs, obj, pods, limitRanges)
 		specFs = withEnvShadows(specFs, wl, obj, cluster)
+		if specFs, err = withConfigData(ctx, client, specFs, wl, obj, cluster, deps.now()); err != nil {
+			return 0, err
+		}
 		if !verbose {
 			specFs = dietSpec(specFs)
 		}

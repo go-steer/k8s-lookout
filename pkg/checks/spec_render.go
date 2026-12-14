@@ -76,6 +76,7 @@ func specFindings(kind string, t specTarget, u map[string]any) []emit.Finding {
 		head.Details = append(head.Details, serviceDetails(u)...)
 	case "ConfigMap":
 		head.Details = append(head.Details, configMapDetails(u)...)
+		containers = configDataFindings(head, u)
 	case "Secret":
 		head.Details = append(head.Details, secretDetails(u)...)
 	case "Node":
@@ -653,7 +654,7 @@ func servicePort(pm map[string]any) string {
 	return s
 }
 
-// --- ConfigMap / Secret: data KEYS only ----------------------------------
+// --- ConfigMap / Secret: keys, and a ConfigMap's values ------------------
 
 func configMapDetails(u map[string]any) []emit.Field {
 	var keys []string
@@ -678,6 +679,64 @@ func configMapDetails(u map[string]any) []emit.Field {
 	}
 	sort.Strings(keys)
 	return []emit.Field{{Key: "keys", Value: strings.Join(keys, ",")}}
+}
+
+// KindConfigData is one ConfigMap data key with its value.
+const KindConfigData = "spec.config_data"
+
+// maxConfigValue guards one rendered ConfigMap value, like
+// specFlattenMax guards spec=: past it the value is cut at a line
+// boundary and says how much is left.
+const maxConfigValue = specFlattenMax
+
+// configDataFindings renders a ConfigMap's data, one spec.config_data
+// finding per key, sorted: the value whole, so an answer that turns on
+// what the config says (a bind address, an index list, a feature flag)
+// is read, not guessed. The object was sanitized (emit.SanitizeUnstructured
+// masks a credential-named key's value), and each value also passes
+// emit.MaskConfigText, which masks `password: …` lines inside a
+// config file. binaryData stays size-only in keys=; a Secret's values
+// are never rendered.
+func configDataFindings(head emit.Finding, u map[string]any) []emit.Finding {
+	data := subMap(u, "data")
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []emit.Finding
+	for _, k := range keys {
+		v, ok := data[k].(string)
+		if !ok || v == "" {
+			continue
+		}
+		out = append(out, emit.Finding{
+			Kind:         KindConfigData,
+			Severity:     emit.SeverityInfo,
+			Namespace:    head.Namespace,
+			KindOfObject: head.KindOfObject,
+			Name:         head.Name,
+			Details: []emit.Field{
+				{Key: "data_key", Value: k},
+				{Key: "data_value", Value: cutConfigValue(emit.MaskConfigText(emit.MaskKeyed(k, v)))},
+			},
+		})
+	}
+	return out
+}
+
+func cutConfigValue(v string) string {
+	if len(v) <= maxConfigValue {
+		return v
+	}
+	cut := strings.LastIndexByte(v[:maxConfigValue], '\n')
+	if cut < 0 {
+		cut = maxConfigValue
+		for cut > 0 && !utf8.RuneStart(v[cut]) {
+			cut--
+		}
+	}
+	return fmt.Sprintf("%s…(truncated, %dB more)", v[:cut], len(v)-cut)
 }
 
 // reRedactedSize parses the sanitizer's length-only redaction

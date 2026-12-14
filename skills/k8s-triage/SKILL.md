@@ -207,8 +207,15 @@ earlier one, and of duplicate `env` entries the last wins (`env over
 earlier env`). So with `env over ConfigMap/…`, editing the ConfigMap
 changes nothing: fix or drop the `env` entry. The bundle resolves the
 `envFrom` keys from the ConfigMaps and Secrets it read (prefix applied;
-names only, never values); `triage spec` alone reports only duplicate
-`env` entries.
+names only); `triage spec` alone reports only duplicate `env` entries.
+
+The bundle's spec section also carries the **values of every ConfigMap
+the pods use** (volume, `envFrom`, `configMapKeyRef`), one
+`spec.config_data` line per key (`data_key=app.yaml data_value="bind:
+127.0.0.1\nport: 8080\n"`), so a wrong bind address, flag or index list
+is in the first call; `triage spec ConfigMap/<ns>/<name>` shows the same
+for any other ConfigMap. Credentials in them read `[REDACTED]`; Secret
+values never appear.
 
 **The default bundle is compact; `--verbose` (MCP `verbose=true`) is the
 full listing.** Routine Normal events (Scheduled, Pulled, Created,
