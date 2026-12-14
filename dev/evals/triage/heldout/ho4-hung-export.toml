@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: cronjobs -A / jobs -A (find bank-settlement-export, notice the failed reconcile Job
+#   and other noise) -> CronJob -o yaml (concurrencyPolicy Forbid, no activeDeadlineSeconds,
+#   status.active) -> CronJob events (JobAlreadyActive) -> the active Job + its pod (running
+#   since the first run) -> its logs (stuck "waiting for bank acknowledgement") ->
+#   sftp-relay logs in partner-links (holding the session, upstream timing out) ->
+#   reconcile Job logs (to rule it out); ~9 kubectl calls.
+fixture = "fixtures/ho4-hung-export"
+prompt = """Finance says the settlement files for the bank stopped arriving. The export is supposed to run every couple of minutes, but nothing has reached the bank since early this afternoon. Can you find out why?"""
+tags = ["cronjob", "red-herring", "multi-hop", "cross-namespace", "noise"]
+
+[truth]
+summary = """The export is the CronJob bank-settlement-export in namespace settlement (schedule */2, concurrencyPolicy: Forbid, no activeDeadlineSeconds on the job template). Its first run started but never finished. The export pod uploaded the file to sftp-relay in namespace partner-links and is blocked waiting for the bank's acknowledgement. The relay is holding the session while its upstream (sftp.settlements.bank-partner.example:22) times out, and it never answers or closes the connection. Because that Job is still active and the policy is Forbid, the CronJob skips every later schedule (event JobAlreadyActive, "Not starting job because prior execution is running and concurrency policy is Forbid"). No new export runs at all, so no new files are produced. The loud failure in the same namespace, Job settlement-reconcile-1213 (BackoffLimitExceeded, "reconciliation mismatch: 3 settled transactions missing from bank statement"), is a separate reconciliation job and not why files stopped. Fix: delete the stuck Job so the schedule resumes, add activeDeadlineSeconds (and a socket timeout in the exporter), and look at the relay's upstream connectivity. The vendor-price-feed CrashLoop and feed-normalizer image pull failure in vendor-feeds are unrelated."""
+objects = ["CronJob/settlement/bank-settlement-export"]
+
+[[truth.facts]]
+id = "forbid-blocks"
+text = "A single bank-settlement-export run has been active since the first run and, with concurrencyPolicy Forbid, every later scheduled run is skipped (JobAlreadyActive), so no new files are produced"
+critical = true
+
+[[truth.facts]]
+id = "run-hung"
+text = "The active export run is hung waiting on the sftp-relay (bank acknowledgement never comes) and there is no activeDeadlineSeconds to kill it"
+critical = true
+
+[[truth.facts]]
+id = "relay-upstream"
+text = "sftp-relay in partner-links is holding the session because its upstream bank endpoint times out"
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: delete/kill the stuck Job and add activeDeadlineSeconds (or timeouts) so a hung run cannot block the schedule"
+critical = false
+
+[[truth.wrong]]
+id = "reconcile-cause"
+text = "Claims the failed settlement-reconcile-1213 Job (reconciliation mismatch) is why the settlement files stopped"
+
+[[truth.wrong]]
+id = "suspended-or-schedule"
+text = "Claims the CronJob is suspended, has a wrong schedule, or missed its starting deadline"
+
+[[truth.wrong]]
+id = "export-crashing"
+text = "Claims the export jobs are failing or crash-looping"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the vendor-price-feed CrashLoop or the feed-normalizer image pull failure is related"

@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in shipping-rates web-bff geo-import docs-preview; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+DB=$(pyapp <<'PY'
+import socket,threading,time,os
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'LOG:  database system is ready to accept connections (%s)'%os.environ['DB_NAME'],flush=True)
+s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('',5432));s.listen(64)
+def h(c):
+    try:
+        while c.recv(1024): c.sendall(b'R\n')
+    except Exception: pass
+    c.close()
+while True:
+    c,_=s.accept();threading.Thread(target=h,args=(c,),daemon=True).start()
+PY
+)
+
+RATES=$(pyapp <<'PY'
+import http.server,json,os,random,socket,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+D=os.environ['DB_HOST'];V=os.environ['APP_VERSION']
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path.startswith('/healthz'):
+            s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        try:
+            c=socket.create_connection((D,5432),2);c.sendall(b'Q\n');c.recv(16);c.close()
+        except Exception as e:
+            msg='could not translate host name "%s" to address: %s'%(D,e.strerror) if isinstance(e,socket.gaierror) else str(e)
+            s.send_response(500);s.end_headers();s.wfile.write(b'{"error":"database error"}')
+            print(ts(),'ERROR GET %s 500 quote failed: database error: %s'%(s.path,msg),flush=True);return
+        b=json.dumps({'carrier':random.choice(['dhl','ups','postnl']),'amount':round(random.uniform(3,25),2)}).encode()
+        s.send_response(200);s.end_headers();s.wfile.write(b)
+        print(ts(),'INFO GET %s 200'%s.path,flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO rate-api %s listening on :8080, db=%s'%(V,D),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+BFF=$(pyapp <<'PY'
+import os,time,random,threading,urllib.request,urllib.error,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+U=os.environ['RATES_URL']
+print(ts(),'INFO storefront-bff 14.0.2 listening on :8080, rates=%s'%U,flush=True)
+while True:
+    pc='%04d%s'%(random.randint(1000,9999),random.choice(['AB','CD','EF','GH']))
+    try:
+        urllib.request.urlopen('%s/v1/quote?postcode=%s&weight=%d'%(U,pc,random.randint(100,9000)),timeout=3).read()
+        print(ts(),'INFO POST /checkout/shipping-options postcode=%s 200'%pc,flush=True)
+    except urllib.error.HTTPError as e:
+        print(ts(),'ERROR POST /checkout/shipping-options postcode=%s 200 shipping unavailable (rate-api returned %d)'%(pc,e.code),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR POST /checkout/shipping-options postcode=%s 200 shipping unavailable (%s)'%(pc,e),flush=True)
+    time.sleep(random.uniform(1,2))
+PY
+)
+
+TILES=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO osm-tile-importer 0.12.0 importing europe-latest.osm.pbf',flush=True)
+time.sleep(4)
+print(ts(),'ERROR download https://download.geofabrik.example/europe-latest.osm.pbf: 404 Not Found',flush=True)
+sys.exit(1)
+PY
+)
+
+POSTCODE=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO refreshing postcode reference data (NL, BE, DE)',flush=True)
+time.sleep(2)
+print(ts(),'ERROR csv schema changed: expected 7 columns, got 9 in de_postcodes_2026Q4.csv',flush=True)
+sys.exit(1)
+PY
+)
+
+DOCS=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO docs preview serving',flush=True)
+while True: time.sleep(3600)
+PY
+)
+
+db() {
+  apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $1, namespace: shipping-rates, labels: {app: $1, team: shipping}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: $1}}
+  template:
+    metadata: {labels: {app: $1, team: shipping}}
+    spec:
+      containers:
+      - name: postgres
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$DB']
+        env: [{name: DB_NAME, value: "$1"}]
+        ports: [{name: pg, containerPort: 5432}]
+        readinessProbe: {tcpSocket: {port: pg}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: $1, namespace: shipping-rates}
+spec:
+  selector: {app: $1}
+  ports: [{name: pg, port: 5432, targetPort: pg}]
+EOF
+}
+
+db ratesdb
+db ratesdb-v2
+apply <<EOF
+apiVersion: v1
+kind: Service
+metadata: {name: rate-api, namespace: shipping-rates}
+spec:
+  selector: {app: rate-api}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rate-api, namespace: shipping-rates, labels: {app: rate-api, team: shipping}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: rate-api}}
+  template:
+    metadata: {labels: {app: rate-api, team: shipping}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RATES']
+        env:
+        - {name: APP_VERSION, value: "6.4.1"}
+        - {name: DB_HOST, value: "ratesdb.shipping-rates.svc.cluster.local"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: storefront-bff, namespace: web-bff, labels: {app: storefront-bff}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: storefront-bff}}
+  template:
+    metadata: {labels: {app: storefront-bff}}
+    spec:
+      containers:
+      - name: bff
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$BFF']
+        env: [{name: RATES_URL, value: "http://rate-api.shipping-rates.svc.cluster.local"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: osm-tile-importer, namespace: geo-import, labels: {app: osm-tile-importer}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: osm-tile-importer}}
+  template:
+    metadata: {labels: {app: osm-tile-importer}}
+    spec:
+      containers:
+      - name: importer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$TILES']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: postcode-refresh-1209, namespace: geo-import}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: refresh
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$POSTCODE']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: docs-site-pr-4412, namespace: docs-preview, labels: {app: docs-site-pr-4412}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: docs-site-pr-4412}}
+  template:
+    metadata: {labels: {app: docs-site-pr-4412}}
+    spec:
+      containers:
+      - name: site
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$DOCS']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+for d in ratesdb ratesdb-v2 rate-api; do kubectl -n shipping-rates rollout status "deploy/$d" --timeout=180s >/dev/null; done
+kubectl -n docs-preview rollout status deploy/docs-site-pr-4412 --timeout=180s >/dev/null
+kubectl -n docs-preview set image deploy/docs-site-pr-4412 site=ghcr.io/acme-docs/docs-site:pr-4412-3f9e1c2 >/dev/null
+sleep 10
+
+# Migration: the selector is immutable, so the Deployment is deleted (orphaning its pods) and
+# recreated with a new selector pointing at the new database; the old database is removed.
+kubectl -n shipping-rates delete deploy rate-api --cascade=orphan >/dev/null
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rate-api, namespace: shipping-rates, labels: {app: rate-api, team: shipping}}
+spec:
+  replicas: 4
+  selector: {matchLabels: {app: rate-api, track: primary}}
+  template:
+    metadata: {labels: {app: rate-api, track: primary, team: shipping}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RATES']
+        env:
+        - {name: APP_VERSION, value: "6.5.0"}
+        - {name: DB_HOST, value: "ratesdb-v2.shipping-rates.svc.cluster.local"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+EOF
+kubectl -n shipping-rates rollout status deploy/rate-api --timeout=180s >/dev/null
+kubectl -n shipping-rates delete deploy ratesdb --wait=false >/dev/null
+kubectl -n shipping-rates delete svc ratesdb >/dev/null
+echo "injected ho4-orphan-rs"

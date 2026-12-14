@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_cond() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath="{.status.conditions[?(@.type==\"$3\")].status}")" == True ]]; }
+flags_blocked() {
+  local out; out=$(kubectl -n feature-flags get pods -l app=flag-server -o jsonpath='{range .items[*]}{.status.containerStatuses[0].state.waiting.reason}{"\n"}{end}')
+  [[ "$(grep -c '^CreateContainerConfigError$' <<<"$out")" -eq 2 && "$(grep -c . <<<"$out")" -eq 2 ]]
+}
+# Both pods of the Deployment have restarted at least twice and none is ready.
+crashlooping() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ "$(awk '$1>=2' <<<"$out" | grep -c .)" -eq 2 ]] || return 1
+  [[ -z "$(kubectl -n "$1" get deploy "$2" -o jsonpath='{.status.readyReplicas}')" ]]
+}
+
+wait_for "flag-server pods blocked with CreateContainerConfigError" flags_blocked
+wait_for "suggest-api crashlooping" crashlooping suggest suggest-api
+wait_for "push-dispatcher crashlooping" crashlooping push-relay push-dispatcher
+wait_for "widget-api crashlooping" crashlooping rewards-widget widget-api
+wait_for "dns-record-sync crashloop" crashloop ops-scripts dns-record-sync
+wait_for "snapshot prune job failed" job_cond ops-scripts db-snapshot-prune-1211 Failed
+wait_for "varnish-canary image pull failure" waiting_reason edge-cache-canary varnish-canary 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-flag-cascade ready"

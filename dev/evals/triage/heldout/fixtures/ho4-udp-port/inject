@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in clickstream web-shell email-digest abtest-sandbox; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+COLLECTOR=$(pyapp <<'PY'
+import http.server,socket,threading,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+c={'h':0,'s':0};L=threading.Lock()
+def udp():
+    u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.bind(('',8125))
+    while True:
+        d,_=u.recvfrom(65535)
+        with L: c['s']+=d.count(b'\n')+1
+threading.Thread(target=udp,daemon=True).start()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=s.rfile.read(n)
+        with L: c['h']+=b.count(b'\n')+1
+        s.send_response(202);s.end_headers()
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+print(ts(),'INFO event-collector 3.3.1 http ingest on :8080/tcp, statsd on :8125/udp, sink=kafka://events-raw',flush=True)
+while True:
+    time.sleep(10)
+    with L: h,s=c['h'],c['s'];c['h']=c['s']=0
+    print(ts(),'INFO last 10s: http_events=%d statsd_metrics=%d forwarded=%d'%(h,s,h),flush=True)
+PY
+)
+
+WEB=$(pyapp <<'PY'
+import os,time,random,socket,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+E=os.environ['EVENTS_URL'];SH,SP=os.environ['STATSD_ADDR'].split(':')
+u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);buf=0
+print(ts(),'INFO web-frontend 31.7.0 listening on :8080, events=%s statsd=%s:%s'%(E,SH,SP),flush=True)
+while True:
+    n=random.randint(10,60);buf+=n
+    try: u.sendto(b'web.requests:%d|c\nweb.latency_ms:%d|ms'%(n,random.randint(20,90)),(SH,int(SP)))
+    except Exception: pass
+    body=b'\n'.join(b'{"type":"%s","page":"/p/%d"}'%(random.choice([b'page_view',b'click']),random.randint(1,9999)) for _ in range(buf))
+    try:
+        urllib.request.urlopen(urllib.request.Request(E,data=body),timeout=3).read()
+        print(ts(),'INFO flushed %d analytics events'%buf,flush=True);buf=0
+    except Exception as e:
+        print(ts(),'WARN analytics batch not delivered (%d events buffered): %s'%(buf,getattr(e,'reason',e)),flush=True)
+        buf=min(buf,5000)
+    time.sleep(random.uniform(2,4))
+PY
+)
+
+DIGEST=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO digest-builder 0.9.0 rendering weekly digest templates',flush=True)
+time.sleep(3)
+print(ts(),'ERROR jinja2.exceptions.UndefinedError: \x27user\x27 has no attribute \x27first_name\x27 (template weekly.html, line 12)',flush=True)
+sys.exit(1)
+PY
+)
+
+DSEND=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO sending digest batch 2026-12-13 to 51200 subscribers',flush=True)
+time.sleep(2)
+print(ts(),'ERROR ESP API https://api.mail-provider.example/v3/send: 401 invalid API key',flush=True)
+sys.exit(1)
+PY
+)
+
+ASSIGNER=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO experiment assigner idle',flush=True)
+while True: time.sleep(3600)
+PY
+)
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: event-collector, namespace: clickstream, labels: {app: event-collector, team: data-platform}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: event-collector}}
+  template:
+    metadata: {labels: {app: event-collector, team: data-platform}}
+    spec:
+      containers:
+      - name: collector
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$COLLECTOR']
+        ports:
+        - {name: http-ingest, containerPort: 8080, protocol: TCP}
+        - {name: statsd, containerPort: 8125, protocol: UDP}
+        readinessProbe: {httpGet: {path: /healthz, port: http-ingest}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: event-collector, namespace: clickstream, labels: {app: event-collector}}
+spec:
+  selector: {app: event-collector}
+  ports:
+  - {name: statsd, port: 8125, targetPort: 8125, protocol: UDP}
+  - {name: http-ingest, port: 8080, targetPort: 8080, protocol: TCP}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web-frontend, namespace: web-shell, labels: {app: web-frontend}}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: web-frontend}}
+  template:
+    metadata: {labels: {app: web-frontend}}
+    spec:
+      containers:
+      - name: web
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$WEB']
+        env:
+        - {name: EVENTS_URL, value: "http://event-collector.clickstream.svc.cluster.local:8080/v1/events"}
+        - {name: STATSD_ADDR, value: "event-collector.clickstream.svc.cluster.local:8125"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: digest-builder, namespace: email-digest, labels: {app: digest-builder}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: digest-builder}}
+  template:
+    metadata: {labels: {app: digest-builder}}
+    spec:
+      containers:
+      - name: builder
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$DIGEST']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: digest-send-1213, namespace: email-digest}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: send
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$DSEND']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: exp-assigner, namespace: abtest-sandbox, labels: {app: exp-assigner}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: exp-assigner}}
+  template:
+    metadata: {labels: {app: exp-assigner}}
+    spec:
+      containers:
+      - name: assigner
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$ASSIGNER']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+for d in clickstream/event-collector web-shell/web-frontend abtest-sandbox/exp-assigner; do
+  kubectl -n "${d%/*}" rollout status "deploy/${d#*/}" --timeout=180s >/dev/null
+done
+kubectl -n abtest-sandbox set image deploy/exp-assigner assigner=europe-west4-docker.pkg.dev/acme-exp/sandbox/exp-assigner:0.4.0 >/dev/null
+sleep 15
+
+# Afternoon change: the Service port list is rewritten; the http-ingest entry was copied
+# from the statsd entry and kept its protocol.
+kubectl -n clickstream patch svc event-collector --type=json -p='[{"op":"replace","path":"/spec/ports","value":[{"name":"statsd","port":8125,"targetPort":8125,"protocol":"UDP"},{"name":"http-ingest","port":8080,"targetPort":8080,"protocol":"UDP"}]}]' >/dev/null
+echo "injected ho4-udp-port"

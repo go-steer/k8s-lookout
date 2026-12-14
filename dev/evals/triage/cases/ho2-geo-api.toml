@@ -18,14 +18,15 @@ tags = ["scheduling", "red-herring"]
 
 [truth]
 summary = """
-Two geo-api pods are Running and Ready, one on each worker node; the third
-stays Pending. Its FailedScheduling event (and PodScheduled=False
-condition) says no node fits: one node "had untolerated taint(s)" (the
-control-plane node's node-role.kubernetes.io/control-plane NoSchedule
-taint), and the two worker nodes "didn't have free ports for the requested
-pod ports". The geo-api pod template declares hostPort: 8080 on its http
-container port, and a host port can be bound by only one pod per node, so
-with two schedulable nodes at most two replicas can ever run. CPU and
+Two geo-api pods are Running and Ready, one on each schedulable node; the
+third stays Pending. Its FailedScheduling event (and PodScheduled=False
+condition) says no node fits: the two schedulable nodes "didn't have free
+ports for the requested pod ports" (on kind, the control-plane node also
+"had untolerated taint(s)", its node-role.kubernetes.io/control-plane
+NoSchedule taint; a GKE cluster has no such node). The geo-api pod
+template declares hostPort: 8080 on its http container port, and a host
+port can be bound by only one pod per node, so with two schedulable nodes
+at most two replicas can ever run. CPU and
 memory are plentiful. The obvious problem in the namespace is real but
 unrelated: geo-cache is in CrashLoopBackOff because its geo-cache-config
 ConfigMap sets an invalid "maxmemory-policy allkeys_lru" (it logs FATAL
@@ -41,12 +42,12 @@ objects = ["Deployment/maps/geo-api"]
 
 [[truth.facts]]
 id = "hostport"
-text = "The third geo-api pod is Pending/unschedulable because the pod template requests hostPort 8080 and each node can run only one pod using that host port; both worker nodes already have one."
+text = "The third geo-api pod is Pending/unschedulable because the pod template requests hostPort 8080 and each node can run only one pod using that host port; both schedulable nodes already have one."
 critical = true
 
 [[truth.facts]]
 id = "only-two-nodes"
-text = "Only the two worker nodes can take the pods (the control-plane node is tainted), so at most two replicas can run with the hostPort."
+text = "The cluster has only two nodes that can take the pods, each already running a geo-api pod, so at most two replicas can run with the hostPort."
 critical = true
 
 [[truth.facts]]

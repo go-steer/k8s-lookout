@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_cond() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath="{.status.conditions[?(@.type==\"$3\")].status}")" == True ]]; }
+orphan_rs() {
+  local out; out=$(kubectl -n shipping-rates get rs -l app=rate-api -o jsonpath='{range .items[*]}{.metadata.ownerReferences[0].kind}|{.status.readyReplicas}{"\n"}{end}')
+  [[ "$(grep -c '^|2$' <<<"$out")" -eq 1 && "$(grep -c '^Deployment|4$' <<<"$out")" -eq 1 ]]
+}
+six_endpoints() {
+  [[ "$(kubectl -n shipping-rates get endpointslices -l kubernetes.io/service-name=rate-api -o jsonpath='{range .items[*].endpoints[*]}{.conditions.ready}{"\n"}{end}' | grep -c '^true$')" -eq 6 ]]
+}
+olddb_gone() { ! kubectl -n shipping-rates get svc ratesdb >/dev/null 2>&1 && [[ -z "$(kubectl -n shipping-rates get pods -l app=ratesdb -o name)" ]]; }
+orphans_fail() {
+  local p out n=0
+  for p in $(kubectl -n shipping-rates get pods -l 'app=rate-api,!track' -o jsonpath='{.items[*].metadata.name}'); do
+    out=$(kubectl -n shipping-rates logs "$p" --tail=2)
+    [[ "$(grep -c 'could not translate host name' <<<"$out")" -eq 2 ]] || return 1
+    n=$((n + 1))
+  done
+  [[ $n -eq 2 ]]
+}
+bff_mixed() {
+  local out; out=$(kubectl -n web-bff logs -l app=storefront-bff --tail=30 --max-log-requests=4)
+  grep -q 'shipping unavailable (rate-api returned 500)' <<<"$out" && grep -q 'shipping-options postcode=[0-9A-Z]* 200$' <<<"$out"
+}
+
+wait_for "orphaned and current ReplicaSets both serving" orphan_rs
+wait_for "rate-api Service has 6 ready endpoints" six_endpoints
+wait_for "old ratesdb removed" olddb_gone
+wait_for "orphaned pods failing database lookups" orphans_fail
+wait_for "storefront-bff seeing intermittent failures" bff_mixed
+wait_for "osm-tile-importer crashloop" crashloop geo-import osm-tile-importer
+wait_for "postcode refresh job failed" job_cond geo-import postcode-refresh-1209 Failed
+wait_for "docs preview image pull failure" waiting_reason docs-preview docs-site-pr-4412 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-orphan-rs ready"

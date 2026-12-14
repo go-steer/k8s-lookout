@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_cond() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath="{.status.conditions[?(@.type==\"$3\")].status}")" == True ]]; }
+rolled_out() {
+  [[ "$(kubectl -n docgen get deploy pdf-renderer -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}/{.status.readyReplicas}/{.status.updatedReplicas}/{.status.replicas}')" == 2/3/3/3 ]]
+}
+old_pods_gone() { [[ "$(kubectl -n docgen get pods -l app=pdf-renderer -o name | grep -c .)" -eq 3 ]]; }
+portal_failing() {
+  local out; out=$(kubectl -n invoicing-web logs -l app=invoice-portal --tail=3 --max-log-requests=4)
+  [[ "$(grep -c ' 502 renderer returned 500' <<<"$out")" -eq 6 ]]
+}
+renderer_fonts() {
+  local out; out=$(kubectl -n docgen logs -l app=pdf-renderer --tail=2 --max-log-requests=6)
+  [[ "$(grep -c 'font bundle unavailable' <<<"$out")" -eq 6 ]]
+}
+
+wait_for "pdf-renderer revision 2 rolled out" rolled_out
+wait_for "old pdf-renderer pods gone" old_pods_gone
+wait_for "renderer font fetch failing on every pod" renderer_fonts
+wait_for "invoice-portal downloads failing" portal_failing
+wait_for "archive-compactor crashloop" crashloop log-archive archive-compactor
+wait_for "pdf-bench job failed" job_cond perf-lab pdf-bench-1210 Failed
+wait_for "locust-master image pull failure" waiting_reason perf-lab locust-master 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-env-expansion ready"

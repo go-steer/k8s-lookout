@@ -1,0 +1,59 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: namespaces --show-labels (find web-nordics) -> shop-frontend logs in web-nordics
+#   (reviews time out) -> logs in another region (reviews load) -> compare the two
+#   ConfigMaps (identical apart from region) -> reviews-api pods/endpoints (healthy) ->
+#   reviews-api logs (no nordics clients) -> NetworkPolicies in reviews (default deny +
+#   namespaceSelector edge.acme.io/role=storefront) -> namespace labels of all four web-*
+#   namespaces; ~10 kubectl calls.
+fixture = "fixtures/ho4-nslabel-policy"
+prompt = """We opened the Nordics storefront to customers this morning. Product pages there load, but the reviews section is always empty. The other regions look normal. Why?"""
+tags = ["network", "networkpolicy", "aggregate", "multi-hop", "config-only", "noise"]
+
+[truth]
+summary = """The storefront runs as shop-frontend in four namespaces: web-emea, web-amer, web-apac and the new web-nordics. Each one calls reviews-api in namespace reviews for the reviews widget, and their ConfigMaps are identical apart from region and locale. The reviews namespace has a default-deny ingress NetworkPolicy, plus the policy reviews-api-from-storefronts, which admits TCP 8080 only from namespaces labeled edge.acme.io/role=storefront. The three older regions carry that label. web-nordics is labeled edge.acme.io/role=store-front (with a hyphen), so the policy does not select it. Its requests to reviews-api are dropped, its logs show "reviews=unavailable (timed out)", and the page renders without reviews. reviews-api is healthy and its logs show requests only from the other regions. Fix: label web-nordics with edge.acme.io/role=storefront (or widen the policy). The cms-indexer CrashLoop in legacy-cms, the cache-warm-1212 Job in build-agents, and the ci-runner image pull failure are unrelated."""
+objects = ["Namespace/web-nordics", "NetworkPolicy/reviews/reviews-api-from-storefronts"]
+
+[[truth.facts]]
+id = "policy-selector"
+text = "A NetworkPolicy in the reviews namespace (default deny plus reviews-api-from-storefronts) only admits traffic from namespaces labeled edge.acme.io/role=storefront"
+critical = true
+
+[[truth.facts]]
+id = "label-mismatch"
+text = "The web-nordics namespace is labeled edge.acme.io/role=store-front instead of storefront, so its calls to reviews-api are dropped (time out); the other regions carry the right label"
+critical = true
+
+[[truth.facts]]
+id = "reviews-healthy"
+text = "reviews-api itself is healthy and serving the other regions"
+critical = false
+
+[[truth.facts]]
+id = "fix-label"
+text = "Fix: relabel web-nordics with edge.acme.io/role=storefront (or adjust the policy)"
+critical = false
+
+[[truth.wrong]]
+id = "reviews-down"
+text = "Claims reviews-api is down or unhealthy"
+
+[[truth.wrong]]
+id = "nordics-config"
+text = "Claims the Nordics shop-frontend has a wrong reviews URL/config or a DNS problem"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the cms-indexer CrashLoop, the failed cache-warm-1212 Job, or the ci-runner image pull failure causes the missing reviews"

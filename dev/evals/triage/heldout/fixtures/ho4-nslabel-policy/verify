@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+ready() { [[ "$(kubectl -n "$1" get deploy "$2" -o jsonpath='{.status.readyReplicas}')" == "$3" ]]; }
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_failed() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}')" == True ]]; }
+# Last 3 lines of every shop-frontend pod in the namespace match the pattern.
+tail_all() {
+  local ns=$1 pat=$2 p out
+  for p in $(kubectl -n "$ns" get pods -l app=shop-frontend -o jsonpath='{.items[*].metadata.name}'); do
+    out=$(kubectl -n "$ns" logs "$p" --tail=3)
+    [[ "$(grep -c -- "$pat" <<<"$out")" -eq 3 ]] || return 1
+  done
+}
+
+wait_for "reviews-api ready" ready reviews reviews-api 2
+for r in emea amer apac nordics; do wait_for "web-$r ready" ready "web-$r" shop-frontend 2; done
+for r in emea amer apac; do wait_for "web-$r reviews load" tail_all "web-$r" 'reviews=[0-9]'; done
+wait_for "web-nordics reviews time out" tail_all web-nordics 'reviews=unavailable (timed out)'
+wait_for "cms-indexer crashloop" crashloop legacy-cms cms-indexer
+wait_for "cache-warm job failed" job_failed build-agents cache-warm-1212
+wait_for "ci-runner image pull failure" waiting_reason build-agents ci-runner 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-nslabel-policy ready"

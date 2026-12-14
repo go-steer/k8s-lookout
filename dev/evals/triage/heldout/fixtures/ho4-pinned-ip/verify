@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_cond() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath="{.status.conditions[?(@.type==\"$3\")].status}")" == True ]]; }
+ip_moved() {
+  local pinned svc
+  pinned=$(kubectl -n refunds get deploy refund-worker -o jsonpath='{.spec.template.spec.hostAliases[0].ip}')
+  svc=$(kubectl -n paygate get svc gateway -o jsonpath='{.spec.clusterIP}')
+  [[ -n "$pinned" && -n "$svc" && "$pinned" != "$svc" ]]
+}
+# Last 2 lines of every pod of the Deployment match the pattern.
+tail_all() {
+  local ns=$1 app=$2 pat=$3 p out
+  for p in $(kubectl -n "$ns" get pods -l "app=$app" -o jsonpath='{.items[*].metadata.name}'); do
+    out=$(kubectl -n "$ns" logs "$p" --tail=2)
+    [[ "$(grep -c -- "$pat" <<<"$out")" -eq 2 ]] || return 1
+  done
+}
+gw_ready() { [[ "$(kubectl -n paygate get deploy gateway -o jsonpath='{.status.readyReplicas}/{.status.updatedReplicas}/{.status.replicas}')" == 2/2/2 ]]; }
+
+wait_for "gateway Service has a new ClusterIP" ip_moved
+wait_for "gateway rolled and ready" gw_ready
+wait_for "refunds failing" tail_all refunds refund-worker 'failed: gateway error: timed out'
+wait_for "payouts failing" tail_all payouts payout-scheduler 'failed: gateway error: timed out'
+wait_for "charges succeeding" tail_all card-auth charge-api ' approved gateway_ms='
+wait_for "sanctions-list-sync crashloop" crashloop kyc-batch sanctions-list-sync
+wait_for "kyc rescreen job failed" job_cond kyc-batch kyc-rescreen-1212 Failed
+wait_for "pgadmin image pull failure" waiting_reason staging-tools pgadmin 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-pinned-ip ready"
