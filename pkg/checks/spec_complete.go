@@ -541,15 +541,13 @@ func CompleteSpec(kind string, obj any) (map[string]any, error) {
 	return c, nil
 }
 
-// WithoutCompleteSpec drops spec= and status= from the findings of the kinds that
-// carry it since #918, leaving everything else as rendered. The watch
-// path's enrichment uses it: its bundle has a fixed byte budget sized
-// for the agent's per-inject ceiling (--enrich-cap), cut at section
-// boundaries in a fixed order with spec first, so a larger spec section
-// would push the delta section, the failure itself, out of the payload.
-// Until that ceiling rises, the incident payload keeps its pre-#918
-// spec section, and the agent reads the complete spec with
-// `lookout triage spec`.
+// WithoutCompleteSpec drops spec= and status= from the findings of the
+// kinds that carry them (#918), leaving everything else as rendered.
+// The watch path's enrichment uses it as its fallback: its bundle has a
+// fixed byte budget (--enrich-cap) cut at section boundaries with spec
+// first, so when the bundle does not fit whole, the spec section ships
+// without them rather than pushing the delta section, the failure
+// itself, out of the payload.
 func WithoutCompleteSpec(fs []emit.Finding) []emit.Finding {
 	out := make([]emit.Finding, len(fs))
 	for i, f := range fs {
