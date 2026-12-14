@@ -273,3 +273,89 @@ func TestCompleteSpecService(t *testing.T) {
 		t.Errorf("spec=\n got: %s\nwant: %s", got, want)
 	}
 }
+
+// headDetail renders obj's findings and returns detail key of the
+// first finding of kind fkind ("" when absent).
+func headDetail(t *testing.T, kind, fkind, key string, obj any) string {
+	t.Helper()
+	fs, err := checks.CompactSpecFindings(time.Time{}, kind, "prod", "x", obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fs {
+		if f.Kind != fkind {
+			continue
+		}
+		for _, d := range f.Details {
+			if d.Key == key {
+				return d.Value
+			}
+		}
+	}
+	return ""
+}
+
+// status= is the complete status: an indexed Job's failed indexes, a
+// container's last state and restart count — without the container
+// status's repeated volumeMounts or its uid/gid.
+func TestCompleteStatus(t *testing.T) {
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "x"},
+		Spec:       batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: defaultedPodSpec()}},
+		Status:     batchv1.JobStatus{Failed: 2, Succeeded: 3, CompletedIndexes: "0-2", FailedIndexes: ptrTo("3,4")},
+	}
+	st := headDetail(t, "Job", "spec.resource", "status", job)
+	for _, want := range []string{"status.completedIndexes=0-2", "status.failedIndexes=3,4", "status.failed=2"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("Job status= lacks %s: %s", want, st)
+		}
+	}
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "x"},
+		Spec:       defaultedPodSpec(),
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning, PodIP: "10.0.0.7", PodIPs: []corev1.PodIP{{IP: "10.0.0.7"}},
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "api", RestartCount: 4,
+				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
+				VolumeMounts:         []corev1.VolumeMountStatus{{Name: "data", MountPath: "/data"}},
+				User:                 &corev1.ContainerUser{Linux: &corev1.LinuxContainerUser{UID: 1000, GID: 1000}},
+			}},
+		},
+	}
+	st = headDetail(t, "Pod", "spec.resource", "status", pod)
+	for _, want := range []string{"status.containerStatuses[0].restartCount=4", "status.containerStatuses[0].lastState.terminated.reason=OOMKilled", "status.podIP=10.0.0.7"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("Pod status= lacks %s: %s", want, st)
+		}
+	}
+	for _, gone := range []string{"volumeMounts", "user.", "podIPs"} {
+		if strings.Contains(st, gone) {
+			t.Errorf("Pod status= carries %s: %s", gone, st)
+		}
+	}
+}
+
+// quantity_notes says what a suspicious unit really means.
+func TestQuantityNotes(t *testing.T) {
+	ps := defaultedPodSpec()
+	ps.Containers[0].Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500"), corev1.ResourceMemory: resource.MustParse("512")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512m")},
+	}
+	got := headDetail(t, "Deployment", "spec.container", "quantity_notes", deploymentWith(ps))
+	want := "limits.memory=512m is 0.512 bytes (m = milli; MiB is Mi)," +
+		"requests.cpu=500 is 500 cores (no unit; millicores are m)," +
+		"requests.memory=512 is 512 bytes (no unit; MiB is Mi)"
+	if got != want {
+		t.Errorf("quantity_notes:\n got %q\nwant %q", got, want)
+	}
+	ps.Containers[0].Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m"), corev1.ResourceMemory: resource.MustParse("512Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("1G")},
+	}
+	if got := headDetail(t, "Deployment", "spec.container", "quantity_notes", deploymentWith(ps)); got != "" {
+		t.Errorf("ordinary quantities got notes: %q", got)
+	}
+}

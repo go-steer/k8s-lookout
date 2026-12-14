@@ -117,6 +117,9 @@ func CompactSpecFindings(now time.Time, kind, namespace, name string, obj any) (
 	if f, ok := completeSpecDetail(kind, u); ok {
 		head.Details = append(head.Details, f)
 	}
+	if f, ok := completeStatusDetail(u); ok {
+		head.Details = append(head.Details, f)
+	}
 	appendPhase(&head, u, nil)
 	if now.IsZero() {
 		now = time.Now()
