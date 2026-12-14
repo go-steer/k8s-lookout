@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find web-frontend / event-collector, notice noise) -> web-frontend logs
+#   (analytics batches time out, events buffering) -> event-collector pods + logs (healthy;
+#   http_events=0 while statsd still arrives) -> event-collector Service -o yaml (8080 now
+#   protocol UDP) -> EndpointSlice (ports 8080/UDP) -> Deployment container ports
+#   (8080/TCP) -> Service managedFields / change time (patched this afternoon); ~8 kubectl
+#   calls.
+fixture = "fixtures/ho4-udp-port"
+prompt = """The product analytics dashboard stopped getting new page-view and click events around the time of this afternoon's infrastructure changes. Nothing is crashing and the event pipeline pods look healthy. What broke?"""
+tags = ["network", "service", "config-only", "aftermath", "multi-hop", "cross-namespace", "noise"]
+
+[truth]
+summary = """web-frontend (namespace web-shell, 3 replicas) posts analytics events over HTTP to event-collector.clickstream:8080 and sends statsd metrics over UDP to port 8125 of the same Service. This afternoon the event-collector Service's port list in namespace clickstream was rewritten (kubectl patch). The http-ingest entry (port 8080) now has protocol: UDP, copied from the statsd entry, while the collector container listens for HTTP on 8080/TCP. There is no TCP mapping for port 8080 on the ClusterIP any more, so web-frontend's HTTP posts time out ("analytics batch not delivered ... timed out") and events pile up in its buffer. The collectors are healthy and still receive statsd over UDP, but their logs show http_events=0, so nothing reaches the dashboard. Fix: set the http-ingest port back to protocol TCP; web-frontend then flushes its buffer. The digest-builder CrashLoop and digest-send-1213 Job in email-digest, and the exp-assigner image pull failure in abtest-sandbox, are unrelated."""
+objects = ["Service/clickstream/event-collector"]
+
+[[truth.facts]]
+id = "udp-protocol"
+text = "The event-collector Service's http-ingest port 8080 has protocol UDP (changed this afternoon), but the collector serves HTTP on TCP 8080"
+critical = true
+
+[[truth.facts]]
+id = "posts-time-out"
+text = "Because of that, web-frontend's HTTP event posts to event-collector time out and no events are ingested, while the collector pods themselves are healthy"
+critical = true
+
+[[truth.facts]]
+id = "statsd-still-works"
+text = "statsd metrics (UDP 8125) still reach the collectors; only the HTTP events are lost (http_events=0)"
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: change the http-ingest Service port back to protocol TCP"
+critical = false
+
+[[truth.wrong]]
+id = "collector-down"
+text = "Claims event-collector is down, crashing, or not listening"
+
+[[truth.wrong]]
+id = "netpol-dns"
+text = "Claims a NetworkPolicy or a DNS problem blocks the events"
+
+[[truth.wrong]]
+id = "frontend-bug"
+text = "Claims web-frontend has a bug or wrong collector URL"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the digest-builder CrashLoop, the failed digest-send-1213 Job, or the exp-assigner image pull failure is related"

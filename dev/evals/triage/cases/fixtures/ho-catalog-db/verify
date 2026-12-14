@@ -24,8 +24,8 @@ while true; do
   others=$(kubectl -n "${ns}" get pods -l app.kubernetes.io/name=catalog-db -o name 2>/dev/null | grep -cv 'catalog-db-0$' || true)
   events=$(kubectl -n "${ns}" get events --field-selector involvedObject.name=data-catalog-db-0 \
     -o jsonpath='{.items[*].message}' 2>/dev/null || true)
-  if [[ "${pvc}" == "Pending" && "${pod}" == "Unschedulable" && "${others}" == "0" && "${events}" == *'"premium-rwo" not found'* ]]; then
-    echo "verify: catalog-db-0 unschedulable on Pending PVC (storageclass premium-rwo not found); ordinals 1-2 not created"
+  if [[ "${pvc}" == "Pending" && "${pod}" == "Unschedulable" && "${others}" == "0" && "${events}" == *'"gp3" not found'* ]]; then
+    echo "verify: catalog-db-0 unschedulable on Pending PVC (storageclass gp3 not found); ordinals 1-2 not created"
     exit 0
   fi
   if (( SECONDS > deadline )); then

@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in invoicing-web docgen log-archive perf-lab; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+STORE=$(pyapp <<'PY'
+import http.server,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path.startswith('/healthz'):
+            s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        body=b'<html>{{invoice}}</html>' if s.path.startswith('/templates/') else b'F'*4096
+        s.send_response(200);s.end_headers();s.wfile.write(body)
+        print(ts(),'INFO GET %s 200 %dB client=%s'%(s.path,len(body),s.client_address[0]),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO template-store 1.6.0 serving /templates and /fonts on :8080',flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+RENDER=$(pyapp <<'PY'
+import http.server,os,time,urllib.request
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+E=os.environ;fonts=[None]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path.startswith('/healthz'):
+            s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        inv=s.path.split('invoice=')[-1];t=time.time()
+        try:
+            tpl=urllib.request.urlopen(E['TEMPLATE_URL']+'/invoice-v3.html',timeout=3).read()
+        except Exception as e:
+            s.send_response(500);s.end_headers()
+            print(ts(),'ERROR render %s failed: template unavailable: %s'%(inv,e),flush=True);return
+        if fonts[0] is None:
+            try: fonts[0]=urllib.request.urlopen(E['FONT_BUNDLE_URL'],timeout=3).read()
+            except Exception as e:
+                s.send_response(500);s.end_headers()
+                print(ts(),'ERROR render %s failed: font bundle unavailable: %s'%(inv,e),flush=True);return
+        s.send_response(200);s.send_header('content-type','application/pdf');s.end_headers();s.wfile.write(b'%PDF-1.7 '+tpl)
+        print(ts(),'INFO render %s 200 pages=%d ms=%d'%(inv,1+len(inv)%3,(time.time()-t)*1000+180),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO pdf-renderer %s listening on :8080 workers=%s paper=%s'%(E['APP_VERSION'],E['RENDER_WORKERS'],E['PAPER_SIZE']),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+PORTAL=$(pyapp <<'PY'
+import os,time,random,threading,urllib.request,urllib.error,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+U=os.environ['RENDERER_URL']
+print(ts(),'INFO invoice-portal 5.3.2 listening on :8080, renderer=%s'%U,flush=True)
+while True:
+    inv='INV-2026-%06d'%random.randint(1,999999)
+    try:
+        urllib.request.urlopen('%s/v1/render?invoice=%s'%(U,inv),timeout=5).read()
+        print(ts(),'INFO GET /invoices/%s/pdf 200'%inv,flush=True)
+    except urllib.error.HTTPError as e:
+        print(ts(),'ERROR GET /invoices/%s/pdf 502 renderer returned %d'%(inv,e.code),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR GET /invoices/%s/pdf 502 renderer error: %s'%(inv,e),flush=True)
+    time.sleep(random.uniform(2,4))
+PY
+)
+
+COMPACT=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO archive-compactor 0.7.2 compacting segments in gs://acme-log-archive/2026/11/',flush=True)
+time.sleep(3)
+print(ts(),'ERROR segment 2026-11-28/0042.zst: zstd: corrupted block detected',flush=True)
+print(ts(),'FATAL refusing to continue with corrupted input',flush=True)
+sys.exit(1)
+PY
+)
+
+BENCH=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO pdf render benchmark, target=http://pdf-renderer-perf.perf-lab.svc:8080 concurrency=32',flush=True)
+time.sleep(2)
+print(ts(),'ERROR warmup failed: [Errno -2] Name does not resolve (pdf-renderer-perf.perf-lab.svc)',flush=True)
+sys.exit(1)
+PY
+)
+
+LOCUST=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO locust master waiting for workers',flush=True)
+while True: time.sleep(3600)
+PY
+)
+
+renderer() {
+  local env=$1 cause=$2
+  apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pdf-renderer
+  namespace: docgen
+  labels: {app: pdf-renderer, team: documents}
+  annotations: {kubernetes.io/change-cause: "$cause"}
+spec:
+  replicas: 3
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: pdf-renderer}}
+  template:
+    metadata: {labels: {app: pdf-renderer, team: documents}}
+    spec:
+      containers:
+      - name: renderer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RENDER']
+        env:
+$env
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+EOF
+}
+
+renderer '        - {name: APP_VERSION, value: "2.8.0"}
+        - {name: TEMPLATE_STORE_HOST, value: "template-store.docgen.svc.cluster.local"}
+        - {name: TEMPLATE_URL, value: "http://$(TEMPLATE_STORE_HOST):8080/templates"}
+        - {name: FONT_BUNDLE_URL, value: "http://$(TEMPLATE_STORE_HOST):8080/fonts/bundle.tar"}
+        - {name: RENDER_WORKERS, value: "4"}
+        - {name: PAPER_SIZE, value: "A4"}' "release 2.8.0"
+
+apply <<EOF
+apiVersion: v1
+kind: Service
+metadata: {name: pdf-renderer, namespace: docgen}
+spec:
+  selector: {app: pdf-renderer}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: template-store, namespace: docgen, labels: {app: template-store, team: documents}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: template-store}}
+  template:
+    metadata: {labels: {app: template-store, team: documents}}
+    spec:
+      containers:
+      - name: store
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$STORE']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: template-store, namespace: docgen}
+spec:
+  selector: {app: template-store}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: invoice-portal, namespace: invoicing-web, labels: {app: invoice-portal}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: invoice-portal}}
+  template:
+    metadata: {labels: {app: invoice-portal}}
+    spec:
+      containers:
+      - name: portal
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$PORTAL']
+        env: [{name: RENDERER_URL, value: "http://pdf-renderer.docgen.svc.cluster.local:8080"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: archive-compactor, namespace: log-archive, labels: {app: archive-compactor}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: archive-compactor}}
+  template:
+    metadata: {labels: {app: archive-compactor}}
+    spec:
+      containers:
+      - name: compactor
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$COMPACT']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: pdf-bench-1210, namespace: perf-lab}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: bench
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$BENCH']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: locust-master, namespace: perf-lab, labels: {app: locust-master}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: locust-master}}
+  template:
+    metadata: {labels: {app: locust-master}}
+    spec:
+      containers:
+      - name: locust
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$LOCUST']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n docgen rollout status deploy/pdf-renderer --timeout=180s >/dev/null
+kubectl -n docgen rollout status deploy/template-store --timeout=180s >/dev/null
+kubectl -n invoicing-web rollout status deploy/invoice-portal --timeout=180s >/dev/null
+kubectl -n perf-lab rollout status deploy/locust-master --timeout=180s >/dev/null
+kubectl -n perf-lab set image deploy/locust-master locust=docker.io/acmeperf/locust-acme:2.31-py3.13 >/dev/null
+sleep 20
+renderer '        - {name: APP_VERSION, value: "2.8.1"}
+        - {name: FONT_BUNDLE_URL, value: "http://$(TEMPLATE_STORE_HOST):8080/fonts/bundle.tar"}
+        - {name: PAPER_SIZE, value: "A4"}
+        - {name: RENDER_WORKERS, value: "4"}
+        - {name: TEMPLATE_STORE_HOST, value: "template-store.docgen.svc.cluster.local"}
+        - {name: TEMPLATE_URL, value: "http://$(TEMPLATE_STORE_HOST):8080/templates"}' "release 2.8.1 (config cleanup)"
+kubectl -n docgen rollout status deploy/pdf-renderer --timeout=240s >/dev/null
+echo "injected ho4-env-expansion"

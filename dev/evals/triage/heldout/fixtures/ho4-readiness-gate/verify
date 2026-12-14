@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_cond() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath="{.status.conditions[?(@.type==\"$3\")].status}")" == True ]]; }
+deadline_exceeded() {
+  [[ "$(kubectl -n promotions get deploy coupon-engine -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}')" == ProgressDeadlineExceeded ]]
+}
+gate_blocks() {
+  local out; out=$(kubectl -n promotions get pods -l app=coupon-engine -o jsonpath='{range .items[*]}{.status.containerStatuses[0].ready}/{.status.conditions[?(@.type=="Ready")].reason}{"\n"}{end}')
+  [[ "$(grep -c '^true/ReadinessGatesNotReady$' <<<"$out")" -eq 1 ]]
+}
+old_ready() { [[ "$(kubectl -n promotions get deploy coupon-engine -o jsonpath='{.status.readyReplicas}/{.status.updatedReplicas}')" == 3/1 ]]; }
+cart_old_version() {
+  local out; out=$(kubectl -n cart-ui logs -l app=cart-ui --tail=3 --max-log-requests=4)
+  [[ "$(grep -c 'engine=1.14.2' <<<"$out")" -eq 6 ]]
+}
+
+wait_for "new coupon-engine pod held by readiness gate" gate_blocks
+wait_for "old coupon-engine pods still serving" old_ready
+wait_for "cart-ui served by 1.14.2" cart_old_version
+wait_for "coupon-engine rollout past its progress deadline" deadline_exceeded
+wait_for "segment-sync crashloop" crashloop marketing-jobs segment-sync
+wait_for "newsletter job failed" job_cond marketing-jobs newsletter-send-1213 Failed
+wait_for "coupon import complete" job_cond promotions coupon-import-1214 Complete
+wait_for "promo-banner-preview image pull failure" waiting_reason sandbox-dev promo-banner-preview 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-readiness-gate ready"

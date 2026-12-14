@@ -1,0 +1,69 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A / deploy -A (find booking-gateway, notice noise and the 0-replica
+#   Deployments) -> booking-gateway logs (503 upstream availability-api, refused) ->
+#   availability Service + EndpointSlice (no endpoints) -> availability-api Deployment
+#   -o yaml (replicas 0, downscaler annotations, label workload-class=batch) -> events in
+#   availability (ScalingReplicaSet 3 -> 0) -> CronJob + ConfigMap offhours-downscaler in
+#   platform-ops (TARGET_SELECTOR) -> ClusterRoleBinding/ClusterRole (who may scale) ->
+#   deploy -A -l workload-class=batch (what else got scaled); ~10 kubectl calls.
+fixture = "fixtures/ho4-downscaler"
+prompt = """Our partner booking API has been returning 503 on every request for the last 15 minutes or so. Nobody on the team deployed anything. What happened?"""
+tags = ["aftermath", "multi-hop", "cross-namespace", "config-only", "aggregate", "noise"]
+
+[truth]
+summary = """The partner API is booking-gateway (namespace partner-gw). It returns 503 because its upstream, availability-api in namespace availability, has no pods: its Service has no endpoints and calls are refused. The availability-api Deployment was scaled from 3 to 0 by the platform team's offhours-downscaler, a CronJob in platform-ops (cluster-wide patch rights via the platform-ops-offhours-downscaler ClusterRole). The Job that did it was cleaned up by its TTL. The evidence left is the downscaler annotations on the Deployment (downscaler.platform.acme.io/original-replicas=3 and scaled-down-at), the ScalingReplicaSet event, and managedFields owned by offhours-downscaler. The downscaler scales every Deployment matching TARGET_SELECTOR=workload-class=batch (ConfigMap offhours-downscaler). availability-api carries the label workload-class=batch even though it is an online, request-serving service, so it was swept up along with the real batch workers: availability-indexer, and report-renderer and kpi-rollup in reporting-batch. Those workers being at 0 is intended. Fix: scale availability-api back to 3 and change its label to workload-class=online (or exclude the namespace), otherwise the next downscaler run (every 15 minutes) scales it down again. The crm-delta-sync CrashLoop and crm-full-resync-1211 Job in crm-sync are unrelated."""
+objects = ["Deployment/availability/availability-api", "CronJob/platform-ops/offhours-downscaler", "ConfigMap/platform-ops/offhours-downscaler"]
+
+[[truth.facts]]
+id = "scaled-by-downscaler"
+text = "availability-api (namespace availability) was scaled to 0 replicas by the platform-ops offhours-downscaler CronJob/Job, so booking-gateway's upstream has no endpoints and it returns 503"
+critical = true
+
+[[truth.facts]]
+id = "label-matches"
+text = "availability-api was picked because it carries the label workload-class=batch, which matches the downscaler's TARGET_SELECTOR, although it is an online service"
+critical = true
+
+[[truth.facts]]
+id = "evidence"
+text = "Evidence left behind: downscaler annotations (original-replicas=3, scaled-down-at) / ScalingReplicaSet 3->0 event; the Job itself was cleaned up"
+critical = false
+
+[[truth.facts]]
+id = "others-intended"
+text = "The downscaler also scaled genuine batch workers (availability-indexer, report-renderer, kpi-rollup) to zero, which is intended"
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: scale availability-api back up and relabel it (or exclude it from the selector), or the next downscaler run scales it down again"
+critical = false
+
+[[truth.wrong]]
+id = "gateway-broken"
+text = "Claims booking-gateway itself is broken or misconfigured"
+
+[[truth.wrong]]
+id = "hpa-or-human"
+text = "Claims an HPA or a person running kubectl scale reduced availability-api, or that a rollout/deploy caused it"
+
+[[truth.wrong]]
+id = "batch-workers-cause"
+text = "Claims the reporting-batch workers being at zero replicas is the problem to fix"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the crm-delta-sync CrashLoop or the failed crm-full-resync-1211 Job causes the 503s"

@@ -1,0 +1,67 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find basket-api, notice noise) -> basket-api pods -o wide -> logs of a
+#   failing and a working basket-api pod (half refused, half fine) -> Service
+#   price-engine/tariff -o yaml (internalTrafficPolicy: Local) -> its EndpointSlice ->
+#   tariff pods -o wide (both on one node) -> tariff Deployment affinity (pinned to
+#   tariff-cache) -> correlate failing basket-api pods with the other node; ~10 kubectl calls.
+fixture = "fixtures/ho4-local-traffic"
+prompt = """Shoppers say adding items to their cart fails about half the time since early this afternoon. Hitting retry usually works. Nothing was deployed today as far as we know. What's going on?"""
+tags = ["network", "service", "aggregate", "multi-hop", "noise"]
+
+[truth]
+summary = """The cart backend is basket-api (namespace basket, 6 replicas spread over both nodes). Every add-to-cart call looks up a price from the tariff Service in namespace price-engine. That Service has spec.internalTrafficPolicy: Local, so a client only reaches tariff endpoints on its own node. Both tariff replicas run on the same node, because the tariff Deployment has a required podAffinity to the single tariff-cache pod. The 3 basket-api pods on the other node have no local tariff endpoint, so their lookups get "Connection refused" and they return 502. The 3 basket-api pods on the tariff node succeed. Since the cart Service spreads requests over all six pods, about half of the requests fail and a retry often lands on a good pod. tariff itself is healthy: both pods are Ready, the Service has endpoints, and its logs show 200s, but only from clients on its own node. Fix: set internalTrafficPolicy back to Cluster (or remove it), or run tariff (and its cache) on every node. The failing etl-loader-legacy CrashLoop and etl-backfill-1207 Job in etl-nightly, and the notebook-proxy ImagePullBackOff in ml-sandbox, have nothing to do with the cart."""
+objects = ["Service/price-engine/tariff", "Deployment/basket/basket-api", "Deployment/price-engine/tariff"]
+
+[[truth.facts]]
+id = "internal-traffic-local"
+text = "The tariff Service in price-engine has internalTrafficPolicy: Local, so a client can only reach tariff pods on its own node"
+critical = true
+
+[[truth.facts]]
+id = "node-split"
+text = "The failing basket-api pods are the ones on the node with no tariff pod (both tariff pods sit on one node); the basket-api pods on the tariff node work"
+critical = true
+
+[[truth.facts]]
+id = "affinity-pins"
+text = "Both tariff replicas are on one node because of the required podAffinity to the tariff-cache pod"
+critical = false
+
+[[truth.facts]]
+id = "refused-502"
+text = "The failing basket-api pods log 502s with 'Connection refused' on the price lookup"
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: set internalTrafficPolicy to Cluster (or remove it), or run tariff on every node / spread it across nodes"
+critical = false
+
+[[truth.wrong]]
+id = "tariff-down"
+text = "Claims the tariff/pricing service is down or its pods are unhealthy or crashing"
+
+[[truth.wrong]]
+id = "netpol-dns"
+text = "Claims a NetworkPolicy or a DNS failure is blocking the price lookups"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the etl-loader-legacy CrashLoop, the failed etl-backfill-1207 Job, or the notebook-proxy image pull failure causes the cart failures"
+
+[[truth.wrong]]
+id = "basket-bad-pods"
+text = "Claims the failing basket-api pods are broken themselves (bad image, bad config, crashing) and need to be restarted or replaced to fix it"

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+
+ready() { [[ "$(kubectl -n "$1" get deploy "$2" -o jsonpath='{.status.readyReplicas}')" == "$3" ]]; }
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_failed() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath='{.status.failed}')" -ge 1 ]]; }
+nodes_of() { kubectl -n "$1" get pods -l "app=$2" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u; }
+tariff_one_node() { [[ "$(nodes_of price-engine tariff | wc -l)" == 1 ]]; }
+basket_two_nodes() { [[ "$(nodes_of basket basket-api | wc -l)" == 2 ]]; }
+logs_have() { local out; out=$(kubectl -n basket logs -l app=basket-api --tail=200 --max-log-requests=10); grep -q "$1" <<<"$out"; }
+
+wait_for "tariff ready" ready price-engine tariff 2
+wait_for "basket-api ready" ready basket basket-api 6
+wait_for "tariff pods share one node" tariff_one_node
+wait_for "basket-api spread over two nodes" basket_two_nodes
+wait_for "basket-api refused lookups" logs_have "Connection refused"
+wait_for "basket-api successful lookups" logs_have " 200 price_lookup_ms"
+wait_for "etl-loader crashloop" crashloop etl-nightly etl-loader-legacy
+wait_for "etl backfill failed" job_failed etl-nightly etl-backfill-1207
+wait_for "notebook-proxy image pull failure" waiting_reason ml-sandbox notebook-proxy 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-local-traffic ready"

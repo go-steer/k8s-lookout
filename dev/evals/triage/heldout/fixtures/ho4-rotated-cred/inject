@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in giftcards data-exports qa-perf; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+LEDGER=$(pyapp <<'PY'
+import http.server,hashlib,json,time,random
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+P='/etc/ledger-auth/token';cur=[None]
+def tok():
+    v=open(P).read().strip()
+    if v!=cur[0]:
+        if cur[0] is not None:
+            print(ts(),'INFO service credential reloaded from %s (sha256 %s)'%(P,hashlib.sha256(v.encode()).hexdigest()[:10]),flush=True)
+        cur[0]=v
+    return v
+tok()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);s.rfile.read(n)
+        if s.headers.get('authorization','')!='Bearer '+tok():
+            s.send_response(401);s.end_headers();s.wfile.write(b'{"error":"invalid service token"}')
+            print(ts(),'WARN %s 401 rejected: invalid service token (client %s)'%(s.path,s.client_address[0]),flush=True);return
+        b=json.dumps({'status':'redeemed','balance':round(random.uniform(0,150),2)}).encode()
+        s.send_response(200);s.end_headers();s.wfile.write(b)
+        print(ts(),'INFO %s 200 redeemed (client %s)'%(s.path,s.client_address[0]),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO voucher-ledger 4.0.2 listening on :8080, service credential from %s (sha256 %s)'%(P,hashlib.sha256(cur[0].encode()).hexdigest()[:10]),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+REDEEM=$(pyapp <<'PY'
+import os,time,random,threading,urllib.request,urllib.error,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+U=os.environ['LEDGER_URL'];T=os.environ['VOUCHER_LEDGER_TOKEN']
+print(ts(),'INFO redeem-api 2.11.0 listening on :8080, ledger=%s'%U,flush=True)
+while True:
+    card='GC-%04d-%04d'%(random.randint(0,9999),random.randint(0,9999))
+    req=urllib.request.Request('%s/v1/vouchers/%s/redeem'%(U,card),data=b'{}',headers={'Authorization':'Bearer '+T,'content-type':'application/json'})
+    try:
+        urllib.request.urlopen(req,timeout=3).read()
+        print(ts(),'INFO POST /redeem card=%s 200'%card,flush=True)
+    except urllib.error.HTTPError as e:
+        print(ts(),'ERROR POST /redeem card=%s 502 payment provider error: voucher-ledger returned %d %s'%(card,e.code,e.reason),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR POST /redeem card=%s 502 payment provider error: %s'%(card,e),flush=True)
+    time.sleep(random.uniform(2,4))
+PY
+)
+
+PARTNERFEED=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO exporting partner feed for 2026-12-09 (31877 rows)',flush=True)
+print(ts(),'INFO uploading feed-20261209.csv.gz to sftp.partner-reporting.example.com:22',flush=True)
+time.sleep(2)
+print(ts(),'ERROR sftp authentication failed: credentials for user acme-feeds expired on 2026-12-08',flush=True)
+sys.exit(1)
+PY
+)
+
+LOADGEN=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO load-generator 0.4.1 scenario=checkout-soak rps=200',flush=True)
+time.sleep(4)
+print(ts(),'ERROR target https://perf-staging.internal.acme.example/healthz: [Errno -2] Name does not resolve',flush=True)
+print(ts(),'FATAL target unreachable, aborting run',flush=True)
+sys.exit(1)
+PY
+)
+
+EXPORTUI=$(pyapp <<'PY'
+import http.server,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+print(ts(),'INFO export-console listening on :8080',flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+apply <<EOF
+apiVersion: v1
+kind: Secret
+metadata: {name: voucher-ledger-token, namespace: giftcards, labels: {app.kubernetes.io/part-of: giftcards}}
+type: Opaque
+stringData: {token: "vlt_live_8Qk3mZ2pW7rT4nXa9cLd"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: voucher-ledger, namespace: giftcards, labels: {app: voucher-ledger}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: voucher-ledger}}
+  template:
+    metadata: {labels: {app: voucher-ledger}}
+    spec:
+      containers:
+      - name: ledger
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$LEDGER']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        volumeMounts: [{name: auth, mountPath: /etc/ledger-auth, readOnly: true}]
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+      volumes:
+      - name: auth
+        secret: {secretName: voucher-ledger-token}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: voucher-ledger, namespace: giftcards}
+spec:
+  selector: {app: voucher-ledger}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redeem-api, namespace: giftcards, labels: {app: redeem-api}}
+spec:
+  replicas: 6
+  selector: {matchLabels: {app: redeem-api}}
+  template:
+    metadata: {labels: {app: redeem-api}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$REDEEM']
+        env:
+        - {name: LEDGER_URL, value: "http://voucher-ledger.giftcards.svc.cluster.local:8080"}
+        - name: VOUCHER_LEDGER_TOKEN
+          valueFrom: {secretKeyRef: {name: voucher-ledger-token, key: token}}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redeem-api, namespace: giftcards}
+spec:
+  selector: {app: redeem-api}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: export-partner-feed-1209, namespace: data-exports}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: export
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$PARTNERFEED']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: export-console, namespace: data-exports, labels: {app: export-console}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: export-console}}
+  template:
+    metadata: {labels: {app: export-console}}
+    spec:
+      containers:
+      - name: console
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$EXPORTUI']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: load-generator, namespace: qa-perf, labels: {app: load-generator}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: load-generator}}
+  template:
+    metadata: {labels: {app: load-generator}}
+    spec:
+      containers:
+      - name: gen
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$LOADGEN']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n giftcards rollout status deploy/voucher-ledger --timeout=180s >/dev/null
+kubectl -n giftcards rollout status deploy/redeem-api --timeout=180s >/dev/null
+kubectl -n data-exports rollout status deploy/export-console --timeout=180s >/dev/null
+kubectl -n data-exports set image deploy/export-console console=ghcr.io/acme-data/export-console:1.8.0 >/dev/null
+sleep 20
+
+kubectl -n giftcards patch secret voucher-ledger-token --type=merge \
+  -p "{\"metadata\":{\"annotations\":{\"rotation.acme.io/last-rotated\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}},\"stringData\":{\"token\":\"vlt_live_R2vN6yHs0eJq5bUw3fKt\"}}" >/dev/null
+sleep 5
+mapfile -t pods < <(kubectl -n giftcards get pods -l app=redeem-api -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | head -2)
+kubectl -n giftcards delete pod "${pods[@]}" --wait=false >/dev/null
+kubectl -n giftcards rollout status deploy/redeem-api --timeout=180s >/dev/null
+# The kubelet refreshes the mounted Secret on its own sync period; wait until both ledger pods reloaded it.
+for _ in $(seq 80); do
+  logs=$(kubectl -n giftcards logs -l app=voucher-ledger --tail=-1 --max-log-requests=5)
+  [[ "$(grep -c 'credential reloaded' <<<"$logs")" -ge 2 ]] && break
+  sleep 3
+done
+echo "injected ho4-rotated-cred"

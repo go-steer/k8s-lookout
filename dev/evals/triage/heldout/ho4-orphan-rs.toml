@@ -1,0 +1,64 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find storefront-bff / rate-api, notice noise) -> storefront-bff logs (a
+#   share of quotes fail with rate-api 500) -> rate-api pods with labels (6 pods, two
+#   templates) -> logs of a failing and a working rate-api pod (old pods cannot resolve
+#   ratesdb) -> ReplicaSets -o wide/yaml (one has no ownerReferences, different selector)
+#   -> rate-api Deployment (selector app+track, 4/4 healthy) -> Service selector (app only)
+#   + EndpointSlice (6 endpoints) -> Services in the namespace (ratesdb gone, ratesdb-v2
+#   present); ~10 kubectl calls.
+fixture = "fixtures/ho4-orphan-rs"
+prompt = """About a third of checkouts show "shipping unavailable" since the shipping-rates database migration earlier today. The rates team says the migration went fine and their deployment is healthy. What's going on?"""
+tags = ["aftermath", "aggregate", "multi-hop", "metadata", "service", "noise"]
+
+[truth]
+summary = """Shipping quotes come from the rate-api Service in namespace shipping-rates, which storefront-bff (namespace web-bff) calls. The Service selector is just app=rate-api. During the migration the rate-api Deployment was deleted with orphan cascade, because the selector is immutable, and recreated with selector app=rate-api,track=primary pointing at ratesdb-v2. The old database Deployment and the ratesdb Service were removed. The old ReplicaSet (rate-api-686fdfc768, no ownerReferences, template 6.4.1, DB_HOST=ratesdb.shipping-rates.svc.cluster.local) was left running with 2 pods. Those pods still carry app=rate-api, so the Service sends them traffic alongside the 4 new pods (6 endpoints). They pass readiness, but every quote fails with "could not translate host name ratesdb... to address", because that database Service no longer exists. That is why about a third (2 of 6) of quotes fail. The new Deployment is genuinely healthy (4/4, 6.5.0, quotes succeed). Fix: delete the orphaned ReplicaSet (or scale it to 0), and consider adding track=primary to the Service selector. The osm-tile-importer CrashLoop, the postcode-refresh-1209 Job in geo-import, and the docs-site-pr-4412 image pull failure are unrelated."""
+objects = ["ReplicaSet/shipping-rates/rate-api-686fdfc768", "Service/shipping-rates/rate-api"]
+
+[[truth.facts]]
+id = "orphan-rs-selected"
+text = "An orphaned ReplicaSet (no owner, left from the old rate-api Deployment deleted during the migration) still runs 2 pods that the rate-api Service selects alongside the 4 new pods"
+critical = true
+
+[[truth.facts]]
+id = "old-config-fails"
+text = "The orphaned pods run the old config pointing at the removed ratesdb database, so their quotes fail (cannot resolve ratesdb), giving roughly one in three failures"
+critical = true
+
+[[truth.facts]]
+id = "new-deploy-healthy"
+text = "The new rate-api Deployment (selector app=rate-api,track=primary) is healthy; it does not own or adopt the old pods because its selector differs"
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: delete or scale down the orphaned ReplicaSet (and/or tighten the Service selector)"
+critical = false
+
+[[truth.wrong]]
+id = "new-deploy-broken"
+text = "Claims the new rate-api Deployment/pods are broken or the migration to ratesdb-v2 failed"
+
+[[truth.wrong]]
+id = "db-v2-down"
+text = "Claims ratesdb-v2 is down or overloaded"
+
+[[truth.wrong]]
+id = "dns-cluster"
+text = "Claims cluster DNS is broken"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the osm-tile-importer CrashLoop, the failed postcode-refresh-1209 Job, or the docs preview image pull failure is related"

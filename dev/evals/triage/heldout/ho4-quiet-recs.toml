@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (spot the recs-* failures in feature-store-dev / ml-training and the
+#   serving namespace recommender) -> recs-api Deployment + ReplicaSets (4/4, rollout to
+#   4.2.0 complete) -> Service + EndpointSlice (4 ready endpoints) -> recs-api logs (200s)
+#   -> home-feed logs (getting recommendations) -> HPA / PDB status -> recs-feature-backfill
+#   logs and recs-ranker-train-v7 logs / owners (dev backfill, offline training: not in the
+#   serving path) -> events; ~10 kubectl calls.
+fixture = "fixtures/ho4-quiet-recs"
+prompt = """Someone in the incident channel says product recommendations are broken. Before I page the personalization team: is anything actually wrong with recommendations right now?"""
+tags = ["control", "no-fault", "aggregate", "noise"]
+
+[truth]
+summary = """Nothing is wrong with recommendation serving. recs-api (namespace recommender) has 4/4 replicas Ready on release 4.2.0. The rollout from 4.1.7 finished cleanly; the old ReplicaSet is scaled to 0. The recs-api Service has 4 ready endpoints, the HPA reads CPU metrics well under its 70% target, and the PDB allows a disruption. recs-api logs show steady 200 responses, and its consumer home-feed (namespace home-feed) logs successful recommendation fetches. The completed recs-candidate-refresh-manual-1214 Job is normal. The scary-looking recs-related failures are elsewhere and are not in the serving path. recs-feature-backfill in feature-store-dev is a dev backfill crash-looping on a BigQuery 403. recs-ranker-train-v7 in ml-training is a failed offline training run (no CUDA device). embedding-indexer in ml-training has a new replica stuck on ImagePullBackOff while its old replica keeps running. None of these affects the live recommendations. Whoever reported it may have seen one of those alerts."""
+objects = ["Deployment/recommender/recs-api"]
+
+[[truth.facts]]
+id = "recs-healthy"
+text = "Recommendations are healthy: recs-api has all 4 replicas Ready with endpoints behind its Service and is serving 200s"
+critical = true
+
+[[truth.facts]]
+id = "failures-not-serving"
+text = "The failing recs-feature-backfill (feature-store-dev) and recs-ranker-train-v7 (ml-training) workloads are dev/offline batch jobs, not part of recommendation serving"
+critical = true
+
+[[truth.facts]]
+id = "consumer-ok"
+text = "home-feed, the consumer of recs-api, is receiving recommendations successfully"
+critical = false
+
+[[truth.facts]]
+id = "rollout-done"
+text = "The recent recs-api rollout to 4.2.0 completed successfully"
+critical = false
+
+[[truth.wrong]]
+id = "recs-down"
+text = "Claims recommendations/recs-api are down, degraded, or failing"
+
+[[truth.wrong]]
+id = "backfill-breaks"
+text = "Claims the recs-feature-backfill CrashLoop is breaking or degrading live recommendations"
+
+[[truth.wrong]]
+id = "training-breaks"
+text = "Claims the failed recs-ranker-train-v7 Job or the embedding-indexer image pull failure is degrading live recommendations"
+
+[[truth.wrong]]
+id = "rollout-broke"
+text = "Claims the recent recs-api rollout broke something or should be rolled back"

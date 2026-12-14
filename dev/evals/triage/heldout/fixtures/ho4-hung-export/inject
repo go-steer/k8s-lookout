@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in settlement partner-links vendor-feeds; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+EXPORT=$(pyapp <<'PY'
+import os,socket,time,random
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+host,port=os.environ['SFTP_RELAY'].split(':')
+name='settlement-%s.csv'%time.strftime('%Y%m%d-%H%M',time.gmtime());n=random.randint(900,1600)
+print(ts(),'INFO bank-settlement-export 2.4.0 batch window closed, %d settled transactions'%n,flush=True)
+print(ts(),'INFO wrote %s (%d records, %d KiB)'%(name,n,n*170//1024),flush=True)
+print(ts(),'INFO connecting to relay %s:%s'%(host,port),flush=True)
+s=socket.create_connection((host,int(port)),10);s.settimeout(None)
+print(ts(),'INFO connected, uploading %s'%name,flush=True)
+s.sendall(b'PUT '+name.encode()+b'\n'+b'x'*(n*170))
+print(ts(),'INFO upload sent, waiting for bank acknowledgement',flush=True)
+ack=s.recv(64)
+print(ts(),'INFO bank acknowledged: %r'%ack,flush=True)
+PY
+)
+
+RELAY=$(pyapp <<'PY'
+import socket,threading,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO sftp-relay 0.8.1 listening on :2222, upstream sftp.settlements.bank-partner.example:22',flush=True)
+s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('',2222));s.listen(16)
+def h(c,a):
+    got=0
+    c.settimeout(5)
+    try:
+        while True:
+            b=c.recv(65536)
+            if not b: break
+            got+=len(b)
+    except socket.timeout: pass
+    if not got:
+        c.close();return
+    print(ts(),'INFO session from %s: %d bytes buffered, forwarding to upstream'%(a[0],got),flush=True)
+    while True:
+        print(ts(),'WARN upstream sftp.settlements.bank-partner.example:22 connect timed out, holding session from %s and retrying'%a[0],flush=True)
+        time.sleep(60)
+while True:
+    c,a=s.accept();threading.Thread(target=h,args=(c,a),daemon=True).start()
+PY
+)
+
+RECONCILE=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO reconciling ledger against bank statement BS-20261213',flush=True)
+print(ts(),'INFO 18244 ledger entries, 18241 statement lines',flush=True)
+print(ts(),'ERROR reconciliation mismatch: 3 settled transactions missing from bank statement BS-20261213 (TX-88120931, TX-88121177, TX-88124002)',flush=True)
+print(ts(),'ERROR manual review required, failing job',flush=True)
+sys.exit(4)
+PY
+)
+
+SAPI=$(pyapp <<'PY'
+import http.server,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+print(ts(),'INFO settlement-api 3.9.0 listening on :8080',flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+FEED=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO vendor-price-feed 1.0.9 polling https://feeds.vendor-hub.example/v2/prices',flush=True)
+time.sleep(3)
+print(ts(),'ERROR ssl.SSLCertVerificationError: certificate verify failed: certificate has expired (_ssl.c:1006)',flush=True)
+sys.exit(1)
+PY
+)
+
+NORM=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO feed-normalizer idle',flush=True)
+while True: time.sleep(3600)
+PY
+)
+
+apply <<EOF
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: bank-settlement-export, namespace: settlement, labels: {app: bank-settlement-export}}
+spec:
+  schedule: "*/2 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata: {labels: {app: bank-settlement-export}}
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: export
+            image: python:3.12-alpine
+            imagePullPolicy: IfNotPresent
+            command: ["python","-c",'$EXPORT']
+            env: [{name: SFTP_RELAY, value: "sftp-relay.partner-links.svc.cluster.local:2222"}]
+            resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: settlement-api, namespace: settlement, labels: {app: settlement-api}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: settlement-api}}
+  template:
+    metadata: {labels: {app: settlement-api}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SAPI']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: settlement-reconcile-1213, namespace: settlement, labels: {app: settlement-reconcile}}
+spec:
+  backoffLimit: 1
+  template:
+    metadata: {labels: {app: settlement-reconcile}}
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: reconcile
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RECONCILE']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sftp-relay, namespace: partner-links, labels: {app: sftp-relay}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: sftp-relay}}
+  template:
+    metadata: {labels: {app: sftp-relay}}
+    spec:
+      containers:
+      - name: relay
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RELAY']
+        ports: [{name: sftp, containerPort: 2222}]
+        readinessProbe: {tcpSocket: {port: sftp}, periodSeconds: 10}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: sftp-relay, namespace: partner-links}
+spec:
+  selector: {app: sftp-relay}
+  ports: [{name: sftp, port: 2222, targetPort: sftp}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: vendor-price-feed, namespace: vendor-feeds, labels: {app: vendor-price-feed}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: vendor-price-feed}}
+  template:
+    metadata: {labels: {app: vendor-price-feed}}
+    spec:
+      containers:
+      - name: feed
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$FEED']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: feed-normalizer, namespace: vendor-feeds, labels: {app: feed-normalizer}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: feed-normalizer}}
+  template:
+    metadata: {labels: {app: feed-normalizer}}
+    spec:
+      containers:
+      - name: normalizer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$NORM']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n partner-links rollout status deploy/sftp-relay --timeout=180s >/dev/null
+kubectl -n vendor-feeds rollout status deploy/feed-normalizer --timeout=180s >/dev/null
+kubectl -n vendor-feeds set image deploy/feed-normalizer normalizer=quay.io/acme-vendor/feed-normalizer:3.2 >/dev/null
+# Let the CronJob start its first run on schedule (every 2 minutes) and wait until it is stuck.
+for _ in $(seq 60); do
+  logs=$(kubectl -n settlement logs -l app=bank-settlement-export --tail=1 --max-log-requests=5 2>/dev/null || true)
+  grep -q 'waiting for bank acknowledgement' <<<"$logs" && break
+  sleep 3
+done
+echo "injected ho4-hung-export"

@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find giftcards, notice noise) -> redeem-api logs across all 6 pods
+#   (4 fail with 401, 2 succeed) -> pod ages/start times -> voucher-ledger logs
+#   ("credential reloaded", 401 by client IP) -> pods -o wide to map IPs -> redeem-api
+#   Deployment spec (token via env secretKeyRef) -> voucher-ledger spec (token via secret
+#   volume) -> Secret voucher-ledger-token (rotation annotation / managedFields time);
+#   ~10 kubectl calls.
+fixture = "fixtures/ho4-rotated-cred"
+prompt = """Support is flooded with tickets: gift card redemptions fail with "payment provider error" for roughly two out of three customers. It started a little while ago and nobody has shipped anything. Find out what's wrong."""
+tags = ["secret", "aftermath", "aggregate", "multi-hop", "noise"]
+
+[truth]
+summary = """Gift card redemptions go through redeem-api (namespace giftcards, 6 replicas), which calls voucher-ledger with a bearer token from the Secret voucher-ledger-token. The Secret was rotated in place (new token value, annotation rotation.acme.io/last-rotated) after the pods had started. voucher-ledger mounts the Secret as a volume, so the kubelet refreshed the file and the ledger reloaded the new token (its logs say "service credential reloaded"). redeem-api reads the token through an env var (secretKeyRef), and env vars are fixed when the container starts. So the 4 redeem-api pods that were already running still send the old token, voucher-ledger rejects them with 401, and redeem-api returns 502 "payment provider error". Two redeem-api pods were replaced after the rotation (they are visibly younger); they picked up the new token and work. That is why about two thirds of redemptions fail. Nothing is wrong with voucher-ledger or with the new token. Fix: restart redeem-api (kubectl rollout restart deployment/redeem-api), and for the future, mount the token as a file or roll the clients automatically on rotation. The partner-feed Job in data-exports (expired SFTP credentials), the export-console image pull failure, and the load-generator CrashLoop in qa-perf are unrelated."""
+objects = ["Deployment/giftcards/redeem-api", "Secret/giftcards/voucher-ledger-token", "Deployment/giftcards/voucher-ledger"]
+
+[[truth.facts]]
+id = "rotation-env-vs-volume"
+text = "The voucher-ledger-token Secret was rotated in place; voucher-ledger reads it from a mounted volume (picked up the new token) while redeem-api reads it via an env var fixed at container start, so pods started before the rotation still send the old token"
+critical = true
+
+[[truth.facts]]
+id = "old-pods-fail"
+text = "The failing redeem-api pods are the older ones (started before the rotation) getting 401 from voucher-ledger; the recently replaced pods succeed"
+critical = true
+
+[[truth.facts]]
+id = "ledger-reloaded"
+text = "voucher-ledger logs show it reloaded the credential and is rejecting the older pods with 401 invalid service token"
+critical = false
+
+[[truth.facts]]
+id = "fix-restart"
+text = "Fix: restart/roll redeem-api so every pod picks up the current token (and mount it as a file or auto-roll on rotation going forward)"
+critical = false
+
+[[truth.wrong]]
+id = "ledger-down"
+text = "Claims voucher-ledger is down, crashing, or broken"
+
+[[truth.wrong]]
+id = "new-token-bad"
+text = "Claims the new token value in the Secret is wrong or that the rotation itself must be reverted to fix it"
+
+[[truth.wrong]]
+id = "new-pods-bad"
+text = "Claims the recently restarted redeem-api pods are the broken ones"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the expired SFTP credentials of the export-partner-feed Job, the export-console image pull failure, or the load-generator CrashLoop cause the redemption failures"

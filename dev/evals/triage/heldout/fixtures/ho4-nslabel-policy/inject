@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+REVIEWS=$(pyapp <<'PY'
+import http.server,json,random,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path.startswith('/healthz'):
+            s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        n=random.randint(0,40)
+        b=json.dumps({'count':n,'avg':round(random.uniform(3,5),1)}).encode()
+        s.send_response(200);s.send_header('content-type','application/json');s.end_headers();s.wfile.write(b)
+        print(ts(),'INFO GET %s 200 count=%d client=%s'%(s.path,n,s.client_address[0]),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO reviews-api 7.3.0 listening on :8080 (store: reviews-db replica, 1.2M reviews)',flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+SHOP=$(pyapp <<'PY'
+import os,time,random,json,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+R=os.environ['REGION'];U=os.environ['REVIEWS_URL'];C=os.environ.get('CATALOG_LOCALE','en')
+print(ts(),'INFO shop-frontend 12.4.0 region=%s locale=%s reviews=%s'%(R,C,U),flush=True)
+while True:
+    sku='SKU-%05d'%random.randint(1,99999);t=time.time()
+    try:
+        with urllib.request.urlopen(U+'/v1/reviews?sku='+sku,timeout=2) as r: d=json.loads(r.read())
+        print(ts(),'INFO GET /p/%s 200 render_ms=%d reviews=%d'%(sku,(time.time()-t)*1000+40,d['count']),flush=True)
+    except Exception as e:
+        print(ts(),'WARN GET /p/%s 200 render_ms=%d reviews=unavailable (%s)'%(sku,(time.time()-t)*1000+40,getattr(e,'reason',e)),flush=True)
+    time.sleep(random.uniform(2,4))
+PY
+)
+
+INDEXER=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO cms-indexer 2.2.7 connecting to elasticsearch at http://cms-es.legacy-cms.svc:9200',flush=True)
+time.sleep(3)
+print(ts(),'ERROR elasticsearch cluster health RED: index [cms-pages-v3] has 5 unassigned primary shards',flush=True)
+print(ts(),'FATAL cannot index into a red cluster, exiting',flush=True)
+sys.exit(3)
+PY
+)
+
+CACHEWARM=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO warming build cache from gs://acme-ci-cache/bazel/ (rev 8c1e2f)',flush=True)
+time.sleep(2)
+print(ts(),'ERROR 403 Forbidden: build-agents@acme-ci.iam.gserviceaccount.com does not have storage.objects.list access',flush=True)
+sys.exit(1)
+PY
+)
+
+RUNNER=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO ci-runner registered, polling for jobs',flush=True)
+while True:
+    time.sleep(60);print(ts(),'INFO no pending jobs',flush=True)
+PY
+)
+
+kubectl create namespace reviews --dry-run=client -o yaml | apply
+for r in emea amer apac; do
+  kubectl create namespace "web-$r" --dry-run=client -o yaml | apply
+  kubectl label namespace "web-$r" edge.acme.io/role=storefront "edge.acme.io/region=$r" --overwrite >/dev/null
+done
+kubectl create namespace web-nordics --dry-run=client -o yaml | apply
+kubectl label namespace web-nordics edge.acme.io/role=store-front edge.acme.io/region=nordics --overwrite >/dev/null
+for ns in legacy-cms build-agents; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: reviews-api, namespace: reviews, labels: {app: reviews-api}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: reviews-api}}
+  template:
+    metadata: {labels: {app: reviews-api}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$REVIEWS']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: reviews-api, namespace: reviews}
+spec:
+  selector: {app: reviews-api}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny-ingress, namespace: reviews}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-same-namespace, namespace: reviews}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+  - from: [{podSelector: {}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: reviews-api-from-storefronts, namespace: reviews}
+spec:
+  podSelector: {matchLabels: {app: reviews-api}}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {matchLabels: {edge.acme.io/role: storefront}}
+    ports: [{protocol: TCP, port: 8080}]
+EOF
+
+for r in emea amer apac nordics; do
+  case $r in emea) loc=en-GB ;; amer) loc=en-US ;; apac) loc=en-SG ;; nordics) loc=sv-SE ;; esac
+  apply <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: shop-frontend-config, namespace: web-$r}
+data:
+  REGION: "$r"
+  CATALOG_LOCALE: "$loc"
+  REVIEWS_URL: "http://reviews-api.reviews.svc.cluster.local"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shop-frontend, namespace: web-$r, labels: {app: shop-frontend}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: shop-frontend}}
+  template:
+    metadata: {labels: {app: shop-frontend}}
+    spec:
+      containers:
+      - name: web
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SHOP']
+        envFrom: [{configMapRef: {name: shop-frontend-config}}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: shop-frontend, namespace: web-$r}
+spec:
+  selector: {app: shop-frontend}
+  ports: [{name: http, port: 80, targetPort: http}]
+EOF
+done
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cms-indexer, namespace: legacy-cms, labels: {app: cms-indexer}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: cms-indexer}}
+  template:
+    metadata: {labels: {app: cms-indexer}}
+    spec:
+      containers:
+      - name: indexer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$INDEXER']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: cache-warm-1212, namespace: build-agents}
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: warm
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$CACHEWARM']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ci-runner, namespace: build-agents, labels: {app: ci-runner}}
+spec:
+  replicas: 2
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: ci-runner}}
+  template:
+    metadata: {labels: {app: ci-runner}}
+    spec:
+      containers:
+      - name: runner
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RUNNER']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+kubectl -n build-agents rollout status deploy/ci-runner --timeout=180s >/dev/null
+kubectl -n build-agents set image deploy/ci-runner runner=ghcr.io/acme-ci/actions-runner:2.331.0-acme1 >/dev/null
+echo "injected ho4-nslabel-policy"

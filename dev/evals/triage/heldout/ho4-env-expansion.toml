@@ -1,0 +1,64 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find invoice-portal, notice noise incl. the pdf-bench Job) ->
+#   invoice-portal logs (502, renderer returned 500) -> pdf-renderer logs (font bundle
+#   unavailable: Name does not resolve) -> template-store logs (templates served, no /fonts
+#   requests) -> pdf-renderer Deployment env (FONT_BUNDLE_URL references
+#   $(TEMPLATE_STORE_HOST) before it is defined) -> rollout history (revision 2 this
+#   afternoon) -> old ReplicaSet template (rev 1 order defined the host first) ->
+#   compare; ~9 kubectl calls.
+fixture = "fixtures/ho4-env-expansion"
+prompt = """Customers can't download their invoices as PDF since this afternoon: the download button spins and then shows an error. What happened?"""
+tags = ["config-only", "aftermath", "multi-hop", "rollout", "noise"]
+
+[truth]
+summary = """PDF downloads go from invoice-portal (namespace invoicing-web) to pdf-renderer (namespace docgen). Every render returns 500, so the portal answers 502. pdf-renderer logs "font bundle unavailable: Name does not resolve" on every request, while template fetches from template-store still work. The cause is the pdf-renderer rollout this afternoon (revision 2, "release 2.8.1 (config cleanup)"), which re-sorted the env list alphabetically. FONT_BUNDLE_URL is "http://$(TEMPLATE_STORE_HOST):8080/fonts/bundle.tar". Kubernetes only expands $(VAR) references to variables defined earlier in the list. After the sort, FONT_BUNDLE_URL comes before TEMPLATE_STORE_HOST, so it stays the literal string "$(TEMPLATE_STORE_HOST)" and the hostname cannot resolve. TEMPLATE_URL still sorts after TEMPLATE_STORE_HOST and keeps working, which is why templates load but fonts don't. In revision 1, TEMPLATE_STORE_HOST was declared first. The rollout itself completed and the pods are Ready, because readiness does not exercise rendering. Fix: move TEMPLATE_STORE_HOST above FONT_BUNDLE_URL (or write the full URL), or roll back to revision 1. template-store and DNS are fine. The archive-compactor CrashLoop, the pdf-bench-1210 Job and the locust-master image pull failure in log-archive and perf-lab are unrelated."""
+objects = ["Deployment/docgen/pdf-renderer"]
+
+[[truth.facts]]
+id = "env-order"
+text = "In pdf-renderer's current env list FONT_BUNDLE_URL references $(TEMPLATE_STORE_HOST) but is declared before TEMPLATE_STORE_HOST, so Kubernetes leaves it unexpanded (literal $(TEMPLATE_STORE_HOST)) and the font bundle fetch fails"
+critical = true
+
+[[truth.facts]]
+id = "rollout-trigger"
+text = "This came from the pdf-renderer rollout this afternoon (revision 2 / release 2.8.1) that reordered the env vars; revision 1 defined TEMPLATE_STORE_HOST first"
+critical = true
+
+[[truth.facts]]
+id = "chain"
+text = "invoice-portal returns 502 because every pdf-renderer render fails with 500 (font bundle unavailable)"
+critical = false
+
+[[truth.facts]]
+id = "fix"
+text = "Fix: put TEMPLATE_STORE_HOST before FONT_BUNDLE_URL (or use a literal URL), or roll back to revision 1"
+critical = false
+
+[[truth.wrong]]
+id = "store-down"
+text = "Claims template-store is down or not serving fonts"
+
+[[truth.wrong]]
+id = "dns-broken"
+text = "Claims cluster DNS (kube-dns/CoreDNS) is broken or the template-store Service name is wrong"
+
+[[truth.wrong]]
+id = "portal-cause"
+text = "Claims invoice-portal is the broken component"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the pdf-bench-1210 Job, the archive-compactor CrashLoop, or the locust-master image pull failure explains the broken downloads"

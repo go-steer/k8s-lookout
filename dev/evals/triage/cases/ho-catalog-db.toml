@@ -22,15 +22,16 @@ The catalog-db StatefulSet (3 replicas, podManagementPolicy OrderedReady) has \
 only created catalog-db-0, and that pod is Pending: FailedScheduling "pod has \
 unbound immediate PersistentVolumeClaims". Its PVC `data-catalog-db-0` (from \
 the volumeClaimTemplate `data`) is Pending with ProvisioningFailed \
-'storageclass.storage.k8s.io "premium-rwo" not found': the template asks \
-for StorageClass `premium-rwo` (a GKE class name), which does not exist on \
-this cluster; the only class here is `standard` (local-path). Because the \
+'storageclass.storage.k8s.io "gp3" not found': the template asks \
+for StorageClass `gp3` (an AWS EBS class name), which does not exist on \
+this cluster (kind has only `standard`, local-path; GKE has `standard-rwo`, \
+`premium-rwo` and the like). Because the \
 StatefulSet is OrderedReady, catalog-db-1 and catalog-db-2 are not created \
 until ordinal 0 is Ready, so nothing has failed on them: they don't exist. \
 Nodes have plenty of capacity. Fix: use an existing StorageClass (e.g. \
-`standard`) in the volumeClaimTemplate (volumeClaimTemplates are immutable, so \
+`standard` on kind, `standard-rwo` on GKE) in the volumeClaimTemplate (volumeClaimTemplates are immutable, so \
 delete and recreate the StatefulSet, and delete the Pending PVC), or create a \
-`premium-rwo` StorageClass.
+`gp3` StorageClass.
 """
 objects = [
   "StatefulSet/catalog/catalog-db",
@@ -39,7 +40,7 @@ objects = [
 
 [[truth.facts]]
 id = "missing-storageclass"
-text = "Says the PVC `data-catalog-db-0` is Pending because StorageClass `premium-rwo` does not exist in this cluster."
+text = "Says the PVC `data-catalog-db-0` is Pending because StorageClass `gp3` does not exist in this cluster."
 critical = true
 
 [[truth.facts]]
@@ -54,12 +55,12 @@ critical = false
 
 [[truth.facts]]
 id = "available-class"
-text = "Notes the cluster's available StorageClass is `standard`."
+text = "Names a StorageClass the cluster does have (`standard` on kind; on GKE e.g. `standard-rwo`)."
 critical = false
 
 [[truth.facts]]
 id = "fix"
-text = "Recommends switching the volumeClaimTemplate to an existing StorageClass (recreating the StatefulSet/PVC) or creating a `premium-rwo` StorageClass."
+text = "Recommends switching the volumeClaimTemplate to an existing StorageClass (recreating the StatefulSet/PVC) or creating a `gp3` StorageClass."
 critical = false
 
 [[truth.wrong]]

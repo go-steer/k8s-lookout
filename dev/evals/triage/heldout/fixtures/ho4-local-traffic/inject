@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in price-engine basket etl-nightly ml-sandbox; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+TARIFF_CACHE=$(pyapp <<'PY'
+import socket,threading,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO tariff-cache 1.9.0 ready, 48213 keys warmed from snapshot',flush=True)
+s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('',6379));s.listen(64)
+def h(c):
+    try:
+        while c.recv(1024): c.sendall(b'+OK\r\n')
+    except Exception: pass
+    c.close()
+while True:
+    c,_=s.accept();threading.Thread(target=h,args=(c,),daemon=True).start()
+PY
+)
+
+TARIFF=$(pyapp <<'PY'
+import http.server,json,random,time,os,socket
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+for i in range(30):
+    try: socket.create_connection((os.environ['CACHE_HOST'],6379),2).close();break
+    except Exception: time.sleep(1)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path.startswith('/healthz'):
+            s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        sku=s.path.split('sku=')[-1]
+        b=json.dumps({'sku':sku,'currency':'EUR','amount':round(random.uniform(2,250),2),'source':'cache'}).encode()
+        s.send_response(200);s.send_header('content-type','application/json');s.end_headers();s.wfile.write(b)
+        print(ts(),'INFO GET /v1/price sku=%s 200 client=%s cache=hit'%(sku,s.client_address[0]),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO tariff 5.2.0 listening on :8080 (cache %s:6379 connected)'%os.environ['CACHE_HOST'],flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+BASKET=$(pyapp <<'PY'
+import os,time,random,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+U=os.environ['PRICING_URL']
+print(ts(),'INFO basket-api 3.4.1 listening on :8080, pricing=%s'%U,flush=True)
+while True:
+    sku='SKU-%05d'%random.randint(1,99999);t=time.time()
+    try:
+        with urllib.request.urlopen(U+'?sku='+sku,timeout=2) as r: r.read()
+        print(ts(),'INFO POST /v1/basket/items sku=%s 200 price_lookup_ms=%d'%(sku,(time.time()-t)*1000),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR POST /v1/basket/items sku=%s 502 price lookup failed: %s'%(sku,getattr(e,'reason',e)),flush=True)
+    time.sleep(random.uniform(1.5,3.0))
+PY
+)
+
+LOADER=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO etl-loader 0.9.3 starting, source=s3://acme-legacy-exports/orders/',flush=True)
+time.sleep(3)
+print(ts(),'ERROR psycopg2.OperationalError: could not connect to server: Connection refused',flush=True)
+print('\tIs the server running on host "warehouse-pg-legacy.etl-nightly.svc" and accepting TCP/IP connections on port 5432?',flush=True)
+sys.exit(1)
+PY
+)
+
+BACKFILL=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO backfill window 2026-12-01..2026-12-07',flush=True)
+for d in range(1,7): print(ts(),'INFO partition 2026-12-0%d loaded'%d,flush=True)
+print(ts(),'ERROR partition 2026-12-07 missing in source bucket gs://acme-etl-raw/events/; aborting',flush=True)
+sys.exit(2)
+PY
+)
+
+NBPROXY=$(pyapp <<'PY'
+import http.server,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+print(ts(),'INFO notebook-proxy listening on :8888',flush=True)
+http.server.ThreadingHTTPServer(('',8888),H).serve_forever()
+PY
+)
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: tariff-cache, namespace: price-engine, labels: {app: tariff-cache, team: pricing}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: tariff-cache}}
+  template:
+    metadata: {labels: {app: tariff-cache, team: pricing}}
+    spec:
+      containers:
+      - name: cache
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$TARIFF_CACHE']
+        ports: [{name: resp, containerPort: 6379}]
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: tariff-cache, namespace: price-engine}
+spec:
+  selector: {app: tariff-cache}
+  ports: [{name: resp, port: 6379, targetPort: resp}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: tariff, namespace: price-engine, labels: {app: tariff, team: pricing}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: tariff}}
+  template:
+    metadata: {labels: {app: tariff, team: pricing}}
+    spec:
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector: {matchLabels: {app: tariff-cache}}
+            topologyKey: kubernetes.io/hostname
+      containers:
+      - name: tariff
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$TARIFF']
+        env: [{name: CACHE_HOST, value: tariff-cache.price-engine.svc.cluster.local}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: tariff, namespace: price-engine, labels: {app: tariff}}
+spec:
+  selector: {app: tariff}
+  internalTrafficPolicy: Local
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: basket-api, namespace: basket, labels: {app: basket-api, team: cart}}
+spec:
+  replicas: 6
+  selector: {matchLabels: {app: basket-api}}
+  template:
+    metadata: {labels: {app: basket-api, team: cart}}
+    spec:
+      topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: DoNotSchedule, labelSelector: {matchLabels: {app: basket-api}}}
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$BASKET']
+        env: [{name: PRICING_URL, value: "http://tariff.price-engine.svc.cluster.local/v1/price"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: basket-api, namespace: basket}
+spec:
+  selector: {app: basket-api}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: etl-loader-legacy, namespace: etl-nightly, labels: {app: etl-loader-legacy}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: etl-loader-legacy}}
+  template:
+    metadata: {labels: {app: etl-loader-legacy}}
+    spec:
+      containers:
+      - name: loader
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$LOADER']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: etl-backfill-1207, namespace: etl-nightly}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: backfill
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$BACKFILL']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: notebook-proxy, namespace: ml-sandbox, labels: {app: notebook-proxy}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: notebook-proxy}}
+  template:
+    metadata: {labels: {app: notebook-proxy}}
+    spec:
+      containers:
+      - name: proxy
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$NBPROXY']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n ml-sandbox rollout status deploy/notebook-proxy --timeout=180s >/dev/null
+kubectl -n ml-sandbox set image deploy/notebook-proxy proxy=us-docker.pkg.dev/acme-ml-sandbox/tools/notebook-proxy:2.0.0-rc3 >/dev/null
+echo "injected ho4-local-traffic"

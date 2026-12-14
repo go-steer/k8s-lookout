@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in partner-gw availability reporting-batch platform-ops crm-sync; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+SLOTS=$(pyapp <<'PY'
+import http.server,json,random,time,os
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path.startswith('/healthz'):
+            s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        b=json.dumps({'slots':random.randint(0,30)}).encode()
+        s.send_response(200);s.end_headers();s.wfile.write(b)
+        print(ts(),'INFO GET %s 200 client=%s'%(s.path,s.client_address[0]),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO %s listening on :8080'%os.environ.get('APP_NAME','availability-api'),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+GATEWAY=$(pyapp <<'PY'
+import os,time,random,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+U=os.environ['AVAILABILITY_URL']
+print(ts(),'INFO booking-gateway 1.17.3 listening on :8080, upstream availability=%s'%U,flush=True)
+P=['skyhop','tripnest','roamly','hotelbase']
+while True:
+    pid=random.choice(P);hotel=random.randint(1000,9999)
+    try:
+        urllib.request.urlopen('%s/v1/slots?hotel=%d'%(U,hotel),timeout=2).read()
+        print(ts(),'INFO GET /partner/v2/availability partner=%s hotel=%d 200'%(pid,hotel),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR GET /partner/v2/availability partner=%s hotel=%d 503 upstream availability-api unavailable: %s'%(pid,hotel,getattr(e,'reason',e)),flush=True)
+    time.sleep(random.uniform(1,2.5))
+PY
+)
+
+WORKER=$(pyapp <<'PY'
+import time,os
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO %s waiting for work on queue %s'%(os.environ['APP_NAME'],os.environ['QUEUE']),flush=True)
+while True:
+    time.sleep(45);print(ts(),'INFO queue %s empty'%os.environ['QUEUE'],flush=True)
+PY
+)
+
+DOWNSCALER=$(pyapp <<'PY'
+import os,json,ssl,time,urllib.request,urllib.parse
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+SA='/var/run/secrets/kubernetes.io/serviceaccount'
+tok=open(SA+'/token').read();ctx=ssl.create_default_context(cafile=SA+'/ca.crt')
+API='https://kubernetes.default.svc'
+def call(m,p,body=None,ct='application/json'):
+    r=urllib.request.Request(API+p,method=m,data=json.dumps(body).encode() if body else None,headers={'Authorization':'Bearer '+tok,'Content-Type':ct})
+    return json.loads(urllib.request.urlopen(r,context=ctx,timeout=10).read())
+sel=os.environ['TARGET_SELECTOR'];ex=set(x.strip() for x in os.environ.get('EXCLUDE_NAMESPACES','').split(',') if x.strip())
+print(ts(),'INFO offhours-downscaler 0.6.2 mode=%s selector=%s exclude=%s'%(os.environ.get('MODE'),sel,','.join(sorted(ex))),flush=True)
+items=call('GET','/apis/apps/v1/deployments?labelSelector='+urllib.parse.quote(sel))['items']
+print(ts(),'INFO %d deployments match selector'%len(items),flush=True)
+n=0
+for d in items:
+    ns=d['metadata']['namespace'];name=d['metadata']['name'];rep=d['spec'].get('replicas',1)
+    if ns in ex: print(ts(),'INFO skip %s/%s (namespace excluded)'%(ns,name),flush=True);continue
+    if rep==0: print(ts(),'INFO skip %s/%s (already 0)'%(ns,name),flush=True);continue
+    call('PATCH','/apis/apps/v1/namespaces/%s/deployments/%s?fieldManager=offhours-downscaler'%(ns,name),
+         {'metadata':{'annotations':{'downscaler.platform.acme.io/original-replicas':str(rep),'downscaler.platform.acme.io/scaled-down-at':ts()}},'spec':{'replicas':0}},'application/merge-patch+json')
+    print(ts(),'INFO scaled %s/%s %d -> 0'%(ns,name,rep),flush=True);n+=1
+print(ts(),'INFO done, %d deployments scaled to zero'%n,flush=True)
+PY
+)
+
+CRMSYNC=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO crm-delta-sync 3.1.0 fetching changes since last cursor',flush=True)
+time.sleep(3)
+print(ts(),'ERROR salesforce REST /services/data/v61.0/query: 401 INVALID_SESSION_ID Session expired or invalid',flush=True)
+sys.exit(1)
+PY
+)
+
+CRMRESYNC=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO full resync of Account objects (est. 412k records)',flush=True)
+for i in range(1,4): print(ts(),'INFO batch %d/40 upserted'%i,flush=True)
+print(ts(),'ERROR REQUEST_LIMIT_EXCEEDED: TotalRequests Limit exceeded; aborting',flush=True)
+sys.exit(1)
+PY
+)
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: availability-api
+  namespace: availability
+  labels: {app: availability-api, team: inventory, workload-class: batch}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: availability-api}}
+  template:
+    metadata: {labels: {app: availability-api, team: inventory}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SLOTS']
+        env: [{name: APP_NAME, value: "availability-api 9.1.4"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: availability-api, namespace: availability}
+spec:
+  selector: {app: availability-api}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: availability-indexer
+  namespace: availability
+  labels: {app: availability-indexer, team: inventory, workload-class: batch}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: availability-indexer}}
+  template:
+    metadata: {labels: {app: availability-indexer, team: inventory}}
+    spec:
+      containers:
+      - name: indexer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$WORKER']
+        env: [{name: APP_NAME, value: availability-indexer}, {name: QUEUE, value: availability-reindex}]
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: booking-gateway, namespace: partner-gw, labels: {app: booking-gateway, workload-class: online}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: booking-gateway}}
+  template:
+    metadata: {labels: {app: booking-gateway}}
+    spec:
+      containers:
+      - name: gateway
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$GATEWAY']
+        env: [{name: AVAILABILITY_URL, value: "http://availability-api.availability.svc.cluster.local:8080"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: booking-gateway, namespace: partner-gw}
+spec:
+  selector: {app: booking-gateway}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: report-renderer, namespace: reporting-batch, labels: {app: report-renderer, workload-class: batch}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: report-renderer}}
+  template:
+    metadata: {labels: {app: report-renderer}}
+    spec:
+      containers:
+      - name: worker
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$WORKER']
+        env: [{name: APP_NAME, value: report-renderer}, {name: QUEUE, value: reports-render}]
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kpi-rollup, namespace: reporting-batch, labels: {app: kpi-rollup, workload-class: batch}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: kpi-rollup}}
+  template:
+    metadata: {labels: {app: kpi-rollup}}
+    spec:
+      containers:
+      - name: worker
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$WORKER']
+        env: [{name: APP_NAME, value: kpi-rollup}, {name: QUEUE, value: kpi-hourly}]
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: offhours-downscaler, namespace: platform-ops}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: platform-ops-offhours-downscaler}
+rules:
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: platform-ops-offhours-downscaler}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: platform-ops-offhours-downscaler}
+subjects: [{kind: ServiceAccount, name: offhours-downscaler, namespace: platform-ops}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: offhours-downscaler, namespace: platform-ops}
+data:
+  MODE: scale-to-zero
+  TARGET_SELECTOR: workload-class=batch
+  EXCLUDE_NAMESPACES: kube-system,platform-ops
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: offhours-downscaler, namespace: platform-ops}
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 0
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 45
+      template:
+        spec:
+          serviceAccountName: offhours-downscaler
+          restartPolicy: Never
+          containers:
+          - name: downscaler
+            image: python:3.12-alpine
+            imagePullPolicy: IfNotPresent
+            command: ["python","-c",'$DOWNSCALER']
+            envFrom: [{configMapRef: {name: offhours-downscaler}}]
+            resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: crm-delta-sync, namespace: crm-sync, labels: {app: crm-delta-sync}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: crm-delta-sync}}
+  template:
+    metadata: {labels: {app: crm-delta-sync}}
+    spec:
+      containers:
+      - name: sync
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$CRMSYNC']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: crm-full-resync-1211, namespace: crm-sync}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: resync
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$CRMRESYNC']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n availability rollout status deploy/availability-api --timeout=180s >/dev/null
+kubectl -n partner-gw rollout status deploy/booking-gateway --timeout=180s >/dev/null
+kubectl -n reporting-batch rollout status deploy/report-renderer --timeout=180s >/dev/null
+sleep 15
+job="offhours-downscaler-$(( $(date +%s) / 60 ))"
+kubectl -n platform-ops create job "$job" --from=cronjob/offhours-downscaler >/dev/null
+for _ in $(seq 60); do
+  [[ "$(kubectl -n availability get deploy availability-api -o jsonpath='{.spec.replicas}')" == 0 ]] && break
+  sleep 3
+done
+echo "injected ho4-downscaler"

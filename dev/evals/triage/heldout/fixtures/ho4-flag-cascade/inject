@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in feature-flags suggest push-relay rewards-widget ops-scripts edge-cache-canary; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+FLAGS=$(pyapp <<'PY'
+import http.server,json,time,os
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+F={'suggest.semantic_rerank':True,'push.quiet_hours':True,'rewards.double_points':False,'checkout.new_tax_engine':False}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        b=json.dumps({'version':412,'flags':F}).encode()
+        s.send_response(200);s.end_headers();s.wfile.write(b)
+    def log_message(s,*a): pass
+print(ts(),'INFO flag-server %s serving %d flags (snapshot v412) on :8080'%(os.environ['APP_VERSION'],len(F)),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+SVC=$(pyapp <<'PY'
+import os,time,json,random,sys,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+N=os.environ['APP_NAME'];U=os.environ['FLAGS_URL'];W=os.environ['WORK']
+def fetch(): return json.loads(urllib.request.urlopen(U,timeout=2).read())
+snap=None
+for i in range(3):
+    try: snap=fetch();break
+    except Exception as e:
+        print(ts(),'WARN %s: feature flags not available yet (%s), retry %d/3'%(N,getattr(e,'reason',e),i+1),flush=True);time.sleep(2)
+if snap is None:
+    print(ts(),'FATAL cannot start without feature flags from %s'%U,flush=True);sys.exit(1)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+print(ts(),'INFO %s started, flags snapshot v%d'%(N,snap['version']),flush=True)
+last=time.time()
+while True:
+    time.sleep(5)
+    try: snap=fetch();last=time.time()
+    except Exception as e:
+        age=time.time()-last
+        print(ts(),'WARN flag refresh failed: %s (snapshot age %ds)'%(getattr(e,'reason',e),age),flush=True)
+        if age>15:
+            print(ts(),'FATAL feature flag snapshot stale, refusing to serve with outdated flags',flush=True);sys.exit(1)
+        continue
+    print(ts(),'INFO %s ok=%d'%(W,random.randint(40,120)),flush=True)
+PY
+)
+
+DNSSYNC=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO dns-record-sync 0.5.0 reconciling zone acme-staging.example',flush=True)
+time.sleep(3)
+print(ts(),'ERROR provider API 403: token lacks Zone.DNS edit permission for acme-staging.example',flush=True)
+sys.exit(1)
+PY
+)
+
+PRUNE=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO pruning db snapshots older than 30d in project acme-ops-backups',flush=True)
+time.sleep(2)
+print(ts(),'ERROR snapshot pg-main-20261111 is referenced by a restore in progress; refusing to delete',flush=True)
+sys.exit(1)
+PY
+)
+
+VARNISH=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO edge cache canary up',flush=True)
+while True: time.sleep(3600)
+PY
+)
+
+flags() {
+  local version=$1 sec=$2 csec=$3 cause=$4
+  apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flag-server
+  namespace: feature-flags
+  labels: {app: flag-server, team: platform-config}
+  annotations: {kubernetes.io/change-cause: "$cause"}
+spec:
+  replicas: 2
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: flag-server}}
+  template:
+    metadata: {labels: {app: flag-server, team: platform-config}}
+    spec:
+$sec
+      containers:
+      - name: server
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$FLAGS']
+        env: [{name: APP_VERSION, value: "$version"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {tcpSocket: {port: http}, periodSeconds: 5}
+$csec
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+EOF
+}
+
+downstream() {
+  local ns=$1 name=$2 work=$3
+  apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $name, namespace: $ns, labels: {app: $name}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: $name}}
+  template:
+    metadata: {labels: {app: $name}}
+    spec:
+      containers:
+      - name: app
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SVC']
+        env:
+        - {name: APP_NAME, value: "$name"}
+        - {name: WORK, value: "$work"}
+        - {name: FLAGS_URL, value: "http://flag-server.feature-flags.svc.cluster.local:8080/v1/flags"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: $name, namespace: $ns}
+spec:
+  selector: {app: $name}
+  ports: [{name: http, port: 80, targetPort: http}]
+EOF
+}
+
+flags 2.9.4 "" "" "release 2.9.4"
+apply <<EOF
+apiVersion: v1
+kind: Service
+metadata: {name: flag-server, namespace: feature-flags}
+spec:
+  selector: {app: flag-server}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: dns-record-sync, namespace: ops-scripts, labels: {app: dns-record-sync}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: dns-record-sync}}
+  template:
+    metadata: {labels: {app: dns-record-sync}}
+    spec:
+      containers:
+      - name: sync
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$DNSSYNC']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: db-snapshot-prune-1211, namespace: ops-scripts}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: prune
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$PRUNE']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: varnish-canary, namespace: edge-cache-canary, labels: {app: varnish-canary}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: varnish-canary}}
+  template:
+    metadata: {labels: {app: varnish-canary}}
+    spec:
+      containers:
+      - name: varnish
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$VARNISH']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+kubectl -n feature-flags rollout status deploy/flag-server --timeout=180s >/dev/null
+downstream suggest suggest-api "suggest queries"
+downstream push-relay push-dispatcher "push batches"
+downstream rewards-widget widget-api "widget renders"
+for d in suggest/suggest-api push-relay/push-dispatcher rewards-widget/widget-api edge-cache-canary/varnish-canary; do
+  kubectl -n "${d%/*}" rollout status "deploy/${d#*/}" --timeout=180s >/dev/null
+done
+kubectl -n edge-cache-canary set image deploy/varnish-canary varnish=docker.io/library/varnish:7.99-alpine >/dev/null
+sleep 15
+flags 3.0.0 '      securityContext:
+        runAsNonRoot: true' '        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true' "release 3.0.0: run as non-root (SEC-1182)"
+echo "injected ho4-flag-cascade"

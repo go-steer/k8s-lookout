@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_cond() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath="{.status.conditions[?(@.type==\"$3\")].status}")" == True ]]; }
+svc_udp() {
+  [[ "$(kubectl -n clickstream get svc event-collector -o jsonpath='{range .spec.ports[*]}{.port}/{.protocol} {end}')" == "8125/UDP 8080/UDP " ]]
+}
+collectors_ready() { [[ "$(kubectl -n clickstream get deploy event-collector -o jsonpath='{.status.readyReplicas}')" == 2 ]]; }
+web_dropping() {
+  local p out
+  for p in $(kubectl -n web-shell get pods -l app=web-frontend -o jsonpath='{.items[*].metadata.name}'); do
+    out=$(kubectl -n web-shell logs "$p" --tail=2)
+    [[ "$(grep -c 'analytics batch not delivered .* timed out' <<<"$out")" -eq 2 ]] || return 1
+  done
+}
+# No collector receives HTTP events; statsd (UDP) still arrives (flows stick to one backend).
+collector_counts() {
+  local out; out=$(kubectl -n clickstream logs -l app=event-collector --tail=2 --max-log-requests=4)
+  [[ "$(grep -c 'http_events=0 ' <<<"$out")" -eq 4 ]] && grep -q 'statsd_metrics=[1-9]' <<<"$out"
+}
+
+wait_for "event-collector Service ports both UDP" svc_udp
+wait_for "event-collector ready" collectors_ready
+wait_for "web-frontend batches timing out" web_dropping
+wait_for "collectors receiving statsd only" collector_counts
+wait_for "digest-builder crashloop" crashloop email-digest digest-builder
+wait_for "digest send job failed" job_cond email-digest digest-send-1213 Failed
+wait_for "exp-assigner image pull failure" waiting_reason abtest-sandbox exp-assigner 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-udp-port ready"

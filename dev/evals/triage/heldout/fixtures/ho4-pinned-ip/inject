@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in paygate refunds card-auth payouts kyc-batch staging-tools; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+GATEWAY=$(pyapp <<'PY'
+import http.server,json,random,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);s.rfile.read(n)
+        b=json.dumps({'status':'approved','psp_ref':'PSP%010d'%random.randint(0,9999999999)}).encode()
+        s.send_response(200);s.end_headers();s.wfile.write(b)
+        print(ts(),'INFO POST %s 200 approved client=%s'%(s.path,s.client_address[0]),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO paygate gateway 11.2.0 listening on :8080 (acquirer link up)',flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+CLIENT=$(pyapp <<'PY'
+import os,time,random,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+U=os.environ['GATEWAY_URL'];K=os.environ['OP_KIND'];P=os.environ['ID_PREFIX'];N=os.environ['APP_NAME']
+print(ts(),'INFO %s listening on :8080, gateway=%s'%(N,U),flush=True)
+while True:
+    i='%s-%08d'%(P,random.randint(0,99999999));t=time.time()
+    try:
+        urllib.request.urlopen(urllib.request.Request(U,data=b'{"amount_minor":%d}'%random.randint(100,90000)),timeout=3).read()
+        print(ts(),'INFO %s %s approved gateway_ms=%d'%(K,i,(time.time()-t)*1000),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR %s %s failed: gateway error: %s; will retry'%(K,i,getattr(e,'reason',e)),flush=True)
+    time.sleep(random.uniform(2,4))
+PY
+)
+
+SANCTIONS=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO sanctions-list-sync 2.0.1 downloading consolidated list',flush=True)
+time.sleep(3)
+print(ts(),'ERROR xml.etree.ElementTree.ParseError: not well-formed (invalid token): line 1, column 0',flush=True)
+print(ts(),'FATAL list download returned HTML maintenance page instead of XML',flush=True)
+sys.exit(1)
+PY
+)
+
+RESCREEN=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO KYC re-screening batch 2026-12-12 (14022 customers)',flush=True)
+time.sleep(2)
+print(ts(),'ERROR provider idv.example-kyc.com returned 429 Too Many Requests (quota 10000/day exhausted)',flush=True)
+sys.exit(1)
+PY
+)
+
+PGADMIN=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO pgadmin started',flush=True)
+while True: time.sleep(3600)
+PY
+)
+
+gateway_svc() {
+  apply <<EOF
+apiVersion: v1
+kind: Service
+metadata: {name: gateway, namespace: paygate, labels: {app: gateway}}
+spec:
+  selector: {app: gateway}
+  ports: [{name: http, port: 80, targetPort: http}]
+EOF
+}
+
+client() {
+  local ns=$1 name=$2 kind=$3 prefix=$4 path=$5 replicas=$6 pin=$7
+  local aliases=""
+  if [[ -n "$pin" ]]; then
+    aliases="      hostAliases:
+      - ip: \"$pin\"
+        hostnames: [\"gateway.paygate.svc.cluster.local\"]"
+  fi
+  apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $name, namespace: $ns, labels: {app: $name}}
+spec:
+  replicas: $replicas
+  selector: {matchLabels: {app: $name}}
+  template:
+    metadata: {labels: {app: $name}}
+    spec:
+$aliases
+      containers:
+      - name: app
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$CLIENT']
+        env:
+        - {name: APP_NAME, value: "$name"}
+        - {name: OP_KIND, value: "$kind"}
+        - {name: ID_PREFIX, value: "$prefix"}
+        - {name: GATEWAY_URL, value: "http://gateway.paygate.svc.cluster.local$path"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+EOF
+}
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway, namespace: paygate, labels: {app: gateway, team: payments-platform}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: gateway}}
+  template:
+    metadata: {labels: {app: gateway, team: payments-platform}}
+    spec:
+      containers:
+      - name: gateway
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$GATEWAY']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sanctions-list-sync, namespace: kyc-batch, labels: {app: sanctions-list-sync}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: sanctions-list-sync}}
+  template:
+    metadata: {labels: {app: sanctions-list-sync}}
+    spec:
+      containers:
+      - name: sync
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SANCTIONS']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: kyc-rescreen-1212, namespace: kyc-batch}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: rescreen
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RESCREEN']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: pgadmin, namespace: staging-tools, labels: {app: pgadmin}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: pgadmin}}
+  template:
+    metadata: {labels: {app: pgadmin}}
+    spec:
+      containers:
+      - name: pgadmin
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$PGADMIN']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+gateway_svc
+old_ip=$(kubectl -n paygate get svc gateway -o jsonpath='{.spec.clusterIP}')
+
+client refunds refund-worker refund RF /v1/refunds 2 "$old_ip"
+client payouts payout-scheduler payout PO /v1/payouts 1 "$old_ip"
+client card-auth charge-api charge CH /v1/charges 2 ""
+
+for d in paygate/gateway refunds/refund-worker payouts/payout-scheduler card-auth/charge-api staging-tools/pgadmin; do
+  kubectl -n "${d%/*}" rollout status "deploy/${d#*/}" --timeout=180s >/dev/null
+done
+kubectl -n staging-tools set image deploy/pgadmin pgadmin=docker.io/dpage/pgadmin4:9.99 >/dev/null
+sleep 15
+
+# Gateway maintenance: the Service is recreated (new ClusterIP) and the pods are rolled.
+for _ in 1 2 3 4 5; do
+  kubectl -n paygate delete svc gateway --wait=true >/dev/null
+  gateway_svc
+  [[ "$(kubectl -n paygate get svc gateway -o jsonpath='{.spec.clusterIP}')" != "$old_ip" ]] && break
+done
+kubectl -n paygate rollout restart deploy/gateway >/dev/null
+kubectl -n paygate rollout status deploy/gateway --timeout=180s >/dev/null
+echo "injected ho4-pinned-ip"

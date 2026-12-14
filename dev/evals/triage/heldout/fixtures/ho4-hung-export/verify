@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_cond() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath="{.status.conditions[?(@.type==\"$3\")].status}")" == True ]]; }
+one_active() { [[ "$(kubectl -n settlement get cronjob bank-settlement-export -o jsonpath='{range .status.active[*]}{.name}{"\n"}{end}' | grep -c .)" -eq 1 ]]; }
+export_waiting() {
+  local out; out=$(kubectl -n settlement logs -l app=bank-settlement-export --tail=1 --max-log-requests=5)
+  grep -q 'waiting for bank acknowledgement' <<<"$out"
+}
+skipped() {
+  local out; out=$(kubectl -n settlement get events --field-selector involvedObject.kind=CronJob,involvedObject.name=bank-settlement-export,reason=JobAlreadyActive -o name)
+  [[ -n "$out" ]]
+}
+relay_holding() {
+  local out; out=$(kubectl -n partner-links logs -l app=sftp-relay --tail=20)
+  grep -q 'holding session' <<<"$out"
+}
+
+wait_for "cronjob has one active run" one_active
+wait_for "export run blocked waiting for acknowledgement" export_waiting
+wait_for "relay holding the session" relay_holding
+wait_for "reconcile job failed" job_cond settlement settlement-reconcile-1213 Failed
+wait_for "a later schedule skipped (JobAlreadyActive)" skipped
+one_active || { echo "verify: expected exactly one active export run" >&2; exit 1; }
+wait_for "vendor-price-feed crashloop" crashloop vendor-feeds vendor-price-feed
+wait_for "feed-normalizer image pull failure" waiting_reason vendor-feeds feed-normalizer 'ImagePullBackOff|ErrImagePull'
+echo "verify: ho4-hung-export ready"

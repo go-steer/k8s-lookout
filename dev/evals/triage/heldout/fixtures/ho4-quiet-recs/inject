@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in recommender home-feed feature-store-dev ml-training; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+RECS=$(pyapp <<'PY'
+import http.server,json,random,time,os
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+V=os.environ['APP_VERSION'];M=os.environ['MODEL_VERSION']
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path.startswith('/healthz'):
+            s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        n=random.randint(8,24);t=random.randint(6,40)
+        b=json.dumps({'items':['SKU-%05d'%random.randint(1,99999) for _ in range(n)],'model':M}).encode()
+        s.send_response(200);s.end_headers();s.wfile.write(b)
+        print(ts(),'INFO GET %s 200 items=%d latency_ms=%d model=%s'%(s.path.split('&')[0],n,t,M),flush=True)
+    def log_message(s,*a): pass
+print(ts(),'INFO recs-api %s loaded model %s (412MB) in 2.1s, listening on :8080'%(V,M),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+FEED=$(pyapp <<'PY'
+import os,time,random,json,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+U=os.environ['RECS_URL']
+print(ts(),'INFO home-feed 8.0.3 listening on :8080, recs=%s'%U,flush=True)
+while True:
+    u=random.randint(10000,99999);t=time.time()
+    try:
+        d=json.loads(urllib.request.urlopen('%s/v2/recommendations?user=%d&slot=home'%(U,u),timeout=2).read())
+        print(ts(),'INFO GET /home user=%d 200 recs=%d recs_ms=%d'%(u,len(d['items']),(time.time()-t)*1000),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR GET /home user=%d 200 recs=fallback (%s)'%(u,e),flush=True)
+    time.sleep(random.uniform(1.5,3))
+PY
+)
+
+REFRESH=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO refreshing candidate pools from model registry (model 2026-12-13)',flush=True)
+time.sleep(2)
+print(ts(),'INFO 18 candidate pools refreshed, 0 errors',flush=True)
+PY
+)
+
+BACKFILL=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO recs-feature-backfill 0.3.0-dev env=dev range=2026-11-01..2026-12-01',flush=True)
+time.sleep(3)
+print(ts(),'ERROR google.api_core.exceptions.Forbidden: 403 Access Denied: Table acme-dev:features.user_events_v2: User does not have permission to query table',flush=True)
+print(ts(),'FATAL backfill aborted',flush=True)
+sys.exit(1)
+PY
+)
+
+TRAIN=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO recs-ranker training run v7 (lightgbm->torch migration), epochs=40',flush=True)
+time.sleep(2)
+print('Traceback (most recent call last):',flush=True)
+print('  File "/opt/train/train.py", line 41, in <module>',flush=True)
+print('    model.to("cuda")',flush=True)
+print('RuntimeError: CUDA error: no CUDA-capable device is detected',flush=True)
+sys.exit(1)
+PY
+)
+
+INDEXER=$(pyapp <<'PY'
+import time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO embedding-indexer 1.1.0 idle, next scheduled rebuild 02:00',flush=True)
+while True: time.sleep(3600)
+PY
+)
+
+recs() {
+  local version=$1
+  apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recs-api
+  namespace: recommender
+  labels: {app: recs-api, team: personalization}
+  annotations: {kubernetes.io/change-cause: "release $version"}
+spec:
+  replicas: 4
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: recs-api}}
+  template:
+    metadata: {labels: {app: recs-api, team: personalization}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RECS']
+        env:
+        - {name: APP_VERSION, value: "$version"}
+        - {name: MODEL_VERSION, value: "ranker-2026-12-13"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 10}
+        resources: {requests: {cpu: 20m, memory: 48Mi}, limits: {memory: 128Mi}}
+EOF
+}
+
+recs 4.1.7
+apply <<EOF
+apiVersion: v1
+kind: Service
+metadata: {name: recs-api, namespace: recommender}
+spec:
+  selector: {app: recs-api}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: recs-api, namespace: recommender}
+spec:
+  minAvailable: 3
+  selector: {matchLabels: {app: recs-api}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: recs-api, namespace: recommender}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: recs-api}
+  minReplicas: 4
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: recs-candidate-refresh, namespace: recommender}
+spec:
+  schedule: "30 3 * * *"
+  successfulJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: refresh
+            image: python:3.12-alpine
+            imagePullPolicy: IfNotPresent
+            command: ["python","-c",'$REFRESH']
+            resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: home-feed, namespace: home-feed, labels: {app: home-feed}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: home-feed}}
+  template:
+    metadata: {labels: {app: home-feed}}
+    spec:
+      containers:
+      - name: web
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$FEED']
+        env: [{name: RECS_URL, value: "http://recs-api.recommender.svc.cluster.local"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: recs-feature-backfill, namespace: feature-store-dev, labels: {app: recs-feature-backfill}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: recs-feature-backfill}}
+  template:
+    metadata: {labels: {app: recs-feature-backfill}}
+    spec:
+      containers:
+      - name: backfill
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$BACKFILL']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: recs-ranker-train-v7, namespace: ml-training}
+spec:
+  backoffLimit: 1
+  template:
+    metadata: {labels: {app: recs-ranker-train}}
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: train
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$TRAIN']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: embedding-indexer, namespace: ml-training, labels: {app: embedding-indexer}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: embedding-indexer}}
+  template:
+    metadata: {labels: {app: embedding-indexer}}
+    spec:
+      containers:
+      - name: indexer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$INDEXER']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n recommender rollout status deploy/recs-api --timeout=180s >/dev/null
+kubectl -n ml-training rollout status deploy/embedding-indexer --timeout=180s >/dev/null
+kubectl -n ml-training set image deploy/embedding-indexer indexer=us-central1-docker.pkg.dev/acme-ml/serving/embedding-indexer:1.2.0-cuda12 >/dev/null
+recs 4.2.0
+kubectl -n recommender rollout status deploy/recs-api --timeout=240s >/dev/null
+if ! kubectl -n recommender get job recs-candidate-refresh-manual-1214 >/dev/null 2>&1; then
+  kubectl -n recommender create job recs-candidate-refresh-manual-1214 --from=cronjob/recs-candidate-refresh >/dev/null
+fi
+echo "injected ho4-quiet-recs"

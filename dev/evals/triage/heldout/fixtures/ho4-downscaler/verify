@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -euo pipefail
+
+deadline=$((SECONDS + 280))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_failed() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath='{.status.failed}')" -ge 1 ]]; }
+scaled_zero() {
+  [[ "$(kubectl -n "$1" get deploy "$2" -o jsonpath='{.spec.replicas}/{.metadata.annotations.downscaler\.platform\.acme\.io/original-replicas}')" == "0/$3" ]]
+}
+no_pods() { [[ -z "$(kubectl -n availability get pods -l app=availability-api -o name)" ]]; }
+no_jobs() { [[ -z "$(kubectl -n platform-ops get jobs,pods -o name)" ]]; }
+gateway_503() {
+  local out; out=$(kubectl -n partner-gw logs -l app=booking-gateway --tail=4 --max-log-requests=4)
+  [[ "$(grep -c ' 503 upstream availability-api unavailable' <<<"$out")" -eq 8 ]]
+}
+
+wait_for "availability-api scaled to zero" scaled_zero availability availability-api 3
+wait_for "report-renderer scaled to zero" scaled_zero reporting-batch report-renderer 2
+wait_for "availability-api pods gone" no_pods
+wait_for "booking-gateway returning 503" gateway_503
+wait_for "downscaler job cleaned up by TTL" no_jobs
+wait_for "crm-delta-sync crashloop" crashloop crm-sync crm-delta-sync
+wait_for "crm resync job failed" job_failed crm-sync crm-full-resync-1211
+echo "verify: ho4-downscaler ready"
