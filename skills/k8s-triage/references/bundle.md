@@ -54,7 +54,7 @@ Every `kind=` this command can emit, and the severities it carries them at. Noth
 | `radius.healthy` | info | radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line. The target's own ReplicaSets are not counted, and a neighbor a delta or edges finding names is not repeated as a radius.neighbor line by default (#911) |
 | `radius.neighbor` | info | one object in the target's neighborhood, with its direction, relation, and hop distance — an enumeration of impact, not a defect |
 | `radius.missing` | warning | a neighbor the graph references but never observed, in a kind the snapshot does watch: the reference is dangling |
-| `spec.resource` | info | the object itself: metadata, owner, and the kind-specific highlights (one per target) |
+| `spec.resource` | info | the object itself: metadata, owner, the kind-specific details lookout derives, and spec=, the complete spec (one per target) |
 | `spec.pod_template` | info | a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, volumes with the ConfigMap/Secret/PVC each names, and the placement constraints that are set (nodeSelector, node affinity, tolerations, topology spread, pod affinity and anti-affinity) — references only; omitted when the template sets none |
 | `spec.container` | info | one container of the target: image, command and args, resources, ports, probes, env, mounts (one per container) |
 | `spec.condition` | warning | a status condition of the target that is not in its nominal state |
@@ -192,7 +192,7 @@ Beyond the shared envelope fields (`kind`, `severity`, `namespace`, `kind_of_obj
 | `keys` | ConfigMap/Secret data KEYS with byte sizes — values are never rendered |
 | `condition` | abnormal status condition as Type=Status (for a type naming a problem — Pressure, Unavailable, Failure, Remaining — True is the abnormal state) |
 | `since` | the condition's lastTransitionTime |
-| `spec` | kinds without a dedicated renderer, and Node: sanitized spec flattened to path=value pairs |
+| `spec` | the complete spec: every field of the sanitized object but metadata and status, flattened to path=value pairs (list items by index) — secrets masked as everywhere else. On a Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or Service, the values the API server writes by default are left out (a field holding its default behaves as if unset), except a few that explain behavior on their own, kept even at their default: a StatefulSet's podManagementPolicy, a Job's backoffLimit, parallelism and completions, replicas; so a field absent from spec= is at its default, never hidden. Every other kind renders whole. The dedicated details beside it are derived from the same object. Cut past 64 KiB with …(truncated) |
 | `kubelet` | Node: kubelet version |
 | `runtime` | Node: container runtime version |
 | `allocatable` | Node: allocatable cpu, memory and pods as name:quantity pairs |

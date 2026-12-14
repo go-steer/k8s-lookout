@@ -274,6 +274,43 @@ func TestRevisionHistory(t *testing.T) {
 	}
 }
 
+// A rollout that changes only fields no dedicated renderer picks still
+// says so (#918): changed= names them by their field names, after the
+// rendered ones, and the pod-template-hash label every ReplicaSet gets
+// is not a change.
+func TestRevisionHistoryNamesUnrenderedFields(t *testing.T) {
+	objs := rolloutObjects()
+	for _, o := range objs {
+		rs, ok := o.(*appsv1.ReplicaSet)
+		if !ok {
+			continue
+		}
+		rs.Spec.Template.Labels = map[string]string{"app": "keeper", "pod-template-hash": rs.Name}
+		if rs.Name == "keeper-c3" {
+			rs.Spec.Template.Annotations = map[string]string{"kubectl.kubernetes.io/restartedAt": "2026-12-11T10:00:00Z"}
+			rs.Spec.Template.Spec.DNSPolicy = corev1.DNSDefault
+			rs.Spec.Template.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{RunAsNonRoot: ptr(true)}
+		}
+	}
+	res := checktest.Run(t, testCommand(rolloutLogs(), objs...), "--workload=Deployment/prod/keeper")
+	if res.Code != emit.ExitData {
+		t.Fatalf("exit %d, stderr: %s", res.Code, res.Stderr)
+	}
+	for _, want := range []string{
+		"name=keeper-c3 section=delta revision=3 current=true images=registry.example.com/keeper:v3 desired=1 ready=0 age=5m changed=keeper:command,annotations,dnsPolicy,keeper:securityContext\n",
+		"name=keeper-b2 section=delta revision=2 images=registry.example.com/keeper:v3 desired=1 ready=1 age=3h changed=image_pull_secrets,keeper:image\n",
+	} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("missing %q in:\n%s", want, res.Stdout)
+		}
+	}
+	for _, l := range strings.Split(res.Stdout, "\n") {
+		if strings.Contains(l, "kind=rollout.revision") && (strings.Contains(l, "Default") || strings.Contains(l, "2026-12-11T10")) {
+			t.Errorf("changed= must name fields, never carry values: %s", l)
+		}
+	}
+}
+
 // TestRadiusRelationsAndFold: the imagePullSecrets (the pod spec's and
 // the ServiceAccount's) are radius neighbors with via=, and so are the
 // volume-mounted Secret and ConfigMap — in --verbose. By default the

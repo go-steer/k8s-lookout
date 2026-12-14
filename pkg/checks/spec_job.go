@@ -114,6 +114,9 @@ func CompactSpecFindings(now time.Time, kind, namespace, name string, obj any) (
 	}
 	podSpec := subMap(jobSpec, "template", "spec")
 	add("restart_policy", str(podSpec, "restartPolicy"))
+	if f, ok := completeSpecDetail(kind, u); ok {
+		head.Details = append(head.Details, f)
+	}
 	appendPhase(&head, u, nil)
 	if now.IsZero() {
 		now = time.Now()

@@ -367,7 +367,8 @@ func (e *enricher) liveIncident(ctx context.Context, sig engine.Signal, b *enric
 				return nil, err
 			}
 			obj = o
-			return checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, o)
+			fs, err := checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, o)
+			return checks.WithoutCompleteSpec(fs), err
 		})
 		b.stage(ctx, enrichSectionDelta, deltaCmd(wl), func() ([]emit.Finding, error) {
 			return delta.ScanObjects(e.now(), delta.Config{}, bundle.DeltaObjectsFor(obj, pods)), nil
@@ -456,6 +457,7 @@ func (e *enricher) scopedIncident(ctx context.Context, sig engine.Signal, b *enr
 			return nil, nil // identity referenced but never listed
 		}
 		fs, err := checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, obj)
+		fs = checks.WithoutCompleteSpec(fs)
 		if err != nil {
 			return nil, err
 		}

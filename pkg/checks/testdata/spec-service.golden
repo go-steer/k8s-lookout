@@ -1,2 +1,2 @@
-kind=spec.resource severity=info namespace=prod kind_of_object=Service name=payments labels="app=payments" selector="app=payments" ports=http:80->8080/TCP,https:443->tls/TCP
+kind=spec.resource severity=info namespace=prod kind_of_object=Service name=payments labels="app=payments" selector="app=payments" ports=http:80->8080/TCP,https:443->tls/TCP spec="spec.ports[0].name=http spec.ports[0].port=80 spec.ports[0].targetPort=8080 spec.ports[1].name=https spec.ports[1].port=443 spec.ports[1].targetPort=tls spec.selector.app=payments"
 scanned=1 findings=1 elapsed=100ms

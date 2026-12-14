@@ -65,7 +65,8 @@ func renderLines(t *testing.T, fs []emit.Finding) string {
 
 // The compact Job rendering (#911): the knobs that fail a Job as head
 // fields, the pod template and containers as a Deployment's are
-// rendered, nothing defaulted, and no secret value.
+// rendered, and no secret value. Since #918 the head also carries the
+// complete spec (spec=, defaults left out).
 func TestCompactSpecFindingsJob(t *testing.T) {
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "report"}, Spec: jobSpec()}
 	fs, err := checks.CompactSpecFindings(time.Time{}, "Job", "prod", "report", job)
@@ -74,7 +75,8 @@ func TestCompactSpecFindingsJob(t *testing.T) {
 	}
 	got := renderLines(t, fs)
 	for _, want := range []string{
-		"kind=spec.resource severity=info namespace=prod kind_of_object=Job name=report completions=4 completion_mode=Indexed backoff_limit=2 active_deadline=600s ttl_after_finished=3600s restart_policy=OnFailure\n",
+		"kind=spec.resource severity=info namespace=prod kind_of_object=Job name=report completions=4 completion_mode=Indexed backoff_limit=2 active_deadline=600s ttl_after_finished=3600s restart_policy=OnFailure spec=",
+		"spec.completionMode=Indexed",
 		"kind=spec.pod_template severity=info namespace=prod kind_of_object=Job name=report service_account=reporter\n",
 		"kind=spec.container severity=info namespace=prod kind_of_object=Job name=report container=report image=reports:v1",
 	} {
@@ -82,8 +84,13 @@ func TestCompactSpecFindingsJob(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, jobCanary) || strings.Contains(got, "spec=") {
-		t.Errorf("a secret value or the generic flatten reached the compact rendering:\n%s", got)
+	if strings.Contains(got, jobCanary) {
+		t.Errorf("a secret value reached the compact rendering:\n%s", got)
+	}
+	for _, def := range []string{"terminationMessagePath", "dnsPolicy", "schedulerName", "suspend"} {
+		if strings.Contains(got, def) {
+			t.Errorf("default %s reached spec=:\n%s", def, got)
+		}
 	}
 	// Any other kind renders exactly as SpecFindings does.
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "c"}, Data: map[string]string{"k": "v"}}
@@ -108,7 +115,7 @@ func TestCompactSpecFindingsCronJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := renderLines(t, fs)
-	want := `kind=spec.resource severity=info namespace=prod kind_of_object=CronJob name=nightly schedule="0 3 * * *" suspend=true concurrency_policy=Forbid starting_deadline=120s completions=4 completion_mode=Indexed backoff_limit=2 active_deadline=600s ttl_after_finished=3600s restart_policy=OnFailure` + "\n"
+	want := `kind=spec.resource severity=info namespace=prod kind_of_object=CronJob name=nightly schedule="0 3 * * *" suspend=true concurrency_policy=Forbid starting_deadline=120s completions=4 completion_mode=Indexed backoff_limit=2 active_deadline=600s ttl_after_finished=3600s restart_policy=OnFailure spec=`
 	if !strings.Contains(got, want) {
 		t.Errorf("missing %q in:\n%s", want, got)
 	}

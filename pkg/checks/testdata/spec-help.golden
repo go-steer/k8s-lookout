@@ -1,6 +1,6 @@
 Usage: lookout triage spec <Kind>/[<namespace>/]<name> [flags]
 
-Read ONE resource's spec: kubectl describe, but token-dense, secret-safe, and default-elided — healthy conditions are omitted.
+Read ONE resource's complete spec, secret-safe: spec= carries every field the object sets (API-server defaults left out), beside the derived details lookout reads from it; healthy conditions are omitted.
 
 Argument:
   <Kind>/[<namespace>/]<name>  the resource to read; Kind is case-insensitive, accepts the aliases po=Pod, deploy=Deployment, rs=ReplicaSet, sts=StatefulSet, ds=DaemonSet, svc=Service, cm=ConfigMap, pvc=PersistentVolumeClaim, ing=Ingress, netpol=NetworkPolicy, no=Node, and unlisted kinds (CRDs) resolve via API discovery (qualify as <Kind>.<group> if ambiguous). Omit <namespace> for cluster-scoped kinds, or to use --namespace (falling back to "default"). --workload=<Kind>/<ns>/<name> is the flag-shaped alternative.
@@ -62,7 +62,7 @@ Output fields (beyond the shared envelope fields kind, severity, namespace, kind
   keys                ConfigMap/Secret data KEYS with byte sizes — values are never rendered
   condition           abnormal status condition as Type=Status (for a type naming a problem — Pressure, Unavailable, Failure, Remaining — True is the abnormal state)
   since               the condition's lastTransitionTime
-  spec                kinds without a dedicated renderer, and Node: sanitized spec flattened to path=value pairs
+  spec                the complete spec: every field of the sanitized object but metadata and status, flattened to path=value pairs (list items by index) — secrets masked as everywhere else. On a Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or Service, the values the API server writes by default are left out (a field holding its default behaves as if unset), except a few that explain behavior on their own, kept even at their default: a StatefulSet's podManagementPolicy, a Job's backoffLimit, parallelism and completions, replicas; so a field absent from spec= is at its default, never hidden. Every other kind renders whole. The dedicated details beside it are derived from the same object. Cut past 64 KiB with …(truncated)
   kubelet             Node: kubelet version
   runtime             Node: container runtime version
   allocatable         Node: allocatable cpu, memory and pods as name:quantity pairs

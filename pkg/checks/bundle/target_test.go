@@ -56,7 +56,8 @@ func TestServiceTargetResolvesToItsOneWorkload(t *testing.T) {
 			t.Errorf("head lacks %q: %s", want, head)
 		}
 	}
-	svcSpec := `kind=spec.resource severity=info namespace=prod kind_of_object=Service name=api section=spec selector="app=api" ports=http:80->8080/TCP` + "\n"
+	svcSpec := `kind=spec.resource severity=info namespace=prod kind_of_object=Service name=api section=spec selector="app=api" ports=http:80->8080/TCP` +
+		` spec="spec.ports[0].name=http spec.ports[0].port=80 spec.ports[0].targetPort=8080 spec.selector.app=api"` + "\n"
 	if !strings.Contains(viaService.Stdout, svcSpec) {
 		t.Errorf("a Service-resolved bundle lacks the Service's spec line %q:\n%s", svcSpec, viaService.Stdout)
 	}

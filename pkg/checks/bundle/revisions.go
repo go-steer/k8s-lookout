@@ -15,7 +15,9 @@
 package bundle
 
 import (
+	"reflect"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +58,15 @@ const revisionAnnotation = "deployment.kubernetes.io/revision"
 // image_pull_secrets, volumes) are named bare; container fields as
 // container:field; a container present in only one of the two
 // revisions as +name or -name.
+//
+// A field the dedicated renderers don't pick (#918) is named by its
+// pod-spec or container field name, after the rendered ones: a rollout
+// that adds dnsPolicy: Default reads changed=dnsPolicy, one that
+// changes a securityContext api:securityContext, `kubectl rollout
+// restart` annotations. The comparison runs over checks.CompleteSpec
+// (sanitized, defaults left out), so a field moving to its default
+// value still counts, and the pod-template-hash label the controller
+// stamps on each ReplicaSet does not.
 //
 // Only Deployments have ReplicaSet revisions. StatefulSet and
 // DaemonSet history lives in ControllerRevisions, which the bundle's
@@ -162,7 +173,166 @@ func templateDiff(prev, cur *appsv1.ReplicaSet) []string {
 			changed = append(changed, "-"+name)
 		}
 	}
-	return changed
+	return append(changed, rawTemplateDiff(prev, cur, changed)...)
+}
+
+// renderedPodField maps a pod-spec field to the rendered keys that
+// cover it; renderedContainerField does the same for a container field.
+// A raw field whose rendered keys are already in changed= is not named
+// again.
+var (
+	renderedPodField = map[string][]string{
+		"serviceAccountName":        {"service_account"},
+		"imagePullSecrets":          {"image_pull_secrets"},
+		"volumes":                   {"volumes"},
+		"nodeSelector":              {"node_selector"},
+		"affinity":                  {"node_affinity", "pod_affinity", "pod_anti_affinity"},
+		"tolerations":               {"tolerations"},
+		"topologySpreadConstraints": {"topology_spread"},
+	}
+	renderedContainerField = map[string][]string{
+		"image":          {"image"},
+		"command":        {"command"},
+		"args":           {"args"},
+		"volumeMounts":   {"mounts"},
+		"resources":      {"requests", "limits"},
+		"ports":          {"ports"},
+		"livenessProbe":  {"liveness"},
+		"readinessProbe": {"readiness"},
+		"env":            {"env"},
+		"envFrom":        {"env_from"},
+	}
+	containerLists = []string{"initContainers", "containers", "ephemeralContainers"}
+)
+
+// rawTemplateDiff names the pod-template fields that differ between two
+// revisions and that changed (the rendered diff) does not already
+// cover, pod-level fields first, then container:field, each group
+// sorted.
+func rawTemplateDiff(prev, cur *appsv1.ReplicaSet, changed []string) []string {
+	pTpl, pOK := completeTemplate(prev)
+	cTpl, cOK := completeTemplate(cur)
+	if !pOK || !cOK {
+		return nil
+	}
+	named := map[string]bool{}
+	for _, c := range changed {
+		named[c] = true
+	}
+	covered := func(prefix string, keys []string) bool {
+		for _, k := range keys {
+			if named[prefix+k] {
+				return true
+			}
+		}
+		return false
+	}
+	var out []string
+	pMeta, cMeta := subMapOf(pTpl, "metadata"), subMapOf(cTpl, "metadata")
+	for _, k := range []string{"labels", "annotations"} {
+		p, c := subMapOf(pMeta, k), subMapOf(cMeta, k)
+		if k == "labels" {
+			p, c = without(p, "pod-template-hash"), without(c, "pod-template-hash")
+		}
+		if !reflect.DeepEqual(p, c) {
+			out = append(out, k)
+		}
+	}
+	pSpec, cSpec := subMapOf(pTpl, "spec"), subMapOf(cTpl, "spec")
+	var pod []string
+	for _, k := range keyUnion(pSpec, cSpec) {
+		if slices.Contains(containerLists, k) || reflect.DeepEqual(pSpec[k], cSpec[k]) {
+			continue
+		}
+		if keys, ok := renderedPodField[k]; ok && covered("", keys) {
+			continue
+		}
+		pod = append(pod, k)
+	}
+	out = append(out, pod...)
+	pC, cC := containersByName(pSpec), containersByName(cSpec)
+	names := make([]string, 0, len(cC))
+	for n := range cC {
+		if _, ok := pC[n]; ok {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		for _, k := range keyUnion(pC[n], cC[n]) {
+			if k == "name" || reflect.DeepEqual(pC[n][k], cC[n][k]) {
+				continue
+			}
+			if keys, ok := renderedContainerField[k]; ok && covered(n+":", keys) {
+				continue
+			}
+			out = append(out, n+":"+k)
+		}
+	}
+	return out
+}
+
+func completeTemplate(rs *appsv1.ReplicaSet) (map[string]any, bool) {
+	c, err := checks.CompleteSpec("ReplicaSet", rs)
+	if err != nil {
+		return nil, false
+	}
+	tpl := subMapOf(subMapOf(c, "spec"), "template")
+	return tpl, tpl != nil
+}
+
+func subMapOf(m map[string]any, key string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	v, _ := m[key].(map[string]any)
+	return v
+}
+
+func without(m map[string]any, key string) map[string]any {
+	if _, ok := m[key]; !ok {
+		return m
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if k != key {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// keyUnion is both maps' keys, sorted.
+func keyUnion(a, b map[string]any) []string {
+	seen := map[string]bool{}
+	var keys []string
+	for _, m := range []map[string]any{a, b} {
+		for k := range m {
+			if !seen[k] {
+				seen[k] = true
+				keys = append(keys, k)
+			}
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func containersByName(spec map[string]any) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	for _, list := range containerLists {
+		items, _ := spec[list].([]any)
+		for _, c := range items {
+			m, _ := c.(map[string]any)
+			if name, _ := m["name"].(string); name != "" {
+				out[name] = m
+			}
+		}
+	}
+	return out
 }
 
 // fields is one rendered finding's details, in order.

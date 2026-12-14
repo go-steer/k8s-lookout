@@ -23,9 +23,9 @@ call it.
   credential-shaped strings (key-anchored values, JWTs, PEM blocks) become
   `[REDACTED]` wherever they appear.
 - **System metadata is stripped.** `managedFields`, `resourceVersion`,
-  `uid`, and noisy status are removed; defaulted fields are elided. This is
-  the "kubectl describe, but token-dense and secret-safe" contract of
-  `triage spec`.
+  `uid`, and noisy status are removed. `triage spec` and the bundle's spec
+  section then carry the complete spec (`spec=`) with the API server's
+  defaults left out: everything the object sets, secret-safe.
 - **The topology graph never stores secret values at all** — only names,
   keys, and content hashes, so `triage changes` can report "secret
   db-credentials changed" without ever having held the payload.
