@@ -34,6 +34,14 @@ READER_NS = "triage-eval"
 READER = "triage-eval-reader"
 assert GKE_KSA_NAMESPACE == READER_NS  # the gke-mcp arm's KSA lives beside the reader
 
+# The sentinel, `lookout watch` in SENTINEL_NS. examples/sentinel/up runs
+# RELEASED_SENTINEL_IMAGE unless LOOKOUT_IMAGE names another. On kind the
+# runner builds TREE_SENTINEL_IMAGE from the tree under test, as it builds the
+# arms' binary, so incident cases measure the same code (#920).
+RELEASED_SENTINEL_IMAGE = "ghcr.io/go-steer/lookout:latest"
+TREE_SENTINEL_IMAGE = "lookout:triage-eval"
+SENTINEL_SELECTOR = "app.kubernetes.io/name=lookout-watch,app.kubernetes.io/component=watcher"
+
 # Read everything, write nothing — with one hole closed. The same identity
 # serves every arm, so no arm is handicapped by RBAC (the shipped
 # lookout-watch role is list-only on many resources, which would cripple
@@ -330,11 +338,85 @@ def expected_context() -> str:
     return os.environ.get("LOOKOUT_EXAMPLES_CONTEXT", f"kind-{cluster}")
 
 
+def kind_cluster_name(ctx: str) -> str:
+    """The kind cluster behind a kind-<name> context; "" for any other cluster."""
+    return ctx.removeprefix("kind-") if ctx.startswith("kind-") else ""
+
+
+def sentinel_plan(pinned: str, kind_cluster: str) -> dict:
+    """Which image the run's sentinel runs, and why (#920).
+
+    A pinned image (--sentinel-image) wins. On kind the runner builds one from
+    the tree under test and side-loads it. Other clusters' nodes cannot pull a
+    local image and the runner pushes to no registry, so they fall back to the
+    released image, and meta.json says so."""
+    if pinned:
+        return {"source": "pinned", "image": pinned}
+    if kind_cluster:
+        return {"source": "tree", "image": TREE_SENTINEL_IMAGE}
+    return {"source": "released", "image": RELEASED_SENTINEL_IMAGE,
+            "note": "not built from the tree: this cluster's nodes cannot pull a local image. Incident cases "
+                    "measure the released sentinel; pass --sentinel-image with an image the nodes can pull "
+                    "to measure other sentinel code."}
+
+
+def image_version(lookout_version: str) -> str:
+    """The semver in `lookout version` output ("lookout v0.47.0-dev (commit …)"),
+    stamped into the sentinel image so it reports what the arms' binary does."""
+    parts = lookout_version.split()
+    return parts[1] if len(parts) > 1 and parts[1].startswith("v") else "v0.0.0-dev"
+
+
+def _logged(cmd: list[str], log: Path, timeout: int, env: dict[str, str] | None = None) -> bool:
+    with open(log, "a") as f:
+        f.write(f"\n===== {' '.join(cmd)} =====\n")
+        f.flush()
+        try:
+            p = subprocess.run(cmd, cwd=REPO_ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=timeout,
+                               stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            f.write(f"\n!! timed out after {timeout}s\n")
+            return False
+        f.write(f"\n===== exit {p.returncode} =====\n")
+    return p.returncode == 0
+
+
+def local_image_id(image: str) -> str:
+    """The local docker daemon's ID for `image`; "" when it has none (or no docker)."""
+    try:
+        p = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", image], capture_output=True, text=True)
+    except FileNotFoundError:
+        return ""
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def build_sentinel_image(image: str, version: str, commit: str, log: Path, timeout: int = 1800) -> str:
+    """Build the repo's Dockerfile from the working tree, as `examples/kind/up
+    --build` does, stamped like a release build. Returns the local image ID."""
+    date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    cmd = ["docker", "build", "-t", image, "--build-arg", f"VERSION={version}", "--build-arg", f"COMMIT={commit}",
+           "--build-arg", f"BUILD_DATE={date}", "."]
+    if not _logged(cmd, log, timeout) or not (image_id := local_image_id(image)):
+        raise ClusterError(f"building the sentinel image {image} failed (see {log}); "
+                           "--sentinel-image runs a prebuilt one instead")
+    return image_id
+
+
+def kind_load_image(image: str, kind_cluster: str, log: Path, timeout: int = 900) -> None:
+    """Side-load a local image into every node with examples/lib.sh's
+    kind_load_image (a single-platform archive; see its comment)."""
+    cmd = ["bash", "-c", '. "$1" && kind_load_image "$2" "$3"', "kind_load_image",
+           str(REPO_ROOT / "examples" / "lib.sh"), image, kind_cluster]
+    if not _logged(cmd, log, timeout):
+        raise ClusterError(f"loading {image} into kind cluster {kind_cluster} failed (see {log})")
+
+
 class Cluster:
     def __init__(self, lookout_bin: Path, state_dir: Path, gke: GkeTarget | None = None):
         self.lookout_bin = lookout_bin
         self.state_dir = state_dir
         self.gke = gke  # the gke-mcp arm's workload identity; see reader_manifest
+        self.sentinel_image = ""  # set by setup_sentinel; scenario scripts inherit it as LOOKOUT_IMAGE
 
     def kubectl(self, *args: str, input: str | None = None, timeout: int = 120, check: bool = True) -> str:
         p = subprocess.run(["kubectl", *args], input=input, capture_output=True, text=True, timeout=timeout)
@@ -371,6 +453,55 @@ class Cluster:
         self.kubectl("-n", SENTINEL_NS, "rollout", "status", "deploy/lookout-watch", f"--timeout={timeout}s",
                      timeout=timeout + 30)
         time.sleep(15)  # informer sync + topology graph after Ready
+
+    def setup_sentinel(self, plan: dict, kind_cluster: str, version: str, commit: str, log: Path) -> dict:
+        """Put the sentinel on plan["image"] before the first case and return
+        what meta.json records: the plan, plus the image ID of a tree build
+        and the imageID the sentinel's pod resolved (the digest that ran)."""
+        image, rec = plan["image"], dict(plan)
+        if plan["source"] == "tree":
+            rec["built_image_id"] = build_sentinel_image(image, version, commit, log)
+            kind_load_image(image, kind_cluster, log)
+        elif kind_cluster and local_image_id(image):
+            # A pinned image the local daemon has (lookout:examples-dev from
+            # kind/up --build, say) may exist nowhere else: load it, as kode-up does.
+            kind_load_image(image, kind_cluster, log)
+        self.deploy_sentinel(image, log)
+        running = self.running_sentinel()
+        if running["image"] != image:
+            raise ClusterError(f"deploy/lookout-watch runs {running['image']!r} after examples/sentinel/up, "
+                               f"want {image!r} (see {log})")
+        if not running["image_id"]:
+            raise ClusterError(f"no running lookout-watch pod reports an imageID (see {log})")
+        rec["running_image_id"] = running["image_id"]
+        rec["version"] = self.sentinel_version()
+        return rec
+
+    def deploy_sentinel(self, image: str, log: Path, timeout: int = 900) -> None:
+        """Roll the sentinel onto `image` with examples/sentinel/up (the image
+        and args every examples run uses), then restart it: a rebuilt image
+        under the same tag leaves the pod template unchanged, so nothing rolls."""
+        self.sentinel_image = image
+        if not _logged([str(REPO_ROOT / "examples" / "sentinel" / "up")], log, timeout, env=self._script_env()):
+            raise ClusterError(f"examples/sentinel/up with LOOKOUT_IMAGE={image} failed (see {log})")
+        self.restart_sentinel()
+
+    def running_sentinel(self) -> dict:
+        """The sentinel Deployment's image, and the imageID of each live pod
+        (comma-joined; one after a finished rollout)."""
+        image = self.kubectl("-n", SENTINEL_NS, "get", "deploy", "lookout-watch", "-o",
+                             "jsonpath={.spec.template.spec.containers[0].image}").strip()
+        pods = json.loads(self.kubectl("-n", SENTINEL_NS, "get", "pods", "-l", SENTINEL_SELECTOR, "-o", "json"))
+        ids = sorted({cs["imageID"] for p in pods["items"] if not p["metadata"].get("deletionTimestamp")
+                      for cs in p.get("status", {}).get("containerStatuses") or [] if cs.get("imageID")})
+        return {"image": image, "image_id": ",".join(ids)}
+
+    def sentinel_version(self) -> str:
+        """The version line the sentinel logs first ("lookout v0.47.0-dev (commit
+        …, built …)"), comparable with lookout_version; "" if it isn't there."""
+        head = self.kubectl("-n", SENTINEL_NS, "logs", "deploy/lookout-watch", "--limit-bytes=4096", check=False)
+        m = re.search(r"\blookout v\S+ \([^)]*\)", head)
+        return m.group(0) if m else ""
 
     def refresh_reader(self) -> None:
         """(Re)apply the reader's RBAC: picks up CRDs a scenario installed and
@@ -524,7 +655,12 @@ class Cluster:
                 raise ClusterError(f"reader identity: can-i {' '.join(args)} = {p.stdout.strip()!r}, want {want!r}")
 
     def _script_env(self) -> dict[str, str]:
-        return dict(os.environ, LOOKOUT_BIN=str(self.lookout_bin), LOOKOUT_EXAMPLES_STATE=str(self.state_dir))
+        env = dict(os.environ, LOOKOUT_BIN=str(self.lookout_bin), LOOKOUT_EXAMPLES_STATE=str(self.state_dir))
+        if self.sentinel_image:
+            # A script that re-runs examples/sentinel/up keeps the run's
+            # sentinel instead of swapping in sentinel/up's default.
+            env["LOOKOUT_IMAGE"] = self.sentinel_image
+        return env
 
     def run_script(self, case: Case, step: str, log: Path, timeout: int) -> bool:
         script = case.scenario_script(step)

@@ -17,6 +17,8 @@
   python3 -m unittest discover -s dev/evals/triage
 """
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import stat
@@ -24,12 +26,16 @@ import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
+import cluster
 import report
 from arms import (ARMS, DEFAULT_ARMS, PROXIES_DIR, GkeTarget, clean_kode_env, gke_env, gke_foreign_targets,
                   gke_server_entry, mcp_args, mcp_command, parse_arm_spec, system_prompt)
-from cluster import (DEMO_NS, KODE_CONTROLLER_NS, KODE_NS, KODE_PROBE, KODE_PROBE_WANT, SENTINEL_NS, ClusterError,
-                     check_kode_probe, kode_controller_yaml, kode_manifest, reader_manifest, token_secret)
+from cluster import (DEMO_NS, KODE_CONTROLLER_NS, KODE_NS, KODE_PROBE, KODE_PROBE_WANT, RELEASED_SENTINEL_IMAGE,
+                     SENTINEL_NS, TREE_SENTINEL_IMAGE, Cluster, ClusterError, check_kode_probe, image_version,
+                     kind_cluster_name, kode_controller_yaml, kode_manifest, reader_manifest, sentinel_plan,
+                     token_secret)
 from cases import CASE_SETS, CaseError, load_all, load_case, load_every, load_set, select
 from gkemcp import GKE_PROBE_WANT, McpHttp, auth_allowed, check_gke_probe, prove_gke, sts_token, write_wif_adc
 from grade import score, transcript_flags
@@ -409,6 +415,13 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(s["failures"]), 1)
         md = report.render(s)
         self.assertIn("| pass rate | 0% | 100% |", md)
+        self.assertNotIn("- sentinel:", md)  # runs from before #920 carry no sentinel_image
+
+    def test_render_sentinel_image(self):
+        meta = {"arms": ["cli"], "sentinel_image": {"source": "tree", "image": TREE_SENTINEL_IMAGE,
+                                                     "running_image_id": "sha256:abc", "version": "lookout v1"}}
+        md = report.render(report.summarize([self.row("c1", "cli", 1, True, 0.2, [])], meta))
+        self.assertIn(f"- sentinel: `lookout v1` from `{TREE_SENTINEL_IMAGE}` (tree) · ran `sha256:abc`", md)
 
     def test_regrade_row_wins(self):
         with tempfile.TemporaryDirectory() as td:
@@ -869,6 +882,183 @@ class GkeProbeTest(unittest.TestCase):
         self.assertTrue(auth_allowed({"structuredContent": {"result": "yes"}}))
         self.assertIsNone(auth_allowed({"structuredContent": {"result": warn}}))
         self.assertIsNone(auth_allowed({"structuredContent": {}}))
+
+
+def load_runner():
+    """The `run` script as a module (it has no .py suffix)."""
+    loader = importlib.machinery.SourceFileLoader("triage_run", str(Path(__file__).parent / "run"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+class FakeSentinelCluster(Cluster):
+    """Records what setup_sentinel asks of the cluster; touches nothing."""
+
+    def __init__(self, running_image: str | None = None, image_id: str = "sha256:pod"):
+        super().__init__(Path("lookout"), Path("state"))
+        self.deployed: list[str] = []
+        self.running_image, self.image_id = running_image, image_id
+
+    def deploy_sentinel(self, image, log, timeout=900):
+        self.sentinel_image = image
+        self.deployed.append(image)
+
+    def running_sentinel(self):
+        return {"image": self.running_image or self.sentinel_image, "image_id": self.image_id}
+
+    def sentinel_version(self):
+        return "lookout v1.2.3-dev (commit abc, built now)"
+
+
+class SentinelImageTest(unittest.TestCase):
+    """#920: the sentinel runs the tree under test, or what --sentinel-image pins."""
+
+    LOG = Path("sentinel.log")
+
+    def test_plan(self):
+        self.assertEqual(sentinel_plan("", "lookout-examples"), {"source": "tree", "image": TREE_SENTINEL_IMAGE})
+        for kind in ("lookout-examples", ""):
+            self.assertEqual(sentinel_plan("ghcr.io/x/y:v1", kind), {"source": "pinned", "image": "ghcr.io/x/y:v1"})
+        off_kind = sentinel_plan("", "")
+        self.assertEqual((off_kind["source"], off_kind["image"]), ("released", RELEASED_SENTINEL_IMAGE))
+        self.assertIn("--sentinel-image", off_kind["note"])  # the fallback says so, and how to change it
+
+    def test_released_image_is_sentinel_ups_default(self):
+        up = (Path(__file__).resolve().parents[3] / "examples" / "sentinel" / "up").read_text()
+        self.assertIn(f'image="${{LOOKOUT_IMAGE:-{RELEASED_SENTINEL_IMAGE}}}"', up)
+
+    def test_kind_cluster_name_and_image_version(self):
+        self.assertEqual(kind_cluster_name("kind-lookout-examples"), "lookout-examples")
+        self.assertEqual(kind_cluster_name("gke_p_us-central1-a_triage-eval-gke"), "")
+        self.assertEqual(image_version("lookout v0.47.0-dev (commit 54d84a8b, modified, built x)"), "v0.47.0-dev")
+        self.assertEqual(image_version(""), "v0.0.0-dev")
+
+    def test_flag(self):
+        build = load_runner().build_parser()
+        self.assertEqual(build.parse_args(["run"]).sentinel_image, "")
+        args = build.parse_args(["run", "--sentinel-image", RELEASED_SENTINEL_IMAGE])
+        self.assertEqual(args.sentinel_image, RELEASED_SENTINEL_IMAGE)
+
+    def test_tree_build_is_loaded_rolled_out_and_recorded(self):
+        c = FakeSentinelCluster()
+        with mock.patch.object(cluster, "build_sentinel_image", return_value="sha256:built") as build, \
+                mock.patch.object(cluster, "kind_load_image") as load:
+            rec = c.setup_sentinel(sentinel_plan("", "lookout-examples"), "lookout-examples", "v1.2.3-dev", "abc",
+                                   self.LOG)
+        build.assert_called_once_with(TREE_SENTINEL_IMAGE, "v1.2.3-dev", "abc", self.LOG)
+        load.assert_called_once_with(TREE_SENTINEL_IMAGE, "lookout-examples", self.LOG)
+        self.assertEqual(c.deployed, [TREE_SENTINEL_IMAGE])
+        self.assertEqual(rec, {"source": "tree", "image": TREE_SENTINEL_IMAGE, "built_image_id": "sha256:built",
+                               "running_image_id": "sha256:pod",
+                               "version": "lookout v1.2.3-dev (commit abc, built now)"})
+        self.assertEqual(c._script_env()["LOOKOUT_IMAGE"], TREE_SENTINEL_IMAGE)  # scenario re-runs keep it
+
+    def test_pinned_image_is_side_loaded_only_from_a_local_daemon_on_kind(self):
+        for kind, local, loads in (("lookout-examples", "sha256:local", 1), ("lookout-examples", "", 0),
+                                   ("", "sha256:local", 0)):
+            c = FakeSentinelCluster()
+            with mock.patch.object(cluster, "build_sentinel_image") as build, \
+                    mock.patch.object(cluster, "kind_load_image") as load, \
+                    mock.patch.object(cluster, "local_image_id", return_value=local):
+                rec = c.setup_sentinel(sentinel_plan("lookout:examples-dev", kind), kind, "v", "c", self.LOG)
+            build.assert_not_called()
+            self.assertEqual(load.call_count, loads, (kind, local))
+            self.assertEqual(c.deployed, ["lookout:examples-dev"])
+            self.assertEqual(rec["source"], "pinned")
+
+    def test_released_fallback_off_kind_builds_nothing(self):
+        c = FakeSentinelCluster()
+        with mock.patch.object(cluster, "build_sentinel_image") as build, \
+                mock.patch.object(cluster, "kind_load_image") as load, \
+                mock.patch.object(cluster, "local_image_id", return_value="sha256:stale"):
+            rec = c.setup_sentinel(sentinel_plan("", ""), "", "v", "c", self.LOG)
+        build.assert_not_called()
+        load.assert_not_called()
+        self.assertEqual(c.deployed, [RELEASED_SENTINEL_IMAGE])
+        self.assertEqual((rec["source"], rec["running_image_id"]), ("released", "sha256:pod"))
+        self.assertIn("note", rec)
+
+    def test_refuses_a_sentinel_not_on_the_planned_image(self):
+        with mock.patch.object(cluster, "local_image_id", return_value=""):
+            with self.assertRaisesRegex(ClusterError, "runs 'ghcr.io/other:v0'"):
+                FakeSentinelCluster(running_image="ghcr.io/other:v0").setup_sentinel(
+                    sentinel_plan("ghcr.io/x:v1", ""), "", "v", "c", self.LOG)
+            with self.assertRaisesRegex(ClusterError, "imageID"):
+                FakeSentinelCluster(image_id="").setup_sentinel(sentinel_plan("ghcr.io/x:v1", ""), "", "v", "c",
+                                                               self.LOG)
+
+    def test_deploy_runs_sentinel_up_with_the_image_then_restarts(self):
+        c = Cluster(Path("lookout"), Path("state"))
+        calls = []
+        with mock.patch.object(cluster, "_logged", side_effect=lambda cmd, log, timeout, env=None:
+                               calls.append((cmd, env)) or True), \
+                mock.patch.object(Cluster, "restart_sentinel") as restart:
+            c.deploy_sentinel("lookout:triage-eval", self.LOG)
+        (cmd, env), = calls
+        self.assertEqual(Path(cmd[0]).relative_to(cluster.REPO_ROOT), Path("examples/sentinel/up"))
+        self.assertEqual(env["LOOKOUT_IMAGE"], "lookout:triage-eval")
+        restart.assert_called_once()  # a rebuilt image under the same tag changes no pod template
+        with mock.patch.object(cluster, "_logged", return_value=False), \
+                mock.patch.object(Cluster, "restart_sentinel"):
+            with self.assertRaisesRegex(ClusterError, "examples/sentinel/up"):
+                c.deploy_sentinel("lookout:triage-eval", self.LOG)
+
+    def test_no_lookout_image_until_a_sentinel_is_set(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LOOKOUT_IMAGE", None)
+            self.assertNotIn("LOOKOUT_IMAGE", Cluster(Path("lookout"), Path("state"))._script_env())
+
+    def test_build_and_load_commands(self):
+        calls = []
+        with mock.patch.object(cluster, "_logged", side_effect=lambda cmd, log, timeout, env=None:
+                               calls.append(cmd) or True), \
+                mock.patch.object(cluster, "local_image_id", return_value="sha256:built"):
+            self.assertEqual(cluster.build_sentinel_image("lookout:triage-eval", "v1-dev", "abc", self.LOG),
+                             "sha256:built")
+            cluster.kind_load_image("lookout:triage-eval", "lookout-examples", self.LOG)
+        build, load = calls
+        self.assertEqual(build[:4], ["docker", "build", "-t", "lookout:triage-eval"])
+        self.assertIn("VERSION=v1-dev", build)
+        self.assertIn("COMMIT=abc", build)
+        self.assertEqual(build[-1], ".")
+        self.assertEqual(load[0:2], ["bash", "-c"])
+        self.assertIn("kind_load_image", load[2])
+        self.assertEqual(load[-3:], [str(cluster.REPO_ROOT / "examples" / "lib.sh"), "lookout:triage-eval",
+                                     "lookout-examples"])
+        with mock.patch.object(cluster, "_logged", return_value=True), \
+                mock.patch.object(cluster, "local_image_id", return_value=""):
+            with self.assertRaisesRegex(ClusterError, "--sentinel-image"):
+                cluster.build_sentinel_image("lookout:triage-eval", "v", "c", self.LOG)
+
+    def test_running_sentinel_reads_live_pods_only(self):
+        pods = {"items": [
+            {"metadata": {"name": "new"}, "status": {"containerStatuses": [{"imageID": "sha256:new"}]}},
+            {"metadata": {"name": "old", "deletionTimestamp": "2026-12-14T00:00:00Z"},
+             "status": {"containerStatuses": [{"imageID": "sha256:old"}]}},
+            {"metadata": {"name": "pending"}, "status": {}},
+        ]}
+
+        class Fake(Cluster):
+            def kubectl(self, *args, **kw):
+                return json.dumps(pods) if "pods" in args else "lookout:triage-eval"
+
+        self.assertEqual(Fake(Path("l"), Path("s")).running_sentinel(),
+                         {"image": "lookout:triage-eval", "image_id": "sha256:new"})
+
+    def test_sentinel_version_from_its_first_log_line(self):
+        class Fake(Cluster):
+            log = ""
+
+            def kubectl(self, *args, **kw):
+                return self.log
+
+        c = Fake(Path("l"), Path("s"))
+        c.log = ("2026/12/14 15:37:13 lookout v0.47.0-dev (commit 54d84a8e, built 2026-12-14T15:35:05Z)\n"
+                 "2026/12/14 15:37:13 distill: disabled (requires --store)\n")
+        self.assertEqual(c.sentinel_version(), "lookout v0.47.0-dev (commit 54d84a8e, built 2026-12-14T15:35:05Z)")
+        c.log = ""
+        self.assertEqual(c.sentinel_version(), "")
 
 
 if __name__ == "__main__":

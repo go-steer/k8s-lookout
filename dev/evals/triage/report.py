@@ -157,11 +157,14 @@ def _fmt(v, pct=False, money=False):
 def render(summary: dict) -> str:
     m = summary["meta"]
     arms = list(summary["arms"])
+    sentinel = m.get("sentinel_image")  # absent in runs from before #920
     out = [
         f"# Triage eval — {m.get('run_id', '')}",
         "",
         f"- lookout: `{m.get('lookout_version', '?')}` @ `{m.get('git_sha', '?')}`"
         + (" (dirty)" if m.get("git_dirty") else ""),
+        *([f"- sentinel: `{sentinel.get('version') or '?'}` from `{sentinel.get('image', '?')}`"
+           f" ({sentinel.get('source', '?')}) · ran `{sentinel.get('running_image_id', '?')}`"] if sentinel else []),
         f"- harness: {m.get('harness', '?')} `{m.get('harness_version', '?')}` · model `{m.get('model_resolved') or m.get('model', '?')}`"
         f" · judge `{m.get('judge_model', '?')}`",
         f"- cases: {len(summary['matrix'])} · reps: {m.get('reps', '?')} · date: {m.get('started', '?')}",

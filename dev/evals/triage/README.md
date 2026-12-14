@@ -11,6 +11,11 @@ money on model calls.
 
 ## What one run does
 
+Before the first case, the runner builds lookout from the working tree for
+the arms and **puts the sentinel on the same tree** (see
+[The sentinel's image](#the-sentinels-image)), so incident cases measure the
+code under test rather than the last release.
+
 For each case (`cases/*.toml`, format in [`cases/README.md`](./cases/README.md)):
 
 1. **Restart the sentinel** (`lookout-watch`), as `examples/e2e` starts each
@@ -155,6 +160,10 @@ dev/evals/triage/run run --case-set heldout --reps 3            # the blind set
 
 Results land in `dev/evals/triage/out/<run-id>/` (gitignored):
 
+- `meta.json` — what ran: git SHA, `lookout_version` (the arms' binary),
+  `sentinel_image` (below), harness and model versions, case hashes.
+- `sentinel.log` — the sentinel image build, kind load and
+  `examples/sentinel/up` output.
 - `report.md` — the per-arm table, the case × arm matrix, every failed run
   with the judge's note.
 - `summary.json` — the same, machine-readable; diff two of these to compare
@@ -174,7 +183,39 @@ the default is `claude-sonnet-5-5` for both harnesses), `--parallel`,
 past this total), `--allow destructive,network,slow` (cases skipped by
 default: `node-failure` stops a node; `gateway-cert` downloads releases;
 `crash-blip`, `cron-missed`, `hpa-metrics-dead` have long verify gates),
-`--keep-fault` / `--keep-scratch` for debugging one case.
+`--keep-fault` / `--keep-scratch` for debugging one case,
+`--sentinel-image` (below).
+
+### The sentinel's image
+
+The arms' `lookout` is built from the working tree. The sentinel
+(`lookout-watch` in `agent-triage`) writes the `INJECT` payload incident
+cases start from, and runs its own gates and enrichment, so it has to be
+the same code. Before the first case the runner picks an image, rolls it
+out with `LOOKOUT_IMAGE=<image> examples/sentinel/up` (so the sentinel's
+args also come from this tree), restarts the sentinel, and records the
+choice in `meta.json` under `sentinel_image`:
+
+| cluster | `--sentinel-image` | the sentinel runs | `source` |
+| --- | --- | --- | --- |
+| kind | unset | `lookout:triage-eval`, built from the tree as `examples/kind/up --build` does and side-loaded into the nodes | `tree` |
+| any | set | that image; on kind it is side-loaded first if the local docker daemon has it | `pinned` |
+| other (GKE) | unset | `ghcr.io/go-steer/lookout:latest`, `examples/sentinel/up`'s default, with a warning on stderr | `released` |
+
+Other clusters' nodes can't pull an image from the local docker daemon, and
+the runner pushes to no registry. To measure unreleased sentinel code
+there, push an image the nodes can pull yourself and pass it with
+`--sentinel-image`. `--sentinel-image ghcr.io/go-steer/lookout:latest` on
+kind measures the release on purpose, for comparison.
+
+`sentinel_image` also holds `running_image_id`, the imageID the sentinel's
+pod reports (the digest that actually ran; a `:latest` cached on a node may
+be older than the registry's), `version`, the version line the sentinel
+logged at startup (compare it with `lookout_version`), and for `tree`,
+`built_image_id`, the local image ID. `report.md` shows the image on its `sentinel:` line. The runner
+refuses to start if the Deployment doesn't run the chosen image after the
+rollout. Scenario scripts that re-run `examples/sentinel/up` get the same
+image through `LOOKOUT_IMAGE`.
 
 ## Harnesses
 
