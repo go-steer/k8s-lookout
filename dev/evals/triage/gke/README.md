@@ -44,5 +44,9 @@ dev/evals/triage/gke/down        # deletes everything up and grant-iam created
   cases anywhere else. `ho3-spread-label`'s fault, a spread constraint on
   `topology.kubernetes.io/zone`, isn't a fault on GKE at all, because every
   GKE node carries that label.
-- **Sentinel image:** `examples/sentinel/up`'s default, the released image,
-  as on kind (#920).
+- **Sentinel image:** the runner can't build the sentinel from the tree
+  here, because GKE nodes can't pull a local image and it pushes to no
+  registry. It runs the released image (`examples/sentinel/up`'s default),
+  warns on stderr, and records `"source": "released"` in `meta.json`. Pass
+  `--sentinel-image` with an image the nodes can pull to run other code
+  (#920; see the main README's "The sentinel's image").
