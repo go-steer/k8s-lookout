@@ -45,8 +45,11 @@ package watch
 // --enrich-timeout via context.
 //
 // Size cap (§15 Q3 — SESSION DECISION: fixed byte budget now, revisit
-// with M2 telemetry): --enrich-cap (default 16KiB) bounds the head +
-// section content. Truncation happens ONLY at section boundaries —
+// with M2 telemetry): --enrich-cap (default 4 KiB) bounds the head +
+// section content. The spec section carries the complete spec and
+// status (spec=, status=, #918) only when the whole bundle fits with
+// them; otherwise they are dropped first, before any section is cut.
+// Truncation happens ONLY at section boundaries —
 // the section order is fixed (spec, delta, edges, radius, logs), and
 // the first section that does not fit drops it and every later one
 // (a prefix cut, never a mid-line splice). Dropped and uncomputed
@@ -361,14 +364,13 @@ func (e *enricher) liveIncident(ctx context.Context, sig engine.Signal, b *enric
 	var obj any
 	if workloadObjectKinds[wl.Kind] {
 		// spec + delta share the one API GET this path pays.
-		b.stage(ctx, enrichSectionSpec, specCmd(wl), func() ([]emit.Finding, error) {
+		b.stageSpec(ctx, specCmd(wl), func() ([]emit.Finding, error) {
 			o, err := e.workloadObject(ctx, wl)
 			if err != nil {
 				return nil, err
 			}
 			obj = o
-			fs, err := checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, o)
-			return checks.WithoutCompleteSpec(fs), err
+			return checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, o)
 		})
 		b.stage(ctx, enrichSectionDelta, deltaCmd(wl), func() ([]emit.Finding, error) {
 			return delta.ScanObjects(e.now(), delta.Config{}, bundle.DeltaObjectsFor(obj, pods)), nil
@@ -451,13 +453,12 @@ func (e *enricher) scopedIncident(ctx context.Context, sig engine.Signal, b *enr
 		b.head.Details = append(b.head.Details, emit.Field{Key: "skipped", Value: note})
 	}
 
-	b.stage(ctx, enrichSectionSpec, specCmd(wl), func() ([]emit.Finding, error) {
+	b.stageSpec(ctx, specCmd(wl), func() ([]emit.Finding, error) {
 		obj := cluster.WorkloadObject(wl)
 		if obj == nil {
 			return nil, nil // identity referenced but never listed
 		}
 		fs, err := checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, obj)
-		fs = checks.WithoutCompleteSpec(fs)
 		if err != nil {
 			return nil, err
 		}
@@ -768,6 +769,11 @@ type enrichSection struct {
 	// skipped marks a section deliberately not computed in-process
 	// (live-path edges): overflow trailer, no error.
 	skipped bool
+	// lean is the spec section without spec= and status= (the
+	// complete spec and status, #918): render ships it in body's place
+	// when the full bundle does not fit the cap. nil when the section
+	// carries neither.
+	lean []byte
 }
 
 type enrichStageErr struct {
@@ -824,8 +830,24 @@ func (b *enrichBundle) stage(ctx context.Context, name, cmd string, fn func() ([
 		b.fail(name, err)
 		return
 	}
+	sec := enrichSection{name: name, body: body, cmd: cmd}
+	if name == enrichSectionSpec {
+		if lean, err := renderEnrichFindings(name, checks.WithoutCompleteSpec(fs)); err == nil && len(lean) < len(body) {
+			sec.lean = lean
+		}
+	}
 	b.computed++
-	b.secs = append(b.secs, enrichSection{name: name, body: body, cmd: cmd})
+	b.secs = append(b.secs, sec)
+}
+
+// stageSpec is stage for the spec section: it renders the findings
+// whole, and also without the complete spec and status
+// (checks.WithoutCompleteSpec), which render falls back to when the
+// whole bundle does not fit the cap. So spec= and status= ride along
+// whenever there is room, and are the first thing given up when there
+// is not — before any later section is cut.
+func (b *enrichBundle) stageSpec(ctx context.Context, cmd string, fn func() ([]emit.Finding, error)) {
+	b.stage(ctx, enrichSectionSpec, cmd, fn)
 }
 
 // skip records a section deliberately not computed in-process; it
@@ -853,23 +875,20 @@ func (b *enrichBundle) render() (string, bool) {
 	}
 	budget := b.cap - len(b.renderHead(allNames))
 
-	truncated := false
-	included := map[string]bool{}
-	var names []string
-	for _, s := range b.secs {
-		if s.skipped || len(s.body) == 0 {
-			continue
+	included, names, truncated := b.pick(budget)
+	if truncated {
+		// The complete spec and status go first: retry with the lean
+		// spec section before any later section is cut.
+		lean := false
+		for i := range b.secs {
+			if b.secs[i].lean != nil {
+				b.secs[i].body, b.secs[i].lean = b.secs[i].lean, nil
+				lean = true
+			}
 		}
-		// Prefix cut: once one section does not fit, every later one
-		// is dropped too — the bundle is always a clean prefix of the
-		// canonical section order.
-		if truncated || len(s.body) > budget {
-			truncated = true
-			continue
+		if lean {
+			included, names, truncated = b.pick(budget)
 		}
-		budget -= len(s.body)
-		included[s.name] = true
-		names = append(names, s.name)
 	}
 
 	var sb strings.Builder
@@ -897,6 +916,28 @@ func (b *enrichBundle) render() (string, bool) {
 			emit.Field{Key: "error", Value: emit.MaskString(msg)}))
 	}
 	return sb.String(), truncated
+}
+
+// pick decides which sections fit budget: a prefix cut — once one
+// section does not fit, every later one is dropped too, so the bundle
+// is always a clean prefix of the canonical section order.
+func (b *enrichBundle) pick(budget int) (map[string]bool, []string, bool) {
+	truncated := false
+	included := map[string]bool{}
+	var names []string
+	for _, s := range b.secs {
+		if s.skipped || len(s.body) == 0 {
+			continue
+		}
+		if truncated || len(s.body) > budget {
+			truncated = true
+			continue
+		}
+		budget -= len(s.body)
+		included[s.name] = true
+		names = append(names, s.name)
+	}
+	return included, names, truncated
 }
 
 // renderHead renders the head finding with the given sections list

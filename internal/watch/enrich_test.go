@@ -569,6 +569,38 @@ func TestEnrichBundle_PrefixCutAtSectionBoundary(t *testing.T) {
 	}
 }
 
+// TestEnrichBundle_CompleteSpecGoesFirst: when the bundle does not fit
+// whole, the spec section falls back to its lean form (no spec=,
+// status=) before any later section is cut — so a tight cap costs the
+// complete spec, never the delta behind it.
+func TestEnrichBundle_CompleteSpecGoesFirst(t *testing.T) {
+	t.Parallel()
+	wl := emit.WorkloadRef{Kind: "Deployment", Namespace: "prod", Name: "api"}
+	full := []byte("kind=spec.resource section=spec spec=\"" + strings.Repeat("s", 300) + "\"\n")
+	lean := []byte("kind=spec.resource section=spec\n")
+	delta := []byte("kind=pod.crashloop section=delta restarts=7\n")
+	build := func(cap int) *enrichBundle {
+		b := newEnrichBundle(cap)
+		b.setTarget(wl, 1)
+		b.secs = []enrichSection{
+			{name: "spec", body: full, lean: lean, cmd: specCmd(wl)},
+			{name: "delta", body: delta, cmd: deltaCmd(wl)},
+		}
+		b.computed = 2
+		return b
+	}
+	head := len(b0Head(t, wl)) + len(",delta")
+
+	out, truncated := build(head + len(full) + len(delta)).render()
+	if truncated || !strings.Contains(out, string(full)) || !strings.Contains(out, string(delta)) {
+		t.Errorf("room for everything: the complete spec should ship with delta:\n%s", out)
+	}
+	out, truncated = build(head + len(lean) + len(delta) + 10).render()
+	if truncated || strings.Contains(out, "spec=") || !strings.Contains(out, string(lean)) || !strings.Contains(out, string(delta)) {
+		t.Errorf("tight cap: the lean spec and delta should ship, the complete spec not (truncated=%v):\n%s", truncated, out)
+	}
+}
+
 // b0Head renders the head line the builder would emit with one
 // section name, sizing the budget for the prefix-cut test.
 func b0Head(t *testing.T, wl emit.WorkloadRef) []byte {
@@ -973,5 +1005,6 @@ func ptrTo[T any](v T) *T { return &v }
 
 // enrichedWirePin is the full enriched inject message for the solo-pod
 // fixture above. PIN: regenerating it requires the same fixture and
-// enrichNow; any drift is a wire-contract change.
-const enrichedWirePin = `{"kind":"k8s-event","reason":"CrashLoopBackOff","namespace":"prod","kind_of_object":"Pod","name":"solo","uid":"uid-solo","message":"Back-off restarting failed container","count":1,"first_seen":"2026-07-24T11:55:00Z","last_seen":"2026-07-24T11:58:00Z","cluster":"prod-us-central1","context":{},"type":"","enrichment":{"bundle":"kind=bundle.target severity=info namespace=prod kind_of_object=Pod name=solo workload=Pod/prod/solo pods=1 sections=spec,delta,edges,logs\nkind=spec.resource severity=info namespace=prod kind_of_object=Pod name=solo section=spec\nkind=spec.container severity=info namespace=prod kind_of_object=Pod name=solo section=spec container=app image=registry.example.com/solo:v1\nkind=pod.crashloop severity=critical namespace=prod kind_of_object=Pod name=solo reason=CrashLoopBackOff section=delta container=app restarts=7\nkind=edge.missing_ref severity=critical namespace=prod kind_of_object=ServiceAccount name=default reason=FailedCreate message=\"serviceaccount not found — new pods cannot be created\" section=edges workload=Pod/prod/solo service_account=default\nkind=log.template severity=warning namespace=prod kind_of_object=Pod name=solo section=logs template=\"ERROR boom\" count=1 level=error first_seen=2026-07-24T11:59:01Z last_seen=2026-07-24T11:59:01Z\n"},"reason_class":"CrashLoopBackOff"}`
+// enrichNow; any drift is a wire-contract change. The bundle fits the
+// default cap whole, so its spec.resource carries spec= and status=.
+const enrichedWirePin = `{"kind":"k8s-event","reason":"CrashLoopBackOff","namespace":"prod","kind_of_object":"Pod","name":"solo","uid":"uid-solo","message":"Back-off restarting failed container","count":1,"first_seen":"2026-07-24T11:55:00Z","last_seen":"2026-07-24T11:58:00Z","cluster":"prod-us-central1","context":{},"type":"","enrichment":{"bundle":"kind=bundle.target severity=info namespace=prod kind_of_object=Pod name=solo workload=Pod/prod/solo pods=1 sections=spec,delta,edges,logs\nkind=spec.resource severity=info namespace=prod kind_of_object=Pod name=solo section=spec spec=\"spec.containers[0].image=registry.example.com/solo:v1 spec.containers[0].name=app\" status=\"status.containerStatuses[0].image= status.containerStatuses[0].name=app status.containerStatuses[0].ready=false status.containerStatuses[0].restartCount=7 status.containerStatuses[0].state.waiting.message=back-off 5m0s restarting failed container status.containerStatuses[0].state.waiting.reason=CrashLoopBackOff status.phase=Running status.startTime=2026-07-24T11:00:00Z\"\nkind=spec.container severity=info namespace=prod kind_of_object=Pod name=solo section=spec container=app image=registry.example.com/solo:v1\nkind=pod.crashloop severity=critical namespace=prod kind_of_object=Pod name=solo reason=CrashLoopBackOff section=delta container=app restarts=7\nkind=edge.missing_ref severity=critical namespace=prod kind_of_object=ServiceAccount name=default reason=FailedCreate message=\"serviceaccount not found — new pods cannot be created\" section=edges workload=Pod/prod/solo service_account=default\nkind=log.template severity=warning namespace=prod kind_of_object=Pod name=solo section=logs template=\"ERROR boom\" count=1 level=error first_seen=2026-07-24T11:59:01Z last_seen=2026-07-24T11:59:01Z\n"},"reason_class":"CrashLoopBackOff"}`
