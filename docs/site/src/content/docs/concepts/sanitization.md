@@ -22,6 +22,13 @@ call it.
   (`DB_PASSWORD=secretKeyRef:checkout-db.password`), never the value;
   credential-shaped strings (key-anchored values, JWTs, PEM blocks) become
   `[REDACTED]` wherever they appear.
+- **ConfigMap values render, credentials masked.** A ConfigMap is
+  configuration, and the answer is often what it says, so `triage spec`
+  and the bundle show its values (`spec.config_data`). A credential-named
+  key's value is `[REDACTED]`, and a config-file value (`app.yaml`,
+  `.properties`, `.env`, JSON) is masked line by line: a `password: …` or
+  `api_key=…` line keeps its key and loses its value. `binaryData` stays
+  size-only.
 - **System metadata is stripped.** `managedFields`, `resourceVersion`,
   `uid`, and noisy status are removed. `triage spec` and the bundle's spec
   section then carry the complete spec (`spec=`) with the API server's

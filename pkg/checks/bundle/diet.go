@@ -167,6 +167,12 @@ func dietSpec(fs []emit.Finding) []emit.Finding {
 					f.Details[i].Value = elideBlobs(d.Value)
 				}
 			}
+		case "spec.config_data": // checks.KindConfigData
+			for i, d := range f.Details {
+				if d.Key == "data_value" {
+					f.Details[i].Value = elideBlobs(d.Value)
+				}
+			}
 		case "spec.condition":
 			k := condKey{findingKey(f), f.Reason, f.Message}
 			if i, ok := conds[k]; ok {

@@ -325,21 +325,37 @@ func TestSpecSecretGolden(t *testing.T) {
 	checktest.VerifyContract(t, specCmd(secret), "Secret/prod/db-credentials")
 }
 
-func TestSpecConfigMapKeysOnly(t *testing.T) {
+// TestSpecConfigMapValues: a ConfigMap's values render, one
+// spec.config_data line per key — the answer is often what the config
+// says — while credentials in them stay masked: a credential-named
+// key's value, a password line inside a config file, a DSN password.
+func TestSpecConfigMapValues(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "payments-config", Namespace: "prod"},
 		Data: map[string]string{
-			"app.conf":  "listen :8080\nupstream db.prod.svc\n",
-			"log.level": "debug",
+			"app.conf":    "listen 127.0.0.1:8080\nupstream db.prod.svc\n",
+			"log.level":   "debug",
+			"db.yaml":     "host: pg.prod\nuser: payments\npassword: hunter2\n",
+			"DB_PASSWORD": "hunter2",
+			"dsn":         "postgres://payments:hunter2@pg.prod:5432/payments",
 		},
+		BinaryData: map[string][]byte{"logo.png": []byte("\x89PNG")},
 	}
 	res := checktest.Run(t, specCmd(cm), "cm/prod/payments-config")
 	if res.Code != emit.ExitData {
 		t.Fatalf("exit = %d, stderr: %s", res.Code, res.Stderr)
 	}
 	checktest.Golden(t, "testdata/spec-configmap.golden", res.Stdout)
-	if strings.Contains(res.Stdout, "listen :8080") {
-		t.Errorf("configmap values must not render (keys only):\n%s", res.Stdout)
+	for _, want := range []string{`data_key=app.conf data_value="listen 127.0.0.1:8080\nupstream db.prod.svc\n"`, "data_key=log.level data_value=debug", "user: payments"} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("configmap value %q not rendered:\n%s", want, res.Stdout)
+		}
+	}
+	if strings.Contains(res.Stdout, "hunter2") {
+		t.Errorf("a credential in a ConfigMap value reached stdout:\n%s", res.Stdout)
+	}
+	if strings.Contains(res.Stdout, "PNG") {
+		t.Errorf("binaryData must stay size-only:\n%s", res.Stdout)
 	}
 }
 

@@ -188,10 +188,10 @@ func SpecCommand(deps SpecDeps) Command {
 		MCPProfileViews: map[string]MCPProfileView{
 			"triage": {
 				Hide:    []string{"diff"},
-				Summary: "Read ONE object's complete spec, any kind (CRDs included), secret-safe — the fallback AFTER k8s_triage_workload, for an object the bundle names but does not join: a Node, a PersistentVolumeClaim or StorageClass, a NetworkPolicy, a custom resource. A workload's own complete spec (spec=) is already in the bundle's spec section.",
+				Summary: "Read ONE object's complete spec, any kind (CRDs included), secret-safe — the fallback AFTER k8s_triage_workload, for an object the bundle names but does not join: a Node, a PersistentVolumeClaim or StorageClass, a NetworkPolicy, a custom resource. A workload's own complete spec (spec=) and the values of the ConfigMaps it uses (spec.config_data) are already in the bundle's spec section.",
 			},
 		},
-		Summary: "Read ONE resource's complete spec, secret-safe: spec= carries every field the object sets (API-server defaults left out), beside the derived details lookout reads from it; healthy conditions are omitted.",
+		Summary: "Read ONE resource's complete spec, secret-safe: spec= carries every field the object sets (API-server defaults left out), beside the derived details lookout reads from it; a ConfigMap's values render one key per spec.config_data line (a Secret's never do); healthy conditions are omitted.",
 		Positional: &Positional{
 			Meta: "<Kind>/[<namespace>/]<name>",
 			Doc: "the resource to read; Kind is case-insensitive, accepts the aliases " + specAliasDoc() +
@@ -207,6 +207,7 @@ func SpecCommand(deps SpecDeps) Command {
 			Kind("spec.resource", "the object itself: metadata, owner, the kind-specific details lookout derives, and spec=, the complete spec (one per target)", emit.SeverityInfo),
 			Kind("spec.pod_template", "a workload controller's pod template, pod-level: ServiceAccount, imagePullSecrets, volumes with the ConfigMap/Secret/PVC each names, and the placement constraints that are set (nodeSelector, node affinity, tolerations, topology spread, pod affinity and anti-affinity) — references only; omitted when the template sets none", emit.SeverityInfo),
 			Kind("spec.container", "one container of the target: image, command and args, resources, ports, probes, env, mounts (one per container)", emit.SeverityInfo),
+			Kind(KindConfigData, "a ConfigMap target: one data key with its value, sorted by key — credentials masked (a credential-named key's value, password/token lines inside a config file, DSN passwords); binaryData stays size-only in keys=, and a Secret's values are never rendered", emit.SeverityInfo),
 			Kind("spec.condition", "a status condition of the target that is not in its nominal state", emit.SeverityWarning),
 			UnreadKind(),
 		},
@@ -246,7 +247,9 @@ func SpecCommand(deps SpecDeps) Command {
 			{Name: "type", Doc: "Service or Secret type, only when non-default"},
 			{Name: "external_name", Doc: "ExternalName service target"},
 			{Name: "session_affinity", Doc: "service session affinity, only when not None"},
-			{Name: "keys", Doc: "ConfigMap/Secret data KEYS with byte sizes — values are never rendered"},
+			{Name: "keys", Doc: "ConfigMap/Secret data KEYS with byte sizes; a ConfigMap's values follow on spec.config_data lines, a Secret's are never rendered"},
+			{Name: "data_key", Doc: "spec.config_data: the ConfigMap data key"},
+			{Name: "data_value", Doc: "spec.config_data: the key's value, whole (a config file keeps its newlines, escaped in the text format), masked as described under spec.config_data; cut at a line past 64 KiB with …(truncated, NB more)"},
 			{Name: "condition", Doc: "abnormal status condition as Type=Status (for a type naming a problem — Pressure, Unavailable, Failure, Remaining — True is the abnormal state)"},
 			{Name: "since", Doc: "the condition's lastTransitionTime"},
 			{Name: "spec", Doc: "the complete spec: every field of the sanitized object but metadata and status, flattened to path=value pairs (list items by index) — secrets masked as everywhere else. On a Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or Service, the values the API server writes by default are left out (a field holding its default behaves as if unset), except a few that explain behavior on their own, kept even at their default: a StatefulSet's podManagementPolicy, a Job's backoffLimit, parallelism and completions, replicas; so a field absent from spec= is at its default, never hidden. Every other kind renders whole. The dedicated details beside it are derived from the same object. Cut past 64 KiB with …(truncated)"},
