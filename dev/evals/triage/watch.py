@@ -114,13 +114,23 @@ def sessions(events: list[dict], fault: set[str], noise: set[str], since: dt.dat
     A session's class is its opener's; followups that touch the fault are
     noted, since a fault can arrive inside a session another signal opened."""
     out: dict[str, Session] = {}
+    digests: dict[str, int] = {}
     for e in events:
         if e["verb"] != "INJECT" or e["time"] < since:
             continue
         cls = classify(e["payload"], fault, noise)
-        s = out.get(e["sid"])
+        sid = e["sid"]
+        if e["kind"] == "watchboard.digest":
+            # The watchboard session takes a fresh batch of warnings every few
+            # minutes; each batch is its own report, so it is its own entry.
+            digests[sid] = digests.get(sid, 0) + 1
+            if digests[sid] > 1:
+                sid = f"{sid}#{digests[sid]}"
+        elif digests.get(sid, 0) > 1:
+            sid = f"{sid}#{digests[sid]}"  # a followup belongs to the latest batch
+        s = out.get(sid)
         if s is None:
-            out[e["sid"]] = Session(e["sid"], e["time"], e["payload"], cls)
+            out[sid] = Session(sid, e["time"], e["payload"], cls)
         else:
             s.followups += 1
             s.followup_classes.add(cls)

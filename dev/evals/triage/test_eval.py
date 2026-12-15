@@ -1191,6 +1191,18 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(watch.chosen_fault(ss[:1]).sid, "a")
         self.assertIsNone(watch.critical_fault(ss[:1]))
 
+    def test_each_digest_batch_counts(self):
+        evs = [e for e in map(watch.parse_stub_line, [
+            _inject("2026-12-15T10:00:30Z", "w", "watchboard.digest",
+                    {"kind": "watchboard.digest", "entries": [{"namespace": "decoy"}]}),
+            _inject("2026-12-15T10:03:30Z", "w", "watchboard.digest",
+                    {"kind": "watchboard.digest", "entries": [{"namespace": "shop"}]}),
+            _inject("2026-12-15T10:05:00Z", "w", "resolved", {"kind": "resolved", "namespace": "shop"}),
+        ]) if e]
+        ss = watch.sessions(evs, {"shop"}, {"decoy"}, watch.parse_time(self.T0))
+        self.assertEqual([(s.sid, s.cls, s.followups) for s in ss], [("w", "noise", 0), ("w#2", "fault", 1)])
+        self.assertEqual(watch.first_fault(ss).sid, "w#2")
+
     def test_classify_word_boundary(self):
         self.assertEqual(watch.classify({"namespace": "", "message": "shopping/x"}, {"shop"}, set()), "baseline")
         self.assertEqual(watch.classify({"namespace": "other"}, {"shop"}, set()), "baseline")
