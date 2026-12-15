@@ -34,6 +34,12 @@ principal() {
   echo "principal://iam.googleapis.com/projects/$num/locations/global/workloadIdentityPools/$PROJECT.svc.id.goog/subject/ns/$KSA_NS/sa/$KSA_NAME"
 }
 LABELS="purpose=triage-eval-gke,issue=921"
+# The Artifact Registry repo the runner pushes the tree-built sentinel to
+# (--sentinel-registry). The nodes pull it as the default compute service
+# account, which can read the project's repos.
+REGION="${ZONE%-*}"
+AR_REPO="${AR_REPO:-$CLUSTER}"
+SENTINEL_REGISTRY="$REGION-docker.pkg.dev/$PROJECT/$AR_REPO"
 # Where core-agent's model calls go (anthropic-vertex).
 VERTEX_PROJECT="${ANTHROPIC_VERTEX_PROJECT_ID:-$PROJECT}"
 # A kubeconfig of its own, so get-credentials never touches ~/.kube/config.

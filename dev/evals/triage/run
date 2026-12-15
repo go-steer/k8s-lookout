@@ -136,6 +136,11 @@ class Runner:
         cdir.mkdir(parents=True, exist_ok=True)
         flog = cdir / "fixture.log"
         log(f"case {case.name} ({case.fixture_label})")
+        try:
+            cluster.ensure_baseline()
+        except ClusterError as e:
+            fixtures[case.name] = f"baseline workloads not ready: {e}"
+            return
         if case.has_fixture and not self.args.reuse_sentinel:
             try:
                 cluster.restart_sentinel()
@@ -216,7 +221,7 @@ def cmd_run(args) -> int:
     for c, why in skipped:
         log(f"skipping {c.name}: {why} (pass --allow or --cases to include)")
     kind = kind_cluster_name(expected_context())
-    sentinel = sentinel_plan(args.sentinel_image, kind)
+    sentinel = sentinel_plan(args.sentinel_image, kind, args.sentinel_registry, git("rev-parse", "HEAD"))
     log(f"sentinel: {sentinel['image']} ({sentinel['source']})")
     if "note" in sentinel:
         log(f"WARNING: sentinel {sentinel['note']}")
@@ -245,6 +250,7 @@ def cmd_run(args) -> int:
     try:
         ctx = cluster.guard()
         cluster.check_stack()
+        cluster.ensure_baseline()
         log(f"rolling the sentinel onto {sentinel['image']} (log: {out / 'sentinel.log'}) …")
         sentinel = cluster.setup_sentinel(sentinel, kind, image_version(lookout_version), git("rev-parse", "HEAD"),
                                           out / "sentinel.log")
@@ -491,7 +497,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--keep-fault", action="store_true", help="do not revert (debugging a single case)")
     r.add_argument("--sentinel-image", default="",
                    help="run the sentinel on this image, e.g. ghcr.io/go-steer/lookout:latest to measure the "
-                        "release (default: built from the tree on kind; the released image elsewhere)")
+                        "release (default: built from the tree on kind, or anywhere with --sentinel-registry; "
+                        "the released image otherwise)")
+    r.add_argument("--sentinel-registry", default=os.environ.get("TRIAGE_SENTINEL_REGISTRY", ""),
+                   help="off kind, build the sentinel from the tree and push it here, a registry the nodes can "
+                        "pull from, e.g. us-central1-docker.pkg.dev/<project>/triage-eval-gke "
+                        "(env TRIAGE_SENTINEL_REGISTRY; gke/up prints it)")
     r.add_argument("--reuse-sentinel", action="store_true",
                    help="do not restart lookout-watch before each case (faster; gates may miss rerouted incidents)")
     r.add_argument("--keep-scratch", action="store_true", help="keep agent workdirs and the reader kubeconfig")

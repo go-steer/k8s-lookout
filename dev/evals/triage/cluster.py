@@ -37,10 +37,14 @@ assert GKE_KSA_NAMESPACE == READER_NS  # the gke-mcp arm's KSA lives beside the 
 # The sentinel, `lookout watch` in SENTINEL_NS. examples/sentinel/up runs
 # RELEASED_SENTINEL_IMAGE unless LOOKOUT_IMAGE names another. On kind the
 # runner builds TREE_SENTINEL_IMAGE from the tree under test, as it builds the
-# arms' binary, so incident cases measure the same code (#920).
+# arms' binary, so incident cases measure the same code (#920). Elsewhere it
+# pushes the same build to --sentinel-registry, tagged by commit.
 RELEASED_SENTINEL_IMAGE = "ghcr.io/go-steer/lookout:latest"
 TREE_SENTINEL_IMAGE = "lookout:triage-eval"
 SENTINEL_SELECTOR = "app.kubernetes.io/name=lookout-watch,app.kubernetes.io/component=watcher"
+# examples/workloads/: the Deployments ensure_baseline waits on, beside the
+# bare vantage Pod.
+BASELINE_DEPLOYMENTS = ("web", "api", "worker")
 
 # Read everything, write nothing — with one hole closed. The same identity
 # serves every arm, so no arm is handicapped by RBAC (the shipped
@@ -343,21 +347,27 @@ def kind_cluster_name(ctx: str) -> str:
     return ctx.removeprefix("kind-") if ctx.startswith("kind-") else ""
 
 
-def sentinel_plan(pinned: str, kind_cluster: str) -> dict:
+def sentinel_plan(pinned: str, kind_cluster: str, registry: str = "", commit: str = "") -> dict:
     """Which image the run's sentinel runs, and why (#920).
 
     A pinned image (--sentinel-image) wins. On kind the runner builds one from
-    the tree under test and side-loads it. Other clusters' nodes cannot pull a
-    local image and the runner pushes to no registry, so they fall back to the
-    released image, and meta.json says so."""
+    the tree under test and side-loads it. Elsewhere it builds the same image
+    and pushes it to --sentinel-registry (a registry the nodes can pull from),
+    tagged with the commit. With neither, other clusters' nodes cannot pull
+    a local image, so they fall back to the released image, and meta.json
+    says so."""
     if pinned:
         return {"source": "pinned", "image": pinned}
     if kind_cluster:
         return {"source": "tree", "image": TREE_SENTINEL_IMAGE}
+    if registry:
+        tag = f"triage-eval-{commit[:12]}" if commit else "triage-eval"
+        return {"source": "pushed", "image": f"{registry.rstrip('/')}/lookout:{tag}"}
     return {"source": "released", "image": RELEASED_SENTINEL_IMAGE,
             "note": "not built from the tree: this cluster's nodes cannot pull a local image. Incident cases "
-                    "measure the released sentinel; pass --sentinel-image with an image the nodes can pull "
-                    "to measure other sentinel code."}
+                    "measure the released sentinel; pass --sentinel-registry (or TRIAGE_SENTINEL_REGISTRY) "
+                    "with a registry the nodes can pull from, or --sentinel-image, to measure other "
+                    "sentinel code."}
 
 
 def image_version(lookout_version: str) -> str:
@@ -411,6 +421,14 @@ def kind_load_image(image: str, kind_cluster: str, log: Path, timeout: int = 900
         raise ClusterError(f"loading {image} into kind cluster {kind_cluster} failed (see {log})")
 
 
+def push_image(image: str, log: Path, timeout: int = 900) -> None:
+    """Push a locally built image (docker push; the registry's credential
+    helper must already be configured, e.g. gcloud auth configure-docker)."""
+    if not _logged(["docker", "push", image], log, timeout):
+        raise ClusterError(f"pushing the sentinel image {image} failed (see {log}); check the registry's "
+                           "docker credential helper (gcloud auth configure-docker <host>)")
+
+
 class Cluster:
     def __init__(self, lookout_bin: Path, state_dir: Path, gke: GkeTarget | None = None):
         self.lookout_bin = lookout_bin
@@ -443,6 +461,20 @@ class Cluster:
                     "(examples/kind/up, examples/sentinel/up, kubectl apply -f examples/workloads/)"
                 )
 
+    def ensure_baseline(self, timeout: int = 300) -> None:
+        """Re-apply the lookout-demo baseline (examples/workloads/) and wait
+        until it serves, before the first case and before each case.
+        vantage is a bare Pod that verify gates exec into, and a node
+        replacement (a GKE auto-upgrade, say) deletes it for good; an aborted
+        case can also leave the demo Deployments drifted. Applying unchanged
+        objects is a no-op."""
+        self.kubectl("apply", "-f", str(REPO_ROOT / "examples" / "workloads"), timeout=timeout)
+        for deploy in BASELINE_DEPLOYMENTS:
+            self.kubectl("-n", DEMO_NS, "rollout", "status", f"deploy/{deploy}", f"--timeout={timeout}s",
+                         timeout=timeout + 30)
+        self.kubectl("-n", DEMO_NS, "wait", "pod/vantage", "--for=condition=Ready", f"--timeout={timeout}s",
+                     timeout=timeout + 30)
+
     def restart_sentinel(self, timeout: int = 240) -> None:
         """Give the next case a fresh sentinel, as examples/e2e does per run.
         A long-lived one carries dedup windows, open storms and family
@@ -462,6 +494,9 @@ class Cluster:
         if plan["source"] == "tree":
             rec["built_image_id"] = build_sentinel_image(image, version, commit, log)
             kind_load_image(image, kind_cluster, log)
+        elif plan["source"] == "pushed":
+            rec["built_image_id"] = build_sentinel_image(image, version, commit, log)
+            push_image(image, log)
         elif kind_cluster and local_image_id(image):
             # A pinned image the local daemon has (lookout:examples-dev from
             # kind/up --build, say) may exist nowhere else: load it, as kode-up does.

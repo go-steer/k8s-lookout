@@ -14,7 +14,8 @@
 # limitations under the License.
 
 # down — delete everything ./up and ./grant-iam created: the cluster, the
-# arm principal's project role bindings, and the kubeconfig. Safe to re-run.
+# sentinel's Artifact Registry repo, the arm principal's project role
+# bindings, and the kubeconfig. Safe to re-run.
 
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -24,6 +25,9 @@ log() { printf '%s down: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 
 log "deleting cluster $CLUSTER"
 gcloud container clusters delete "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --quiet 2>&1 | tail -1
+
+log "deleting Artifact Registry repo $AR_REPO"
+gcloud artifacts repositories delete "$AR_REPO" --location "$REGION" --project "$PROJECT" --quiet 2>&1 | tail -1
 
 log "removing the arm principal's project role bindings"
 member="$(principal)"
