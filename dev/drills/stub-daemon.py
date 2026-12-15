@@ -34,6 +34,7 @@ to provide.
 """
 
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -45,7 +46,9 @@ counter = 0
 # back 400 — NOT 413 — so it is permanent, non-retryable, and costs the
 # whole inject; lookout's inject.MaxInjectBytes mirrors this value and
 # the dispatcher fits payloads under it before POSTing.
-INJECT_MAX_BYTES = 8 * 1024
+# STUB_INJECT_MAX_BYTES overrides it, to stand in for a daemon with a
+# larger attach.max_inject_bytes (core-agent v3.3.0+: 64 KiB default).
+INJECT_MAX_BYTES = int(os.environ.get("STUB_INJECT_MAX_BYTES") or 8 * 1024)
 
 
 class Handler(BaseHTTPRequestHandler):

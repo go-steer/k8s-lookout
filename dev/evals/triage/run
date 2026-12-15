@@ -147,9 +147,13 @@ class Runner:
             events = cluster.stub_events()
             ss = watch.sessions(events, fault, noise, t_inject)
             hit = watch.first_fault(ss)
-            if hit or dt.datetime.now(dt.timezone.utc) >= deadline:
+            # detect stops at the first session on the fault; incident waits
+            # for a critical one (the page an agent would take) or the window.
+            done = watch.critical_fault(ss) if self.args.watch == "incident" else hit
+            if done or dt.datetime.now(dt.timezone.utc) >= deadline:
                 break
             time.sleep(20)
+        chosen = watch.chosen_fault(ss)
         row = watch.record(case.name, ss, t_inject, t_verified, fault, noise, self.args.watch_window)
         (cdir / "watch.json").write_text(json.dumps(row, indent=2) + "\n")
         (cdir / "stub.log").write_text("".join(
@@ -157,11 +161,13 @@ class Runner:
             f"{json.dumps(e['payload']) if e['payload'] else ''}\n" for e in events if e["time"] >= t_inject))
         with self.lock, open(self.out / "watch.jsonl", "a") as f:
             f.write(json.dumps(row) + "\n")
-        o = row["opener"]
+        o, c = row["opener"], row["chosen"]
         log(f"  {'detected' if hit else 'NOT detected'}"
             + (f" after {row['detect_after_s']}s: {o['kind']} {o['object']} ({o['severity']})" if hit else "")
+            + (f"; chosen {c['kind']} {c['object']} ({c['severity']}) at {row['chosen_after_s']}s, "
+               f"enrichment {c['enrichment_bytes']} B" if chosen and chosen is not hit else "")
             + f"; sessions fault/noise/baseline = {row['sessions']}")
-        return hit.opener if hit else None
+        return chosen.opener if chosen else None
 
     def run_case(self, case, cluster: Cluster, arms: list[str], fixtures: dict) -> None:
         cdir = self.out / "cases" / case.name
@@ -298,6 +304,7 @@ def cmd_run(args) -> int:
     # The gke-mcp arm's workload identity reads through the reader's RBAC.
     cluster = Cluster(lookout_bin, scratch / "examples-state", gke=target if want_gke else None)
     cluster.sentinel_profile = "" if args.sentinel_profile == "drill" else args.sentinel_profile
+    cluster.inject_cap = args.inject_cap
     kode = None
     try:
         ctx = cluster.guard()
@@ -324,6 +331,7 @@ def cmd_run(args) -> int:
         "harness_version": "; ".join(f"{n}: {h.version()}" for n, h in harnesses.items()),
         "case_set": args.case_set,
         "sentinel_profile": args.sentinel_profile, "watch": args.watch, "watch_window_s": args.watch_window,
+        "inject_cap": args.inject_cap,
         "model": args.model, "judge_model": args.judge_model, "arms": arms, "reps": args.reps,
         "max_run_usd": args.max_run_usd, "timeout_s": args.timeout,
         "cases": {c.name: c.sha256[:12] for c in cases}, "skills_sha": git("rev-parse", "--short=12", "HEAD:skills"),
@@ -568,6 +576,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "instead of the case's question (watch.jsonl, watch.md)")
     r.add_argument("--watch-window", type=int, default=600,
                    help="seconds past verify to wait for a session on the fault (--watch)")
+    r.add_argument("--inject-cap", type=int, default=0,
+                   help="bytes: the stub daemon's and the sentinel's inject ceiling (--inject-max-bytes, with "
+                        "--enrich-cap at 3/4 of it), standing in for a core-agent with a larger "
+                        "attach.max_inject_bytes; 0 keeps the shipped 8 KiB")
     r.add_argument("--reuse-sentinel", action="store_true",
                    help="do not restart lookout-watch before each case (faster; gates may miss rerouted incidents)")
     r.add_argument("--keep-scratch", action="store_true", help="keep agent workdirs and the reader kubeconfig")

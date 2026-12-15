@@ -260,7 +260,26 @@ namespace of the case's truth objects. Each case adds a row to
   - `baseline`: anything else
 
 The case directory keeps `watch.json` and the parsed `stub.log`, and the
-run writes `watch.md`, a table of all rows. In `incident` mode,
+run writes `watch.md`, a table of all rows.
+
+In `incident` mode the arms don't get the first session on the fault. They
+get the first *critical* one, and the runner waits for it up to the
+window. If none arrives, they get the first session after all. The first
+session is often a readiness blip from the fault's own rollout, while the
+critical signal that follows it is the page an on-call agent would pick
+up. Each row records both: `opener` is the first session and `chosen` is
+the one the arms got, with its payload and enrichment sizes.
+
+`--inject-cap BYTES` stands in for a core-agent that takes bigger injects
+(`attach.max_inject_bytes`; v3.3.0 defaults to 64 KiB). It raises three
+limits:
+
+- the stub daemon's cap;
+- the sentinel's `--inject-max-bytes`;
+- its `--enrich-cap`, set to 3/4 of BYTES.
+
+With the shipped 8 KiB ceiling the bundle is cut to 4 KiB, and its
+events, edges and blast-radius sections become overflow pointers. In `incident` mode,
 undetected cases are skipped as `not detected by the sentinel` in
 `meta.json`'s `fixtures`, so they count as misses rather than failed runs.
 
