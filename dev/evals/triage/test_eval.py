@@ -30,6 +30,7 @@ from unittest import mock
 
 import cluster
 import report
+import watch
 from arms import (ARMS, DEFAULT_ARMS, PROXIES_DIR, GkeTarget, clean_kode_env, gke_env, gke_foreign_targets,
                   gke_server_entry, mcp_args, mcp_command, parse_arm_spec, system_prompt)
 from cluster import (DEMO_NS, KODE_CONTROLLER_NS, KODE_NS, KODE_PROBE, KODE_PROBE_WANT, RELEASED_SENTINEL_IMAGE,
@@ -1107,6 +1108,78 @@ class SentinelImageTest(unittest.TestCase):
         self.assertEqual(c.sentinel_version(), "lookout v0.47.0-dev (commit 54d84a8e, built 2026-12-14T15:35:05Z)")
         c.log = ""
         self.assertEqual(c.sentinel_version(), "")
+
+
+def _inject(ts: str, sid: str, kind: str, payload: dict) -> str:
+    body = json.dumps({"message": json.dumps(payload)})
+    return f"{ts} INJECT sid={sid} kind={kind} token=tok body={body}"
+
+
+class WatchTest(unittest.TestCase):
+    T0 = "2026-12-15T10:00:00Z"
+
+    def lines(self) -> list[str]:
+        return [
+            "2026-12-15T09:59:00.5Z SESSION-CREATE sid=old caller=x token=tok",
+            _inject("2026-12-15T09:59:01.123456789Z", "old", "k8s-event", {"namespace": "lookout-demo"}),
+            "2026-12-15T10:01:00Z SESSION-CREATE sid=a caller=x token=tok",
+            _inject("2026-12-15T10:01:00.000000001Z", "a", "k8s-event",
+                    {"kind": "workload.crashloop", "namespace": "decoy", "kind_of_object": "Pod", "name": "p",
+                     "severity": "warning", "message": "crash"}),
+            _inject("2026-12-15T10:03:00Z", "a", "k8s-event-followup", {"namespace": "shop"}),
+            _inject("2026-12-15T10:04:30Z", "b", "k8s-event",
+                    {"kind": "storm.open", "namespace": "", "severity": "critical", "enrichment": {"x": 1},
+                     "context": {"members": ["shop/api-1"]}}),
+            "not a stub line",
+            "2026-12-15T10:05:00Z stub-daemon listening on :7777",
+        ]
+
+    def test_parse(self):
+        evs = [e for e in map(watch.parse_stub_line, self.lines()) if e]
+        self.assertEqual([e["verb"] for e in evs], ["SESSION-CREATE", "INJECT", "SESSION-CREATE", "INJECT",
+                                                    "INJECT", "INJECT"])
+        self.assertEqual(evs[1]["payload"], {"namespace": "lookout-demo"})
+        self.assertEqual(evs[1]["time"].microsecond, 123456)
+        self.assertEqual(evs[3]["kind"], "k8s-event")
+
+    def test_namespaces_of(self):
+        self.assertEqual(watch.namespaces_of(["Deployment/shop/api", "Node/n1", "ConfigMap/cfg/x"]), {"shop", "cfg"})
+
+    def test_sessions_classify_and_record(self):
+        evs = [e for e in map(watch.parse_stub_line, self.lines()) if e]
+        t0 = watch.parse_time(self.T0)
+        ss = watch.sessions(evs, {"shop"}, {"decoy"}, t0)
+        self.assertEqual([(s.sid, s.cls, s.followups) for s in ss], [("a", "noise", 1), ("b", "fault", 0)])
+        self.assertEqual(ss[0].followup_classes, {"fault"})
+        row = watch.record("c", ss, t0, watch.parse_time("2026-12-15T10:02:00Z"), {"shop"}, {"decoy"}, 600)
+        self.assertTrue(row["detected"])
+        self.assertEqual(row["detect_after_s"], 270.0)
+        self.assertEqual(row["detect_after_verify_s"], 150.0)
+        self.assertEqual(row["opener"]["kind"], "storm.open")
+        self.assertTrue(row["opener"]["enriched"])
+        self.assertEqual(row["sessions"], {"fault": 1, "noise": 1, "baseline": 0})
+        self.assertEqual(row["fault_in_followup_of"], {})
+        self.assertIn("| c | yes | 4.5m | 2.5m | storm.open", watch.report_md([row]))
+
+    def test_fault_only_in_followup(self):
+        evs = [e for e in map(watch.parse_stub_line, self.lines()[:5]) if e]
+        t0 = watch.parse_time(self.T0)
+        ss = watch.sessions(evs, {"shop"}, {"decoy"}, t0)
+        row = watch.record("c", ss, t0, None, {"shop"}, {"decoy"}, 600)
+        self.assertFalse(row["detected"])
+        self.assertEqual(row["fault_in_followup_of"]["object"], "Pod/decoy/p")
+        self.assertIn("| c | in followup |", watch.report_md([row]))
+
+    def test_classify_word_boundary(self):
+        self.assertEqual(watch.classify({"namespace": "", "message": "shopping/x"}, {"shop"}, set()), "baseline")
+        self.assertEqual(watch.classify({"namespace": "other"}, {"shop"}, set()), "baseline")
+        self.assertEqual(watch.classify(None, {"shop"}, set()), "baseline")
+
+    def test_profile_env(self):
+        c = cluster.Cluster(Path("lookout"), Path("/nonexistent"))
+        self.assertNotIn("SENTINEL_PROFILE", c._script_env())
+        c.sentinel_profile = "production"
+        self.assertEqual(c._script_env()["SENTINEL_PROFILE"], "production")
 
 
 if __name__ == "__main__":

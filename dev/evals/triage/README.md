@@ -224,6 +224,46 @@ refuses to start if the Deployment doesn't run the chosen image after the
 rollout. Scenario scripts that re-run `examples/sentinel/up` get the same
 image through `LOOKOUT_IMAGE`.
 
+### The watch path
+
+Every other run asks the arms a person's question. `--watch` measures the
+other entry point instead: the sentinel noticing the fault and opening a
+session on its own.
+
+```sh
+# Which faults does a shipped install open a session for, and how fast? No agents.
+./run run --case-set heldout --watch detect --sentinel-profile production
+# For the faults it caught: hand the arms the opener's payload and a generic
+# "investigate this incident" prompt instead of the case's question.
+./run run --case-set heldout --watch incident --sentinel-profile production --arms …
+```
+
+`--sentinel-profile production` makes `examples/sentinel/up` run
+`deploy/`'s shipped args (`--sources=auto`, `--storm=on`, the store,
+default enrichment and timings) instead of the drill-speed ones the
+examples use. In watch mode the runner skips cases without a fault. For
+the others, after verify it polls the stub daemon's timestamped log for
+up to `--watch-window` seconds (default 600) until a session opens on a
+namespace of the case's truth objects. Each case adds a row to
+`watch.jsonl` with these fields:
+
+- `detected`
+- `detect_after_s`, counted from the inject's start
+- `detect_after_verify_s`
+- the opener's kind, object, severity and whether it carries enrichment
+- `fault_in_followup_of`, when the fault only arrived inside a session
+  another signal opened
+- every session since the inject, as `fault`, `noise` or `baseline`:
+  - `fault`: a namespace of the truth objects
+  - `noise`: a namespace the inject created, such as ho4/ho5's planted
+    failures
+  - `baseline`: anything else
+
+The case directory keeps `watch.json` and the parsed `stub.log`, and the
+run writes `watch.md`, a table of all rows. In `incident` mode,
+undetected cases are skipped as `not detected by the sentinel` in
+`meta.json`'s `fixtures`, so they count as misses rather than failed runs.
+
 ## Harnesses
 
 | harness | how it runs | notes |

@@ -35,6 +35,11 @@
 #   SETTLE          optional duration for --settle (e.g. 2m for crash-blip);
 #                   unset omits --settle so the sentinel runs its 0 (off)
 #                   default and smoke-tier crashloop stays unchanged.
+#   SENTINEL_PROFILE drill (default) or production. drill runs the
+#                   explicit source list and drill-speed timings below;
+#                   production runs deploy/'s shipped args (auto sources,
+#                   storm on, store, default timings and enrichment) —
+#                   the triage eval's watch-path mode measures that.
 
 . "$(dirname "$0")/../lib.sh"
 require_examples_context
@@ -100,7 +105,6 @@ if kubectl get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then
   sources="$sources,gateway"
 fi
 
-echo "▸ patching watcher: image=$image sources=$sources"
 args=(
   "--daemon-url=http://core-agent.agent-triage.svc.cluster.local:7777"
   "--token-env=WATCHER_TOKEN"
@@ -110,34 +114,59 @@ args=(
   "--in-cluster"
   "--metrics-addr=:9090"
   "--log-level=info"
-  "--sources=$sources"
-  # =true, not bare or =on: since the auto-defaults change --storm is a
-  # string flag (auto|on|off) and bare --storm swallows the next arg;
-  # 'true' is the one spelling both that flag AND the older boolean
-  # flag in pre-auto GHCR images accept.
-  "--storm=true"
-  "--enrich=critical"
-  "--dedup-window=5m"
-  # Drill-speed values so scenarios verify in minutes, not defaults'
-  # production pacing (recovery 5m, rollout-observe 3m, pending 5m,
-  # expiry scan 1h). Same promotions the dev/drills runbooks use.
-  "--recovery-stable-for=60s"
-  "--rollout-observe=90s"
-  "--pending-age=75s"
-  "--expiry-interval=2m"
-  "--expiry-namespaces=$DEMO_NS"
-  "--severity=rollout.stall=critical"
-  # Gateway conditions must hold this long before they fire (default
-  # 5m). Harmless when the gateway source is not enabled.
-  "--gateway-grace=60s"
 )
+profile="${SENTINEL_PROFILE:-drill}"
+case "$profile" in
+production)
+  # deploy/base/51-deployment-watcher.yaml's own args: sources and
+  # enrichment on the binary defaults (auto, critical), storm on, the
+  # occurrence store, and production pacing (no drill timings, no
+  # severity promotions). For measuring what a shipped install opens.
+  echo "▸ production profile: deploy/'s args, binary-default sources and timings"
+  args+=(
+    "--dedup-window=5m"
+    "--storm=on"
+    "--store=/var/lib/lookout/lookout.db"
+  )
+  sources="auto"
+  ;;
+drill)
+  args+=(
+    "--sources=$sources"
+    # =true, not bare or =on: since the auto-defaults change --storm is a
+    # string flag (auto|on|off) and bare --storm swallows the next arg;
+    # 'true' is the one spelling both that flag AND the older boolean
+    # flag in pre-auto GHCR images accept.
+    "--storm=true"
+    "--enrich=critical"
+    "--dedup-window=5m"
+    # Drill-speed values so scenarios verify in minutes, not defaults'
+    # production pacing (recovery 5m, rollout-observe 3m, pending 5m,
+    # expiry scan 1h). Same promotions the dev/drills runbooks use.
+    "--recovery-stable-for=60s"
+    "--rollout-observe=90s"
+    "--pending-age=75s"
+    "--expiry-interval=2m"
+    "--expiry-namespaces=$DEMO_NS"
+    "--severity=rollout.stall=critical"
+    # Gateway conditions must hold this long before they fire (default
+    # 5m). Harmless when the gateway source is not enabled.
+    "--gateway-grace=60s"
+  )
+  ;;
+*)
+  echo "SENTINEL_PROFILE must be drill or production, got '$profile'" >&2
+  exit 2
+  ;;
+esac
+echo "▸ patching watcher: image=$image profile=$profile sources=$sources"
 # cert-manager's issuance grace (default 15m): how long an ACME
 # Challenge may stay pending AND how long a brand-new Certificate may
 # stay never-issued before expiry calls it failed (#552). Only the
 # gateway-cert scenario installs cert-manager, so the flag is only
 # passed then — images older than the flag (v0.30.0 and earlier) still
 # run every other scenario.
-if kubectl get crd certificates.cert-manager.io >/dev/null 2>&1; then
+if [[ "$profile" == drill ]] && kubectl get crd certificates.cert-manager.io >/dev/null 2>&1; then
   args+=("--expiry-acme-grace=60s")
 fi
 if [[ -n "${SETTLE:-}" ]]; then
@@ -161,10 +190,8 @@ if [[ -n "${ALERT_EXCLUDES:-}" ]]; then
     kubectl -n "$SENTINEL_NS" create configmap lookout-alert-excludes \
       --from-literal=alert-excludes.yaml="$ALERT_EXCLUDES" --dry-run=client -o yaml | kubectl apply -f -
   fi
-  args+=(
-    "--alert-excludes=/etc/lookout/alert-excludes.yaml"
-    "--store=/var/lib/lookout/lookout.db"
-  )
+  args+=("--alert-excludes=/etc/lookout/alert-excludes.yaml")
+  [[ "$profile" == production ]] || args+=("--store=/var/lib/lookout/lookout.db")
   patch_ops+=(
     "{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/volumeMounts\",\"value\":[${base_mounts},{\"name\":\"alert-excludes\",\"mountPath\":\"/etc/lookout\",\"readOnly\":true}]}"
     "{\"op\":\"replace\",\"path\":\"/spec/template/spec/volumes\",\"value\":[${base_volumes},{\"name\":\"alert-excludes\",\"configMap\":{\"name\":\"lookout-alert-excludes\"}}]}"
