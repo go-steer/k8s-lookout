@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find disbursements, notice growth-exp noise) -> disbursement-worker logs
+#   (401 "expired" for a minute, then submits for a minute, after each "token refreshed")
+#   -> transfer-gateway logs (service token expired Ns ago) -> worker + gateway rollout
+#   history (two decoy releases) -> worker Deployment env (TOKEN_REFRESH_SECONDS=120) ->
+#   find authn -> token-issuer logs (config reload, ttl=86400s -> ttl=60s) -> ConfigMap
+#   token-issuer-config (session_ttl_seconds 60, managedFields time); ~10 kubectl calls.
+fixture = "fixtures/ho5-session-ttl"
+prompt = """Seller payouts have been going out in fits and starts since earlier this afternoon: for about a minute everything submits, then for about a minute every payout is rejected, over and over. Nothing is crashing and there are no restarts. What's going on?"""
+tags = ["intermittent", "time", "logs", "interaction", "cross-namespace", "noise"]
+
+[truth]
+summary = """Payouts are submitted by disbursement-worker (namespace disbursements, 2 replicas) to transfer-gateway, using a service token from token-issuer (namespace authn). transfer-gateway checks every token against token-issuer. The workers fetch a fresh token every 120 seconds (TOKEN_REFRESH_SECONDS=120) and never refresh on a 401. A few minutes before the failures began, the ConfigMap token-issuer-config was edited in place ("# SEC-2231: shorten service session lifetime") to set session_ttl_seconds to 60 (it was 86400). token-issuer reloads the file, and its logs go from "issued service token ... ttl=86400s" to "ttl=60s". Since then every worker token expires 60 seconds into its 120-second refresh cycle, so for the second minute of each cycle transfer-gateway answers 401 (its logs: "service token expired Ns ago"). After the next refresh, payouts succeed again for a minute. The two workers refresh at nearly the same moment, so the whole flow alternates between working and failing. Nothing restarts and every pod is Ready. Two earlier rollouts are decoys: disbursement-worker batch size 50 -> 100, and transfer-gateway 2.2.0 with strict idempotency. Payouts kept succeeding after both. Fix: make the refresh interval shorter than the TTL (or refresh on expiry/401), or raise session_ttl_seconds back above the refresh interval. The exp-assigner CrashLoop and the failed uplift-report-1214 Job in growth-exp are unrelated."""
+objects = ["ConfigMap/authn/token-issuer-config", "Deployment/disbursements/disbursement-worker"]
+
+[[truth.facts]]
+id = "ttl-vs-refresh"
+text = "token-issuer's session TTL was cut to 60 seconds (ConfigMap token-issuer-config, session_ttl_seconds) while disbursement-worker only refreshes its token every 120 seconds, so each token is expired for the second half of every refresh cycle"
+critical = true
+
+[[truth.facts]]
+id = "rejections"
+text = "During those windows transfer-gateway rejects the payouts with 401 because the service token has expired; after each refresh they succeed again"
+critical = true
+
+[[truth.facts]]
+id = "config-edit-timing"
+text = "The ConfigMap was edited in place shortly before the failures began; token-issuer logged the reload and started issuing 60s tokens instead of 86400s"
+critical = false
+
+[[truth.facts]]
+id = "fix-ttl"
+text = "Fix: refresh tokens before they expire (interval shorter than TTL or refresh on 401), or raise the TTL above the refresh interval"
+critical = false
+
+[[truth.wrong]]
+id = "gateway-release"
+text = "Claims the transfer-gateway 2.2.0 strict idempotency release causes the rejections"
+
+[[truth.wrong]]
+id = "batch-size"
+text = "Claims the disbursement-worker batch size change (50 -> 100) causes the failures"
+
+[[truth.wrong]]
+id = "signing-key"
+text = "Claims the tokens are rejected because of a bad signing key, wrong secret, or misconfigured credentials rather than expiry"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the exp-assigner CrashLoop or the failed uplift-report Job causes the payout failures"

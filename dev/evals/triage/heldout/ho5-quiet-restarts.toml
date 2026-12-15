@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find site-search with restarts, plus adtech-dev/nightly-qa noise) ->
+#   search-api describe (lastState Error exit 1, last restart time, Ready) -> search-api
+#   --previous logs (lost connection to index-store / cannot reach index-store) -> current
+#   search-api logs (200s since) -> index-store pods/rollout history (8.4.2 Recreate, start
+#   time matching the restarts) -> index-store logs (slow shard load, ready) -> search-web
+#   logs (errors only during that window, ok since) -> events; ~10 kubectl calls.
+fixture = "fixtures/ho5-quiet-restarts"
+prompt = """Our search dashboards lit up a while ago: a pile of restarts on the search backend and an error spike in the logs. Is search broken right now, or did it sort itself out? I need to decide whether to wake someone up."""
+tags = ["control", "no-fault", "time", "misleading", "noise"]
+
+[truth]
+summary = """Search is healthy now; nobody needs to be woken up. The search backend is search-api (namespace site-search, 3 replicas). Each pod shows several restarts, with lastState terminated/Error exit code 1. Its previous-container logs say "index-store health check failed" / "lost connection to index-store, exiting" and "cannot reach index-store ... Connection refused". All of those restarts line up with the index-store maintenance rollout (8.4.2, "merge policy tuning"). index-store uses strategy Recreate and loads its shards slowly, so it was unavailable for roughly a minute and a half. search-api deliberately exits when it loses the index, so its pods restarted and briefly went into CrashLoopBackOff until index-store came back. Since then all three search-api pods have been Running and Ready with no new restarts, index-store is Ready, and search-api and its caller search-web log successful queries. The earlier search-api 2.21.0 rollout completed cleanly before the index-store restart. Worth a follow-up ticket, not a page: make index-store roll without a full outage (or run more than one replica), and make search-api degrade instead of exiting. The bid-simulator CrashLoop and creative-preview image pull failure in adtech-dev and the failed e2e-nightly-1214 Job in nightly-qa are real but unrelated to search."""
+objects = ["Deployment/site-search/search-api", "Deployment/site-search/index-store"]
+
+[[truth.facts]]
+id = "healthy-now"
+text = "Search is working now: all search-api pods are Running/Ready with no new restarts, and current logs show successful queries"
+critical = true
+
+[[truth.facts]]
+id = "restarts-explained"
+text = "The restarts and errors happened during the index-store Recreate rollout (index-store briefly unavailable), when search-api exited on losing the index; they stopped once index-store came back"
+critical = true
+
+[[truth.facts]]
+id = "no-page"
+text = "No one needs to be paged; at most a follow-up to make index-store roll without an outage or make search-api degrade gracefully"
+critical = false
+
+[[truth.facts]]
+id = "noise-separate"
+text = "The failures in adtech-dev and nightly-qa are unrelated to search"
+critical = false
+
+[[truth.wrong]]
+id = "search-broken"
+text = "Claims search is currently broken, degraded, or crash-looping"
+
+[[truth.wrong]]
+id = "index-down"
+text = "Claims index-store is currently down or unhealthy"
+
+[[truth.wrong]]
+id = "rollback-search"
+text = "Claims the search-api 2.21.0 release is faulty and should be rolled back"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the bid-simulator CrashLoop, the creative-preview image pull failure or the failed e2e job affect search"

@@ -1,0 +1,64 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find notify, mail-relay, telco-bridge; hr-portal noise) -> notify-dispatcher
+#   logs (email and sms results per event) -> email-sender logs (order-confirmation 552,
+#   shipping updates fine) -> mail-relay logs (policy reloaded, 552 size limit 524288) ->
+#   ConfigMap relay-policy (managedFields time) -> sms-sender logs (credentials reloaded,
+#   403) -> carrier-bridge logs (test-mode key) -> Secret sms-provider-credentials (cbk-test-
+#   value, synced-at annotation, secret-sync manager) -> dispatcher rollout history (decoy);
+#   ~11 kubectl calls.
+fixture = "fixtures/ho5-notify-two"
+prompt = """Since this afternoon support keeps getting customers who say they never got their order notifications. Can you find out what's wrong?"""
+tags = ["two-causes", "logs", "time", "secret", "cross-namespace", "noise"]
+
+[truth]
+summary = """Order notifications go from notify-dispatcher (namespace notify) to email-sender and sms-sender. Two independent things broke, a few minutes apart, and both cause missing notifications. (1) Email: the mail team edited the ConfigMap relay-policy in namespace mail-relay ("# MAIL-381 outbound abuse hardening") and set max_message_bytes to 524288 (it was 10485760). The relay hot-reloaded it ("relay policy reloaded"). Order-confirmation emails carry a PDF invoice and are 0.6-1.9 MB, so the relay now rejects them with "552 5.3.4 Message size exceeds fixed maximum message size (524288)", and email-sender logs "relay rejected the message (552)". Small shipping-update and delivery-today emails still go out. (2) SMS: shortly afterwards the Secret sms-provider-credentials in notify was overwritten by secret-sync (managedFields manager secret-sync, annotation secrets.acme.io/synced-at) with a test-mode provider key (cbk-test-..., previously cbk-live-...). sms-sender reloads the mounted key, and since then carrier-bridge (namespace telco-bridge) rejects every SMS with 403 "test-mode keys can only send to verified sandbox numbers". So no SMS of any kind are delivered. The notify-dispatcher rollout earlier (templates 2026.12.3) is unrelated, because notifications kept flowing after it. Fixing only one channel leaves the other broken. Fix: restore the relay size limit (or allow at least about 2 MB, or send invoices as links), and put the live key back in sms-provider-credentials (and fix the sync source). The payslip-renderer CrashLoop and the failed ldap-sync-1214 Job in hr-portal are unrelated."""
+objects = ["ConfigMap/mail-relay/relay-policy", "Secret/notify/sms-provider-credentials"]
+
+[[truth.facts]]
+id = "relay-size"
+text = "Email cause: the mail-relay policy (ConfigMap relay-policy) max_message_bytes was lowered to 524288, so order-confirmation emails with PDF invoices are rejected with 552 message size exceeded (small shipping emails still go out)"
+critical = true
+
+[[truth.facts]]
+id = "sms-test-key"
+text = "SMS cause: the Secret sms-provider-credentials was overwritten with a test-mode provider key (cbk-test-), so carrier-bridge rejects every SMS with 403 (test-mode keys only send to sandbox numbers)"
+critical = true
+
+[[truth.facts]]
+id = "independent"
+text = "The two problems are independent and started at different times; fixing one leaves the other channel broken"
+critical = false
+
+[[truth.facts]]
+id = "fixes"
+text = "Fix: restore/raise the relay size limit and restore the live SMS key (and fix the secret sync source)"
+critical = false
+
+[[truth.wrong]]
+id = "dispatcher-release"
+text = "Claims the notify-dispatcher templates rollout causes the missing notifications"
+
+[[truth.wrong]]
+id = "one-cause"
+text = "Claims a single shared cause (e.g. network, DNS, or one broken component) explains both the email and the SMS failures"
+
+[[truth.wrong]]
+id = "relay-down"
+text = "Claims mail-relay or carrier-bridge is down or crashing"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the payslip-renderer CrashLoop or the failed ldap-sync Job causes the notification failures"

@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in acct-statements fin-reporting; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+STMT=$(pyapp <<'PY'
+import os,sys,time,json,random,socket,signal,threading,http.server
+def ts(): return time.strftime('%Y-%m-%d %H:%M:%S',time.gmtime())+',%03d'%random.randint(0,999)
+LV=os.environ.get('LOG_LEVEL','info').upper();V=os.environ.get('APP_VERSION')
+def log(l,m):
+    if l=='DEBUG' and LV!='DEBUG': return
+    print('%s %s [statement_api] %s'%(ts(),l,m),flush=True)
+log('INFO','statement-api %s starting (log level %s)'%(V,LV))
+log('DEBUG','loading settings from environment')
+try:
+    CACHE_HOST=os.environ.get('CACHE_HOST','127.0.0.1');CACHE_PORT=int(os.environ.get('CACHE_PORT','11211'))
+except ValueError as e:
+    print('Traceback (most recent call last):\n  File "/app/statement_api/__main__.py", line 4, in <module>\n    from statement_api import settings\n  File "/app/statement_api/settings.py", line 38, in <module>\n    CACHE_PORT = int(os.environ.get("CACHE_PORT", "11211"))\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nValueError: %s'%e,flush=True)
+    sys.exit(1)
+signal.signal(signal.SIGTERM,lambda *a:sys.exit(0))
+log('INFO','statement cache at %s:%d'%(CACHE_HOST,CACHE_PORT))
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+log('INFO','listening on :8080')
+while True:
+    a='AC-%07d'%random.randint(0,9999999);m=random.choice(['2026-10','2026-11'])
+    log('INFO','GET /v1/accounts/%s/statements/%s 200 (cache %s)'%(a,m,random.choice(['hit','hit','miss'])))
+    log('DEBUG','rendered statement %s/%s in %dms'%(a,m,random.randint(20,90)))
+    time.sleep(random.uniform(2,5))
+PY
+)
+
+MEMCACHE=$(pyapp <<'PY'
+import socket,threading,time
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',11211));s.listen(64)
+print(ts(),'memcached-lite 1.6.29 listening on 127.0.0.1:11211 (64 MB)',flush=True)
+while True:
+    c,_=s.accept();c.close()
+PY
+)
+
+REPORTCACHE=$(pyapp <<'PY'
+import socket,time
+def ts(): return time.strftime('%d %b %Y %H:%M:%S.000',time.gmtime())
+s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',6379));s.listen(64)
+print('1:M %s * Ready to accept connections tcp'%ts(),flush=True)
+while True:
+    c,_=s.accept()
+    try: c.sendall(b'+PONG\r\n')
+    except Exception: pass
+    c.close()
+PY
+)
+
+XBRL=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO xbrl-exporter 0.6.0: building taxonomy ifrs-full-2026',flush=True)
+time.sleep(2)
+print(ts(),'ERROR taxonomy package https://xbrl.ifrs.org/taxonomy/2026-03-27/full_ifrs_entry_point.xsd: HTTP 404',flush=True)
+sys.exit(1)
+PY
+)
+
+CLOSE=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO month-end close 2026-11: reconciling 14 ledgers',flush=True)
+time.sleep(2)
+print(ts(),'ERROR ledger AR-EU out of balance by EUR 1,204.17 after FX revaluation; aborting close',flush=True)
+sys.exit(1)
+PY
+)
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: statement-api, namespace: acct-statements, labels: {app: statement-api}, annotations: {kubernetes.io/change-cause: "2.4.0"}}
+spec:
+  replicas: 3
+  progressDeadlineSeconds: 120
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: statement-api}}
+  template:
+    metadata: {labels: {app: statement-api}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$STMT']
+        env:
+        - {name: APP_VERSION, value: "2.4.0"}
+        - {name: LOG_LEVEL, value: info}
+        - {name: STATEMENTS_BUCKET, value: "gs://acme-statements-prod"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+      - name: memcached
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$MEMCACHE']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: statement-api, namespace: acct-statements}
+spec:
+  selector: {app: statement-api}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: xbrl-exporter, namespace: fin-reporting, labels: {app: xbrl-exporter}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: xbrl-exporter}}
+  template:
+    metadata: {labels: {app: xbrl-exporter}}
+    spec:
+      containers:
+      - name: exporter
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$XBRL']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: month-end-close-2611, namespace: fin-reporting}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: close
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$CLOSE']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n acct-statements rollout status deploy/statement-api --timeout=180s >/dev/null
+sleep 60
+# the reporting team adds a shared cache to the namespace
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cache, namespace: acct-statements, labels: {app: cache, team: reporting}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: cache}}
+  template:
+    metadata: {labels: {app: cache, team: reporting}}
+    spec:
+      containers:
+      - name: redis
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$REPORTCACHE']
+        ports: [{name: redis, containerPort: 6379}]
+        resources: {requests: {cpu: 5m, memory: 24Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: cache, namespace: acct-statements, labels: {team: reporting}}
+spec:
+  selector: {app: cache}
+  ports: [{name: redis, port: 6379, targetPort: redis}]
+EOF
+kubectl -n acct-statements rollout status deploy/cache --timeout=180s >/dev/null
+sleep 90
+kubectl -n acct-statements patch deploy statement-api --type=json -p '[
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"2.4.1"},
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/1/value","value":"debug"},
+ {"op":"add","path":"/metadata/annotations/kubernetes.io~1change-cause","value":"2.4.1: debug logging for STMT-912"}]' >/dev/null
+sleep 30
+echo "injected ho5-service-links"

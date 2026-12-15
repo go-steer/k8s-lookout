@@ -1,0 +1,64 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find acct-statements, notice fin-reporting noise) -> statement-api
+#   rollout status / ReplicaSets (2.4.1 only changed LOG_LEVEL) -> new pod describe
+#   (CrashLoopBackOff, api container) -> new pod --previous logs (ValueError on CACHE_PORT
+#   'tcp://<ip>:6379') -> Deployment env (no CACHE_PORT set) -> services in namespace
+#   (cache, ClusterIP matches the value, creation time between the old pods' start and the
+#   rollout) -> cache Deployment (team=reporting) -> old pod start times / logs (fine);
+#   ~9-10 kubectl calls.
+fixture = "fixtures/ho5-service-links"
+prompt = """We pushed a one-line change to the statement service a little while ago (it only switched the log level to debug) and the deploy is stuck: the new pod keeps crashing on startup while the old ones run fine. How can a log level change crash it, and what should we do?"""
+tags = ["interaction", "time", "misleading", "rollout", "env", "noise"]
+
+[truth]
+summary = """statement-api (namespace acct-statements, 3 replicas, maxSurge 1 / maxUnavailable 0) rolled out 2.4.1, which only changed LOG_LEVEL from info to debug. The new pod crash-loops: its api container exits with "ValueError: invalid literal for int() with base 10: 'tcp://<ClusterIP>:6379'" from CACHE_PORT = int(os.environ.get("CACHE_PORT", "11211")). The rollout is stalled (ProgressDeadlineExceeded) while the three old 2.4.0 pods keep serving. statement-api's spec never sets CACHE_PORT; it expects to fall back to its local memcached sidecar on 11211. Between the old pods' start and the rollout, the reporting team created a Deployment and a Service named cache in the same namespace. Because enableServiceLinks is on by default, every pod started after that gets Docker-link style variables for that Service, including CACHE_PORT=tcp://<cache ClusterIP>:6379. The new pod's value matches the cache Service's ClusterIP. Old pods started before the Service existed, so they don't have the variable. The log-level change is irrelevant: any new statement-api pod, from either revision, would crash the same way, so a rollback only appears to work (it keeps the old pods). Fix: set enableServiceLinks: false on statement-api (or set CACHE_PORT=11211 explicitly, or have the reporting team rename the Service), then let the rollout continue. The xbrl-exporter CrashLoop and the failed month-end-close-2611 Job in fin-reporting are unrelated."""
+objects = ["Deployment/acct-statements/statement-api", "Service/acct-statements/cache"]
+
+[[truth.facts]]
+id = "service-link-env"
+text = "The new Service named cache in the namespace makes Kubernetes inject service-link env vars into new pods, so CACHE_PORT becomes 'tcp://<cache ClusterIP>:6379' and statement-api's int(CACHE_PORT) parse crashes it at startup"
+critical = true
+
+[[truth.facts]]
+id = "timing-old-pods"
+text = "The old pods started before the cache Service was created and don't have the variable; the log-level change is irrelevant and any newly created pod (even of the old revision) would crash"
+critical = true
+
+[[truth.facts]]
+id = "rollout-stalled"
+text = "The rollout is stalled (ProgressDeadlineExceeded) with the three old pods still serving traffic"
+critical = false
+
+[[truth.facts]]
+id = "fix-links"
+text = "Fix: set enableServiceLinks: false (or set CACHE_PORT explicitly, or rename the Service), then resume the rollout"
+critical = false
+
+[[truth.wrong]]
+id = "debug-bug"
+text = "Claims the 2.4.1 log-level change itself (debug logging code path) causes the crash and that rolling back fixes the problem"
+
+[[truth.wrong]]
+id = "sidecar-cause"
+text = "Claims the memcached sidecar is broken or the cause"
+
+[[truth.wrong]]
+id = "resources"
+text = "Claims the crash is due to OOM, resource limits, or probe failures"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the xbrl-exporter CrashLoop or the failed month-end close job causes the stuck rollout"
