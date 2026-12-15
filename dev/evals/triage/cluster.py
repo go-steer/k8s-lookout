@@ -27,6 +27,7 @@ from pathlib import Path
 
 from arms import GKE_KSA_NAMESPACE, GkeTarget, clean_kode_env, kode_env
 from cases import REPO_ROOT, Case
+from watch import parse_stub_line
 
 SENTINEL_NS = "agent-triage"
 DEMO_NS = "lookout-demo"
@@ -435,6 +436,7 @@ class Cluster:
         self.state_dir = state_dir
         self.gke = gke  # the gke-mcp arm's workload identity; see reader_manifest
         self.sentinel_image = ""  # set by setup_sentinel; scenario scripts inherit it as LOOKOUT_IMAGE
+        self.sentinel_profile = ""  # "production": examples/sentinel/up runs deploy/'s args, not drill timings
 
     def kubectl(self, *args: str, input: str | None = None, timeout: int = 120, check: bool = True) -> str:
         p = subprocess.run(["kubectl", *args], input=input, capture_output=True, text=True, timeout=timeout)
@@ -695,6 +697,8 @@ class Cluster:
             # A script that re-runs examples/sentinel/up keeps the run's
             # sentinel instead of swapping in sentinel/up's default.
             env["LOOKOUT_IMAGE"] = self.sentinel_image
+        if self.sentinel_profile:
+            env["SENTINEL_PROFILE"] = self.sentinel_profile
         return env
 
     def run_script(self, case: Case, step: str, log: Path, timeout: int) -> bool:
@@ -714,6 +718,15 @@ class Cluster:
     def stub_lines(self) -> list[str]:
         out = self.kubectl("-n", SENTINEL_NS, "logs", "deploy/stub-daemon", "--tail=-1", check=False)
         return out.splitlines()
+
+    def stub_events(self) -> list[dict]:
+        """Every stub-daemon line, parsed, with the time it was logged."""
+        out = self.kubectl("-n", SENTINEL_NS, "logs", "deploy/stub-daemon", "--tail=-1", "--timestamps",
+                           check=False)
+        return [e for e in map(parse_stub_line, out.splitlines()) if e]
+
+    def namespaces(self) -> set[str]:
+        return set(self.kubectl("get", "ns", "-o", "jsonpath={.items[*].metadata.name}", check=False).split())
 
     def incident_payload(self, since: int, patterns: tuple[str, ...]) -> dict | str | None:
         """First INJECT body after line `since` whose line matches every pattern."""

@@ -37,12 +37,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import report
+import watch
 from arms import ARMS, DEFAULT_ARMS, GkeTarget, parse_arm_spec, system_prompt
 from cases import CASE_SETS, HERE, REPO_ROOT, CaseError, load_every, load_set, select
 from cluster import (AGENT_SANDBOX_URL, KODE_CONTROLLER_NS, KODE_NS, KODE_SANDBOX_IMAGE, READER, READER_NS, Cluster,
@@ -131,6 +133,36 @@ class Runner:
         log(f"  done  {run_id}: {verdict} · {res.turns} turns · {len(res.tool_calls)} calls · "
             f"${res.cost_usd:.3f} · {res.duration_s:.0f}s")
 
+    def watch_case(self, case, cluster: Cluster, cdir: Path, ns_before: set[str],
+                   t_inject: dt.datetime) -> dict | None:
+        """Wait up to --watch-window past verify for the sentinel to open a
+        session on the fault's namespaces; record every session it opened
+        since the inject in watch.jsonl. Returns the fault opener's payload."""
+        t_verified = dt.datetime.now(dt.timezone.utc)
+        fault = watch.namespaces_of(case.objects)
+        noise = cluster.namespaces() - ns_before - fault
+        deadline = t_verified + dt.timedelta(seconds=self.args.watch_window)
+        log(f"  watching for a sentinel session on {sorted(fault)} (up to {self.args.watch_window}s)")
+        while True:
+            events = cluster.stub_events()
+            ss = watch.sessions(events, fault, noise, t_inject)
+            hit = watch.first_fault(ss)
+            if hit or dt.datetime.now(dt.timezone.utc) >= deadline:
+                break
+            time.sleep(20)
+        row = watch.record(case.name, ss, t_inject, t_verified, fault, noise, self.args.watch_window)
+        (cdir / "watch.json").write_text(json.dumps(row, indent=2) + "\n")
+        (cdir / "stub.log").write_text("".join(
+            f"{e['time'].isoformat()} {e['verb']} sid={e['sid']} kind={e['kind']} "
+            f"{json.dumps(e['payload']) if e['payload'] else ''}\n" for e in events if e["time"] >= t_inject))
+        with self.lock, open(self.out / "watch.jsonl", "a") as f:
+            f.write(json.dumps(row) + "\n")
+        o = row["opener"]
+        log(f"  {'detected' if hit else 'NOT detected'}"
+            + (f" after {row['detect_after_s']}s: {o['kind']} {o['object']} ({o['severity']})" if hit else "")
+            + f"; sessions fault/noise/baseline = {row['sessions']}")
+        return hit.opener if hit else None
+
     def run_case(self, case, cluster: Cluster, arms: list[str], fixtures: dict) -> None:
         cdir = self.out / "cases" / case.name
         cdir.mkdir(parents=True, exist_ok=True)
@@ -149,6 +181,9 @@ class Runner:
                 return
         mark = len(cluster.stub_lines())
         injected = False
+        opener = None
+        ns_before = cluster.namespaces() if self.args.watch else set()
+        t_inject = dt.datetime.now(dt.timezone.utc)
         try:
             if case.has_fixture:
                 injected = True
@@ -159,6 +194,14 @@ class Runner:
                 if not cluster.run_script(case, "verify", flog, self.args.fixture_timeout):
                     fixtures[case.name] = "verify failed — fault never became observable (see fixture.log)"
                     return
+                if self.args.watch:
+                    opener = self.watch_case(case, cluster, cdir, ns_before, t_inject)
+                    if self.args.watch == "detect":
+                        fixtures[case.name] = "detected" if opener else "not detected"
+                        return
+                    if opener is None:
+                        fixtures[case.name] = "not detected by the sentinel"
+                        return
             elif not cluster.settle():
                 fixtures[case.name] = "baseline not settled"
                 return
@@ -170,7 +213,10 @@ class Runner:
                 fixtures[case.name] = f"reader identity not ready: {e}"
                 return
             question = case.prompt
-            if case.incident:
+            if self.args.watch == "incident":
+                (cdir / "incident.json").write_text(json.dumps(opener, indent=2) + "\n")
+                question = incident_prompt(opener, watch.WATCH_PROMPT)
+            elif case.incident:
                 payload = cluster.incident_payload(mark, case.incident_match)
                 if payload is None:
                     fixtures[case.name] = f"no sentinel INJECT matched {list(case.incident_match)}"
@@ -200,6 +246,11 @@ def cmd_run(args) -> int:
     if expected_context().startswith("kind-"):
         allow.add("kind")
     cases, skipped = select(all_cases, list(filter(None, args.cases.split(","))), allow)
+    if args.watch:
+        skipped += [(c, "no fault to watch for") for c in cases if not c.has_fixture]
+        cases = [c for c in cases if c.has_fixture]
+        if args.watch == "detect":
+            args.arms = ""
     arm_specs = [parse_arm_spec(s, args.harness) for s in filter(None, args.arms.split(","))]
     bad = [lbl for lbl, h, a, _ in arm_specs if a not in ARMS or h not in HARNESSES]
     if bad:
@@ -246,6 +297,7 @@ def cmd_run(args) -> int:
 
     # The gke-mcp arm's workload identity reads through the reader's RBAC.
     cluster = Cluster(lookout_bin, scratch / "examples-state", gke=target if want_gke else None)
+    cluster.sentinel_profile = "" if args.sentinel_profile == "drill" else args.sentinel_profile
     kode = None
     try:
         ctx = cluster.guard()
@@ -271,6 +323,7 @@ def cmd_run(args) -> int:
         "harness": ",".join(harnesses),
         "harness_version": "; ".join(f"{n}: {h.version()}" for n, h in harnesses.items()),
         "case_set": args.case_set,
+        "sentinel_profile": args.sentinel_profile, "watch": args.watch, "watch_window_s": args.watch_window,
         "model": args.model, "judge_model": args.judge_model, "arms": arms, "reps": args.reps,
         "max_run_usd": args.max_run_usd, "timeout_s": args.timeout,
         "cases": {c.name: c.sha256[:12] for c in cases}, "skills_sha": git("rev-parse", "--short=12", "HEAD:skills"),
@@ -300,6 +353,9 @@ def cmd_run(args) -> int:
         meta["finished"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         (out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
         s = report.write(out)
+        if (out / "watch.jsonl").exists():
+            rows = [json.loads(x) for x in (out / "watch.jsonl").read_text().splitlines() if x.strip()]
+            (out / "watch.md").write_text(watch.report_md(rows))
         if not args.keep_scratch:
             shutil.rmtree(scratch, ignore_errors=True)
     print(out / "report.md")
@@ -503,6 +559,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="off kind, build the sentinel from the tree and push it here, a registry the nodes can "
                         "pull from, e.g. us-central1-docker.pkg.dev/<project>/triage-eval-gke "
                         "(env TRIAGE_SENTINEL_REGISTRY; gke/up prints it)")
+    r.add_argument("--sentinel-profile", default="drill", choices=["drill", "production"],
+                   help="sentinel args: drill (examples' fast timings, the default) or production "
+                        "(deploy/'s shipped args and default timings)")
+    r.add_argument("--watch", default="", choices=["", "detect", "incident"],
+                   help="watch-path mode: detect records which sessions the sentinel opens for each fault "
+                        "(no agents); incident hands the arms the fault's opener with a generic prompt "
+                        "instead of the case's question (watch.jsonl, watch.md)")
+    r.add_argument("--watch-window", type=int, default=600,
+                   help="seconds past verify to wait for a session on the fault (--watch)")
     r.add_argument("--reuse-sentinel", action="store_true",
                    help="do not restart lookout-watch before each case (faster; gates may miss rerouted incidents)")
     r.add_argument("--keep-scratch", action="store_true", help="keep agent workdirs and the reader kubeconfig")
