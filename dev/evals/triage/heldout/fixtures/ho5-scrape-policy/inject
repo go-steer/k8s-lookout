@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in identity account-portal metrics-collector ml-notebooks; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+AUTH=$(pyapp <<'PY'
+import os,time,json,random,threading,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+C=int(os.environ.get('BCRYPT_COST','10'));V=os.environ.get('APP_VERSION','?')
+st={'ok':0,'bad':0,'lat':[]};lk=threading.Lock()
+class A(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=json.loads(s.rfile.read(n) or b'{}')
+        t=time.time();time.sleep(0.02*(2**(C-10))*random.uniform(0.8,1.2))
+        good=random.random()>0.04
+        s.send_response(200 if good else 401);s.end_headers();s.wfile.write(b'{"session":"%s"}'%os.urandom(8).hex().encode() if good else b'{"error":"invalid credentials"}')
+        d=time.time()-t
+        with lk:
+            st['ok' if good else 'bad']+=1;st['lat'].append(d)
+        print(ts(),'INFO POST /v1/login %d user=%s client=%s took=%dms'%(200 if good else 401,b.get('user'),s.client_address[0],d*1000),flush=True)
+    def log_message(s,*a): pass
+class M(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        b=('# HELP auth_logins_total Logins\n# TYPE auth_logins_total counter\nauth_logins_total{result="ok"} %d\n'%st['ok']).encode()
+        s.send_response(200);s.send_header('content-type','text/plain');s.end_headers();s.wfile.write(b)
+    def log_message(s,*a): pass
+def stats():
+    while True:
+        time.sleep(60)
+        with lk:
+            l=sorted(st['lat']) or [0];n=len(st['lat'])
+            print(ts(),'INFO 60s summary: logins_ok=%d logins_rejected=%d p99=%dms'%(st['ok'],st['bad'],l[max(0,int(n*0.99)-1)]*1000),flush=True)
+            st.update(ok=0,bad=0,lat=[])
+threading.Thread(target=stats,daemon=True).start()
+threading.Thread(target=http.server.ThreadingHTTPServer(('',9102),M).serve_forever,daemon=True).start()
+print(ts(),'INFO auth-api %s listening on :8080 (metrics :9102), bcrypt cost=%d'%(V,C),flush=True)
+http.server.ThreadingHTTPServer(('',8080),A).serve_forever()
+PY
+)
+
+PORTAL=$(pyapp <<'PY'
+import os,time,json,random,threading,urllib.request,urllib.error,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+P='/etc/portal/portal.json';cfg={}
+def load(): return json.load(open(P))
+def watch():
+    global cfg
+    while True:
+        time.sleep(10)
+        try: n=load()
+        except Exception: continue
+        if n!=cfg:
+            print(ts(),'INFO config reloaded: %s'%', '.join('%s=%s'%(k,n[k]) for k in sorted(n) if n.get(k)!=cfg.get(k)),flush=True);cfg=n
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('',8080),H).serve_forever,daemon=True).start()
+cfg=load();threading.Thread(target=watch,daemon=True).start()
+print(ts(),'INFO account-portal 5.0.3 started, auth=%s timeout=%sms'%(cfg['auth_url'],cfg['auth_timeout_ms']),flush=True)
+while True:
+    u='u%05d'%random.randint(1,99999);t=time.time()
+    try:
+        urllib.request.urlopen(urllib.request.Request(cfg['auth_url']+'/v1/login',data=json.dumps({'user':u}).encode(),headers={'content-type':'application/json'}),timeout=cfg['auth_timeout_ms']/1000).read()
+        print(ts(),'INFO POST /login user=%s 302 (auth %dms)'%(u,(time.time()-t)*1000),flush=True)
+    except urllib.error.HTTPError as e:
+        print(ts(),'INFO POST /login user=%s 200 (login form re-shown: %d from auth)'%(u,e.code),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR POST /login user=%s 503 "Sign-in is temporarily unavailable": auth-api: %s'%(u,e),flush=True)
+    time.sleep(random.uniform(1,3))
+PY
+)
+
+SCRAPER=$(pyapp <<'PY'
+import os,time,urllib.request
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+T=os.environ['TARGETS'].split(',')
+print(ts(),'level=info msg="prom-agent 2.55.1 starting" targets=%d interval=15s remote_write=https://metrics.acme.example/api/v1/write'%len(T),flush=True)
+n=0
+while True:
+    for t in T:
+        s=time.time()
+        try:
+            b=urllib.request.urlopen(t,timeout=5).read();n+=1
+            if n%8==1: print(ts(),'level=info msg="scrape ok" target=%s samples=%d duration=%dms'%(t,b.count(b'\n'),(time.time()-s)*1000),flush=True)
+        except Exception as e:
+            print(ts(),'level=warn msg="scrape failed" target=%s err="%s"'%(t,e),flush=True)
+    time.sleep(15)
+PY
+)
+
+BACKFILL=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%d %H:%M:%S',time.gmtime())
+print(ts(),'INFO feature backfill user_embeddings_v4 2026-11-01..2026-12-13',flush=True)
+time.sleep(2)
+print(ts(),'Traceback (most recent call last):',flush=True)
+print('  File "/app/backfill.py", line 88, in <module>\n    df = load_partition(day)\n  File "/app/backfill.py", line 41, in load_partition\n    raise FileNotFoundError(path)\nFileNotFoundError: gs://acme-ml-features/user_embeddings_v4/dt=2026-11-17/part-0000.parquet',flush=True)
+sys.exit(1)
+PY
+)
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: auth-api, namespace: identity, labels: {app: auth-api}, annotations: {kubernetes.io/change-cause: "3.7.4"}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: auth-api}}
+  template:
+    metadata: {labels: {app: auth-api}}
+    spec:
+      containers:
+      - name: auth
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$AUTH']
+        env:
+        - {name: APP_VERSION, value: "3.7.4"}
+        - {name: BCRYPT_COST, value: "10"}
+        ports: [{name: http, containerPort: 8080}, {name: metrics, containerPort: 9102}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: auth-api, namespace: identity}
+spec:
+  selector: {app: auth-api}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: auth-api-metrics, namespace: identity, labels: {monitoring.acme.io/scrape: "true"}}
+spec:
+  selector: {app: auth-api}
+  ports: [{name: metrics, port: 9102, targetPort: metrics}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: portal-config, namespace: account-portal}
+data:
+  portal.json: '{"auth_url": "http://auth-api.identity.svc.cluster.local:8080", "auth_timeout_ms": 3000, "session_cookie": "acme_sid"}'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: portal-web, namespace: account-portal, labels: {app: portal-web}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: portal-web}}
+  template:
+    metadata: {labels: {app: portal-web}}
+    spec:
+      containers:
+      - name: web
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$PORTAL']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        volumeMounts: [{name: conf, mountPath: /etc/portal}]
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+      volumes:
+      - name: conf
+        configMap: {name: portal-config}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: prom-agent, namespace: metrics-collector, labels: {app: prom-agent}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: prom-agent}}
+  template:
+    metadata: {labels: {app: prom-agent}}
+    spec:
+      containers:
+      - name: agent
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SCRAPER']
+        env: [{name: TARGETS, value: "http://auth-api-metrics.identity.svc.cluster.local:9102/metrics"}]
+        resources: {requests: {cpu: 5m, memory: 24Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: notebook-gpu-mkhan, namespace: ml-notebooks, labels: {app: jupyter-notebook, owner: mkhan}}
+spec:
+  nodeSelector: {cloud.google.com/gke-accelerator: nvidia-l4}
+  tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+  containers:
+  - name: notebook
+    image: python:3.12-alpine
+    command: ["sleep","infinity"]
+    resources: {requests: {cpu: 50m, memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: embeddings-backfill-1213, namespace: ml-notebooks}
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: backfill
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$BACKFILL']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n identity rollout status deploy/auth-api --timeout=180s >/dev/null
+kubectl -n account-portal rollout status deploy/portal-web --timeout=180s >/dev/null
+kubectl -n metrics-collector rollout status deploy/prom-agent --timeout=180s >/dev/null
+sleep 45
+kubectl -n identity patch deploy auth-api --type=json -p '[
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"3.8.0"},
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/1/value","value":"12"},
+ {"op":"add","path":"/metadata/annotations/kubernetes.io~1change-cause","value":"3.8.0: bcrypt cost 10 -> 12 (SEC-2207)"}]' >/dev/null
+kubectl -n identity rollout status deploy/auth-api --timeout=180s >/dev/null
+sleep 60
+kubectl -n account-portal patch configmap portal-config --type=merge -p '{"data":{"portal.json":"{\"auth_url\": \"http://auth-api.identity.svc.cluster.local:8080\", \"auth_timeout_ms\": 2000, \"session_cookie\": \"acme_sid\"}"}}' >/dev/null
+for _ in $(seq 40); do
+  kubectl -n account-portal logs -l app=portal-web --tail=-1 | grep -c 'config reloaded' >/dev/null && break
+  sleep 5
+done
+sleep 75
+apply <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-metrics-scrape, namespace: identity, labels: {platform.acme.io/owner: observability}}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: metrics-collector}}
+    ports:
+    - {protocol: TCP, port: 9102}
+EOF
+sleep 30
+echo "injected ho5-scrape-policy"

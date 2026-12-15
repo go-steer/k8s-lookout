@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in notify mail-relay telco-bridge hr-portal; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+DISPATCH=$(pyapp <<'PY'
+import os,json,time,random,urllib.request,urllib.error
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+E=os.environ['EMAIL_URL'];S=os.environ['SMS_URL'];V=os.environ.get('TEMPLATES_VERSION')
+print(ts(),'INFO notify-dispatcher 4.2.0 consuming topic orders.events (templates %s)'%V,flush=True)
+def post(u,b):
+    try: urllib.request.urlopen(urllib.request.Request(u,data=json.dumps(b).encode(),headers={'content-type':'application/json'}),timeout=5).read();return 'queued'
+    except urllib.error.HTTPError as e: return 'failed (%d)'%e.code
+    except Exception as e: return 'failed (%s)'%e
+while True:
+    o=random.randint(5100000,5199999);ev=random.choice(['order.confirmed','order.confirmed','order.shipped','order.out_for_delivery'])
+    r1=post(E,{'order':o,'event':ev});r2=post(S,{'order':o,'event':ev})
+    print(ts(),'INFO event=%s order=%d email=%s sms=%s'%(ev,o,r1,r2),flush=True)
+    time.sleep(random.uniform(2,4))
+PY
+)
+
+EMAIL=$(pyapp <<'PY'
+import os,json,time,random,http.server,urllib.request,urllib.error
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+R=os.environ['RELAY_URL']
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=json.loads(s.rfile.read(n))
+        o=b['order'];ev=b['event'];to='%s***@%s'%(random.choice('abcdefghjkmnprst'),random.choice(['gmail.com','outlook.com','web.de','icloud.com']))
+        tpl={'order.confirmed':'order-confirmation','order.shipped':'shipping-update','order.out_for_delivery':'delivery-today'}[ev]
+        size=random.randint(610000,1900000) if tpl=='order-confirmation' else random.randint(18000,42000)
+        att=['invoice-%d.pdf'%o] if tpl=='order-confirmation' else []
+        try:
+            urllib.request.urlopen(urllib.request.Request(R+'/v1/messages',data=json.dumps({'from':'orders@acme-shop.example','to':to,'template':tpl,'size_bytes':size,'attachments':att}).encode(),headers={'content-type':'application/json','x-client':'email-sender'}),timeout=5).read()
+            print(ts(),'INFO sent %s order=%d to=%s'%(tpl,o,to),flush=True);c=202
+        except urllib.error.HTTPError as e:
+            print(ts(),'ERROR %s order=%d to=%s not sent: relay rejected the message (%d)'%(tpl,o,to,e.code),flush=True);c=502
+        except Exception as e:
+            print(ts(),'ERROR %s order=%d not sent: %s'%(tpl,o,e),flush=True);c=502
+        s.send_response(c);s.end_headers()
+    def log_message(s,*a): pass
+print(ts(),'INFO email-sender 2.9.3 listening on :8080, relay=%s'%R,flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+RELAY=$(pyapp <<'PY'
+import os,json,time,random,re,threading,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+C='/etc/relay/relay.yaml';cfg={}
+def load():
+    d={}
+    for l in open(C):
+        m=re.match(r'^([a-z_]+):\s*(\S+)',l)
+        if m: d[m.group(1)]=m.group(2)
+    return d
+def watch():
+    global cfg
+    while True:
+        time.sleep(10)
+        try: n=load()
+        except Exception: continue
+        if n!=cfg: print(ts(),'INFO relay policy reloaded from %s'%C,flush=True);cfg=n
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=json.loads(s.rfile.read(n));mid='%s@relay.acme-shop.example'%os.urandom(6).hex()
+        lim=int(cfg.get('max_message_bytes','10485760'))
+        if b['size_bytes']>lim:
+            print(ts(),'WARN reject from=<%s> to=<%s> client=%s(%s) size=%d: 552 5.3.4 Message size exceeds fixed maximum message size (%d)'%(b['from'],b['to'],s.headers.get('x-client'),s.client_address[0],b['size_bytes'],lim),flush=True)
+            s.send_response(552);s.end_headers();return
+        print(ts(),'INFO queued %s from=<%s> to=<%s> size=%d relay=%s'%(mid,b['from'],b['to'],b['size_bytes'],cfg.get('upstream')),flush=True)
+        s.send_response(250);s.end_headers()
+    def log_message(s,*a): pass
+cfg=load();threading.Thread(target=watch,daemon=True).start()
+print(ts(),'INFO mail-relay 1.6.2 accepting submissions on :8080, upstream %s'%cfg.get('upstream'),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+SMS=$(pyapp <<'PY'
+import os,json,time,random,threading,http.server,urllib.request,urllib.error
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+G=os.environ['GATEWAY_URL'];K='/etc/sms-provider/api-key';key=[open(K).read().strip()]
+def watch():
+    while True:
+        time.sleep(15)
+        try: n=open(K).read().strip()
+        except Exception: continue
+        if n!=key[0]: key[0]=n;print(ts(),'INFO provider credentials reloaded from %s'%K,flush=True)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=json.loads(s.rfile.read(n));to='+49151%07d'%random.randint(0,9999999)
+        try:
+            urllib.request.urlopen(urllib.request.Request(G+'/v2/messages',data=json.dumps({'to':to,'template':b['event'],'ref':b['order']}).encode(),headers={'authorization':'Bearer '+key[0],'content-type':'application/json'}),timeout=5).read()
+            print(ts(),'INFO sms %s order=%d to=%s*** accepted'%(b['event'],b['order'],to[:7]),flush=True);c=202
+        except urllib.error.HTTPError as e:
+            print(ts(),'ERROR sms %s order=%d to=%s*** failed: provider returned %d %s'%(b['event'],b['order'],to[:7],e.code,e.reason),flush=True);c=502
+        except Exception as e:
+            print(ts(),'ERROR sms order=%d failed: %s'%(b['order'],e),flush=True);c=502
+        s.send_response(c);s.end_headers()
+    def log_message(s,*a): pass
+threading.Thread(target=watch,daemon=True).start()
+print(ts(),'INFO sms-sender 1.4.0 listening on :8080, provider=%s'%G,flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+GW=$(pyapp <<'PY'
+import os,json,time,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+ACC={'cbk-live-4eC39HqLyjWDarjtT1zdp7dc':('acme-retail','live'),'cbk-test-51MzQ2bLkdIwHu7ix0Y3x':('acme-retail','test')}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200);s.end_headers();s.wfile.write(b'ok')
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=json.loads(s.rfile.read(n));k=s.headers.get('authorization','')[7:]
+        a=ACC.get(k)
+        if not a:
+            print(ts(),'WARN 401 unknown api key from %s'%s.client_address[0],flush=True);s.send_response(401);s.end_headers();return
+        if a[1]=='test':
+            print(ts(),'WARN 403 account=%s mode=test: test-mode keys can only send to verified sandbox numbers (to=%s***, ref=%s)'%(a[0],b['to'][:7],b['ref']),flush=True)
+            s.send_response(403,'Forbidden');s.end_headers();s.wfile.write(b'{"error":"test_mode_recipient_not_verified"}');return
+        print(ts(),'INFO 202 account=%s mode=live to=%s*** ref=%s segments=1'%(a[0],b['to'][:7],b['ref']),flush=True)
+        s.send_response(202);s.end_headers()
+    def log_message(s,*a): pass
+print(ts(),'INFO carrier-bridge 3.0.8 (provider edge for acme-retail) listening on :8080',flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+PAYSLIP=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO payslip-renderer 1.1.0 warming templates',flush=True)
+print(ts(),'ERROR OSError: cannot open resource /usr/share/fonts/acme/AcmeSans-Regular.ttf',flush=True)
+sys.exit(1)
+PY
+)
+
+LDAP=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO syncing ldaps://ldap.corp.acme.example:636 ou=people -> hr-portal',flush=True)
+time.sleep(2)
+print(ts(),'ERROR ldap3.core.exceptions.LDAPBindError: automatic bind not successful - invalidCredentials (svc-hr-sync password expired)',flush=True)
+sys.exit(1)
+PY
+)
+
+apply <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: relay-policy, namespace: mail-relay}
+data:
+  relay.yaml: |
+    upstream: smtp-out.acme-shop.example:587
+    max_message_bytes: 10485760
+    max_recipients: 50
+    dkim_selector: s2026
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mail-relay, namespace: mail-relay, labels: {app: mail-relay}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: mail-relay}}
+  template:
+    metadata: {labels: {app: mail-relay}}
+    spec:
+      containers:
+      - name: relay
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$RELAY']
+        ports: [{name: submission, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: submission}, periodSeconds: 5}
+        volumeMounts: [{name: policy, mountPath: /etc/relay}]
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+      volumes:
+      - name: policy
+        configMap: {name: relay-policy}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mail-relay, namespace: mail-relay}
+spec:
+  selector: {app: mail-relay}
+  ports: [{name: submission, port: 8080, targetPort: submission}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: carrier-bridge, namespace: telco-bridge, labels: {app: carrier-bridge}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: carrier-bridge}}
+  template:
+    metadata: {labels: {app: carrier-bridge}}
+    spec:
+      containers:
+      - name: bridge
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$GW']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: carrier-bridge, namespace: telco-bridge}
+spec:
+  selector: {app: carrier-bridge}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: sms-provider-credentials, namespace: notify}
+type: Opaque
+stringData: {api-key: "cbk-live-4eC39HqLyjWDarjtT1zdp7dc"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: email-sender, namespace: notify, labels: {app: email-sender}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: email-sender}}
+  template:
+    metadata: {labels: {app: email-sender}}
+    spec:
+      containers:
+      - name: sender
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$EMAIL']
+        env: [{name: RELAY_URL, value: "http://mail-relay.mail-relay.svc.cluster.local:8080"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: email-sender, namespace: notify}
+spec:
+  selector: {app: email-sender}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sms-sender, namespace: notify, labels: {app: sms-sender}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: sms-sender}}
+  template:
+    metadata: {labels: {app: sms-sender}}
+    spec:
+      containers:
+      - name: sender
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SMS']
+        env: [{name: GATEWAY_URL, value: "http://carrier-bridge.telco-bridge.svc.cluster.local"}]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        volumeMounts: [{name: creds, mountPath: /etc/sms-provider, readOnly: true}]
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+      volumes:
+      - name: creds
+        secret: {secretName: sms-provider-credentials}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: sms-sender, namespace: notify}
+spec:
+  selector: {app: sms-sender}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: notify-dispatcher, namespace: notify, labels: {app: notify-dispatcher}, annotations: {kubernetes.io/change-cause: "templates 2026.12.1"}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: notify-dispatcher}}
+  template:
+    metadata: {labels: {app: notify-dispatcher}}
+    spec:
+      containers:
+      - name: dispatcher
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$DISPATCH']
+        env:
+        - {name: EMAIL_URL, value: "http://email-sender.notify.svc.cluster.local/send"}
+        - {name: SMS_URL, value: "http://sms-sender.notify.svc.cluster.local/send"}
+        - {name: TEMPLATES_VERSION, value: "2026.12.1"}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payslip-renderer, namespace: hr-portal, labels: {app: payslip-renderer}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: payslip-renderer}}
+  template:
+    metadata: {labels: {app: payslip-renderer}}
+    spec:
+      containers:
+      - name: renderer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$PAYSLIP']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: ldap-sync-1214, namespace: hr-portal}
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: sync
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$LDAP']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+for d in email-sender sms-sender notify-dispatcher; do kubectl -n notify rollout status deploy/$d --timeout=180s >/dev/null; done
+kubectl -n mail-relay rollout status deploy/mail-relay --timeout=180s >/dev/null
+kubectl -n telco-bridge rollout status deploy/carrier-bridge --timeout=180s >/dev/null
+sleep 40
+kubectl -n notify patch deploy notify-dispatcher --type=json -p '[
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/2/value","value":"2026.12.3"},
+ {"op":"add","path":"/metadata/annotations/kubernetes.io~1change-cause","value":"templates 2026.12.3 (holiday banners)"}]' >/dev/null
+kubectl -n notify rollout status deploy/notify-dispatcher --timeout=180s >/dev/null
+sleep 60
+kubectl -n mail-relay patch configmap relay-policy --type=merge -p '{"data":{"relay.yaml":"upstream: smtp-out.acme-shop.example:587\n# MAIL-381 outbound abuse hardening\nmax_message_bytes: 524288\nmax_recipients: 20\ndkim_selector: s2026\n"}}' >/dev/null
+for _ in $(seq 40); do
+  kubectl -n mail-relay logs deploy/mail-relay --tail=-1 | grep -c 'policy reloaded' >/dev/null && break
+  sleep 5
+done
+sleep 60
+kubectl -n notify create secret generic sms-provider-credentials --from-literal=api-key=cbk-test-51MzQ2bLkdIwHu7ix0Y3x --dry-run=client -o yaml \
+  | kubectl annotate --local -f - secrets.acme.io/synced-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o yaml \
+  | kubectl apply --server-side --force-conflicts --field-manager=secret-sync -f - >/dev/null
+for _ in $(seq 40); do
+  [[ "$(kubectl -n notify logs -l app=sms-sender --tail=-1 | grep -c 'credentials reloaded')" -ge 2 ]] && break
+  sleep 5
+done
+echo "injected ho5-notify-two"

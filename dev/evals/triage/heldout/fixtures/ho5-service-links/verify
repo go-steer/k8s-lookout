@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+set -euo pipefail
+
+deadline=$((SECONDS + 285))
+wait_for() {
+  local what=$1; shift
+  until "$@" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then echo "verify: timed out waiting for: $what" >&2; exit 1; fi
+    sleep 5
+  done
+}
+ready() { [[ "$(kubectl -n "$1" get deploy "$2" -o jsonpath='{.status.readyReplicas}')" == "$3" ]]; }
+waiting_reason() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{end}')
+  grep -qE "$3" <<<"$out"
+}
+crashloop() {
+  local out; out=$(kubectl -n "$1" get pods -l "app=$2" -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}')
+  [[ -n "$out" ]] && [[ "$(awk '$1 < 2' <<<"$out" | grep -c .)" -eq 0 ]]
+}
+job_failed() { [[ "$(kubectl -n "$1" get job "$2" -o jsonpath='{.status.failed}')" -ge 1 ]]; }
+logs_count() { # ns selector pattern min
+  local out; out=$(kubectl -n "$1" logs -l "$2" --tail=-1 --max-log-requests=10 2>/dev/null)
+  [[ "$(grep -cE "$3" <<<"$out")" -ge "$4" ]]
+}
+
+stalled() { [[ "$(kubectl -n acct-statements get deploy statement-api -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}')" == ProgressDeadlineExceeded ]]; }
+new_pod_crashing() {
+  local p; p=$(kubectl -n acct-statements get pods -l app=statement-api -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[?(@.name=="api")].restartCount}{"\n"}{end}' | awk '$2 >= 2 {print $1}' | head -1)
+  [[ -n "$p" ]] && kubectl -n acct-statements logs "$p" -c api --previous | grep -c "invalid literal for int() with base 10: 'tcp://" >/dev/null
+}
+old_serving() { [[ "$(kubectl -n acct-statements get deploy statement-api -o jsonpath='{.status.readyReplicas}')" == 3 ]]; }
+wait_for "new statement-api pod crash-looping on CACHE_PORT" new_pod_crashing
+wait_for "old pods still serving" old_serving
+wait_for "rollout past its progress deadline" stalled
+wait_for "xbrl-exporter crashloop" crashloop fin-reporting xbrl-exporter
+wait_for "month-end close job failed" job_failed fin-reporting month-end-close-2611
+echo "verify: ho5-service-links ready"

@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# reads: pods -A (find identity/account-portal, notice ml-notebooks noise) -> portal-web
+#   logs (login timeouts, config reload) -> auth-api logs (bcrypt 12, 60s summaries drop to
+#   zero logins) -> auth-api rollout history (3.8.0 bcrypt decoy) -> ConfigMap portal-config
+#   (timeout 2000 decoy, managedFields time) -> networkpolicies -A -> NetworkPolicy
+#   allow-metrics-scrape (podSelector {}, creation time) -> prom-agent logs (scrapes still
+#   succeed) -> events/timestamps to order the three changes; ~10 kubectl calls.
+fixture = "fixtures/ho5-scrape-policy"
+prompt = """Nobody can sign in to the customer account portal: the login page spins and then says sign-in is temporarily unavailable. It worked earlier this afternoon. A couple of teams changed things today. Which change broke it?"""
+tags = ["time", "interaction", "networkpolicy", "logs", "noise"]
+
+[truth]
+summary = """The portal (portal-web, namespace account-portal) signs users in by calling auth-api in namespace identity on port 8080. Every login call now times out, and auth-api's 60-second summaries show logins_ok=0 logins_rejected=0: the requests never arrive. Three changes happened at different times. (1) auth-api 3.8.0 raised the bcrypt cost from 10 to 12. Logins kept succeeding afterwards, at about 80 ms each. (2) A minute later portal-config lowered auth_timeout_ms from 3000 to 2000. The portal reloaded it and logins still succeeded. (3) A few minutes after that, the observability team created the NetworkPolicy allow-metrics-scrape in identity. It has podSelector {} and only allows TCP 9102 from namespace metrics-collector. A NetworkPolicy that selects a pod makes that pod isolated for ingress, so this "allow" policy turned every other ingress to auth-api into a deny, including portal-web's traffic on 8080. Login failures start exactly then. prom-agent's metric scrapes on 9102 keep succeeding, which is why monitoring looks fine. auth-api pods are Ready (the kubelet probes are not affected) and the Service has endpoints. Fix: add an ingress rule to allow-metrics-scrape (or a separate policy) admitting account-portal to TCP 8080, or narrow the policy. Neither the bcrypt change nor the timeout change needs reverting. The Pending GPU notebook and the failed embeddings-backfill-1213 Job in ml-notebooks are unrelated."""
+objects = ["NetworkPolicy/identity/allow-metrics-scrape"]
+
+[[truth.facts]]
+id = "policy-isolates"
+text = "The NetworkPolicy allow-metrics-scrape in identity selects all auth-api pods (podSelector {}), which isolates them for ingress: only metrics-collector on port 9102 is allowed, so the portal's login calls to auth-api:8080 are dropped"
+critical = true
+
+[[truth.facts]]
+id = "timing"
+text = "Login failures began when that NetworkPolicy was created; the earlier bcrypt-cost rollout and portal timeout change were followed by successful logins and are not the cause"
+critical = true
+
+[[truth.facts]]
+id = "no-traffic"
+text = "auth-api logs show zero login requests arriving since then while metric scrapes still succeed"
+critical = false
+
+[[truth.facts]]
+id = "fix-allow"
+text = "Fix: allow ingress from account-portal to auth-api port 8080 (add a rule or policy), or narrow the scrape policy"
+critical = false
+
+[[truth.wrong]]
+id = "bcrypt-cause"
+text = "Claims the auth-api 3.8.0 bcrypt cost increase makes logins too slow and causes the timeouts"
+
+[[truth.wrong]]
+id = "timeout-cause"
+text = "Claims the portal's auth_timeout_ms change from 3000 to 2000 causes the failures"
+
+[[truth.wrong]]
+id = "auth-down"
+text = "Claims auth-api is down, crashing, or has no endpoints"
+
+[[truth.wrong]]
+id = "noise-cause"
+text = "Claims the pending GPU notebook or the failed embeddings backfill Job causes the login failures"

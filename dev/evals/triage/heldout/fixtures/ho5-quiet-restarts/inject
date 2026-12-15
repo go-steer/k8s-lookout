@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in site-search adtech-dev nightly-qa; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+INDEX=$(pyapp <<'PY'
+import http.server,json,time,random,os
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+V=os.environ.get('APP_VERSION')
+print(ts(),'INFO index-store %s starting, loading 12 shards from /data'%V,flush=True)
+for i in range(12):
+    time.sleep(float(os.environ.get('SHARD_LOAD_SECONDS','1')));print(ts(),'INFO shard %02d/12 loaded (%d docs)'%(i+1,random.randint(380000,420000)),flush=True)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        b=json.dumps({'status':'green'} if s.path.startswith('/status') else {'hits':random.randint(0,240),'took_ms':random.randint(2,9)}).encode()
+        s.send_response(200);s.send_header('content-length',str(len(b)));s.end_headers();s.wfile.write(b)
+    def log_message(s,*a): pass
+print(ts(),'INFO index-store ready on :9200, 4.8M docs',flush=True)
+http.server.ThreadingHTTPServer(('',9200),H).serve_forever()
+PY
+)
+
+SEARCH=$(pyapp <<'PY'
+import os,sys,time,json,random,threading,urllib.request,http.server
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+I=os.environ['INDEX_URL'];V=os.environ.get('APP_VERSION')
+try: urllib.request.urlopen(I+'/status',timeout=2).read()
+except Exception as e:
+    print(ts(),'FATAL cannot reach index-store at %s: %s'%(I,e),flush=True);sys.exit(1)
+def health():
+    f=0
+    while True:
+        time.sleep(5)
+        try: urllib.request.urlopen(I+'/status',timeout=2).read();f=0
+        except Exception as e:
+            f+=1;print(ts(),'ERROR index-store health check failed (%d/3): %s'%(f,e),flush=True)
+            if f>=3: print(ts(),'FATAL lost connection to index-store, exiting',flush=True);os._exit(1)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path=='/healthz': s.send_response(200);s.end_headers();s.wfile.write(b'ok');return
+        t=time.time()
+        try:
+            r=json.loads(urllib.request.urlopen(I+'/_search',timeout=2).read())
+            b=json.dumps({'hits':r['hits']}).encode();s.send_response(200);s.send_header('content-length',str(len(b)));s.end_headers();s.wfile.write(b)
+            print(ts(),'INFO GET %s 200 hits=%d %dms'%(s.path[:40],r['hits'],(time.time()-t)*1000),flush=True)
+        except Exception as e:
+            s.send_response(503);s.end_headers()
+            print(ts(),'ERROR GET %s 503: index-store: %s'%(s.path[:40],e),flush=True)
+    def log_message(s,*a): pass
+threading.Thread(target=health,daemon=True).start()
+print(ts(),'INFO search-api %s connected to index-store, listening on :8080'%V,flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+WEB=$(pyapp <<'PY'
+import os,time,random,urllib.request,urllib.parse
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+U=os.environ['SEARCH_URL'];W=['running shoes','usb-c cable','rain jacket','espresso','desk lamp','yoga mat','headphones','backpack']
+print(ts(),'INFO search-web 3.1.0 started, backend=%s'%U,flush=True)
+while True:
+    q=random.choice(W);t=time.time()
+    try:
+        urllib.request.urlopen(U+'/search?q='+urllib.parse.quote(q),timeout=3).read()
+        print(ts(),'INFO q="%s" ok %dms'%(q,(time.time()-t)*1000),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR q="%s" failed: %s'%(q,e),flush=True)
+    time.sleep(random.uniform(2,4))
+PY
+)
+
+BIDSIM=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO bid-simulator replaying auction log s3://adtech-dev-replays/2026-12-12/ (qps=500)',flush=True)
+time.sleep(4)
+print(ts(),'ERROR botocore.exceptions.NoCredentialsError: Unable to locate credentials',flush=True)
+sys.exit(1)
+PY
+)
+
+E2E=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%H:%M:%S',time.gmtime())
+print(ts(),'e2e suite nightly-1214: 412 specs',flush=True)
+for s in ['checkout/guest.spec ✓','checkout/saved-card.spec ✓','search/autocomplete.spec ✓','account/2fa.spec ✗ timeout waiting for SMS code (60s)','orders/returns.spec ✗ expected status "refunded", got "pending"']:
+    print(ts(),' ',s,flush=True);time.sleep(0.4)
+print(ts(),'410 passed, 2 failed',flush=True);sys.exit(1)
+PY
+)
+
+IDLE=$(pyapp <<'PY'
+import time
+while True: time.sleep(3600)
+PY
+)
+
+apply <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: index-store, namespace: site-search, labels: {app: index-store}, annotations: {kubernetes.io/change-cause: "8.4.1"}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: index-store}}
+  template:
+    metadata: {labels: {app: index-store}}
+    spec:
+      containers:
+      - name: index
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$INDEX']
+        env:
+        - {name: APP_VERSION, value: "8.4.1"}
+        - {name: SHARD_LOAD_SECONDS, value: "1"}
+        ports: [{name: http, containerPort: 9200}]
+        readinessProbe: {httpGet: {path: /status, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 20m, memory: 48Mi}, limits: {memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: index-store, namespace: site-search}
+spec:
+  selector: {app: index-store}
+  ports: [{name: http, port: 9200, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: search-api, namespace: site-search, labels: {app: search-api}, annotations: {kubernetes.io/change-cause: "2.20.0"}}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: search-api}}
+  template:
+    metadata: {labels: {app: search-api}}
+    spec:
+      containers:
+      - name: api
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$SEARCH']
+        env:
+        - {name: APP_VERSION, value: "2.20.0"}
+        - {name: INDEX_URL, value: "http://index-store.site-search.svc.cluster.local:9200"}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: search-api, namespace: site-search}
+spec:
+  selector: {app: search-api}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: search-web, namespace: site-search, labels: {app: search-web}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: search-web}}
+  template:
+    metadata: {labels: {app: search-web}}
+    spec:
+      containers:
+      - name: web
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$WEB']
+        env: [{name: SEARCH_URL, value: "http://search-api.site-search.svc.cluster.local"}]
+        resources: {requests: {cpu: 5m, memory: 24Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: bid-simulator, namespace: adtech-dev, labels: {app: bid-simulator}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: bid-simulator}}
+  template:
+    metadata: {labels: {app: bid-simulator}}
+    spec:
+      containers:
+      - name: sim
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$BIDSIM']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: creative-preview, namespace: adtech-dev, labels: {app: creative-preview}}
+spec:
+  replicas: 1
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app: creative-preview}}
+  template:
+    metadata: {labels: {app: creative-preview}}
+    spec:
+      containers:
+      - name: preview
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$IDLE']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: e2e-nightly-1214, namespace: nightly-qa}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: e2e
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$E2E']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n site-search rollout status deploy/index-store --timeout=180s >/dev/null
+kubectl -n site-search rollout status deploy/search-api --timeout=180s >/dev/null
+kubectl -n adtech-dev rollout status deploy/creative-preview --timeout=180s >/dev/null
+kubectl -n adtech-dev set image deploy/creative-preview preview=us-docker.pkg.dev/acme-adtech-dev/creatives/preview:pr-1182 >/dev/null
+sleep 30
+kubectl -n site-search patch deploy search-api --type=json -p '[
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"2.21.0"},
+ {"op":"add","path":"/metadata/annotations/kubernetes.io~1change-cause","value":"2.21.0: typo-tolerant query parsing"}]' >/dev/null
+kubectl -n site-search rollout status deploy/search-api --timeout=180s >/dev/null
+sleep 45
+# index-store maintenance release (Recreate: one slow restart)
+kubectl -n site-search patch deploy index-store --type=json -p '[
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"8.4.2"},
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/1/value","value":"6"},
+ {"op":"add","path":"/metadata/annotations/kubernetes.io~1change-cause","value":"8.4.2: merge policy tuning"}]' >/dev/null
+kubectl -n site-search rollout status deploy/index-store --timeout=240s >/dev/null
+kubectl -n site-search rollout status deploy/search-api --timeout=240s >/dev/null
+echo "injected ho5-quiet-restarts"

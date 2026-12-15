@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+set -euo pipefail
+
+pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
+apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+
+for ns in disbursements authn growth-exp; do
+  kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+done
+
+ISSUER=$(pyapp <<'PY'
+import http.server,json,time,hmac,hashlib,threading,re
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+C='/etc/token-issuer/config.yaml';K=b'k-2026-11-7f3a9c';cfg={}
+def load():
+    d={}
+    for l in open(C):
+        m=re.match(r'^([a-z_]+):\s*(\S+)',l)
+        if m: d[m.group(1)]=m.group(2)
+    return d
+def watch():
+    global cfg
+    while True:
+        time.sleep(10)
+        try: n=load()
+        except Exception: continue
+        if n!=cfg:
+            print(ts(),'INFO configuration reloaded from %s: %s'%(C,', '.join('%s=%s'%(k,n.get(k)) for k in sorted(set(n)|set(cfg)) if n.get(k)!=cfg.get(k))),flush=True);cfg=n
+def sign(s): return hmac.new(K,s.encode(),hashlib.sha256).hexdigest()[:24]
+class H(http.server.BaseHTTPRequestHandler):
+    def j(s,c,b):
+        b=json.dumps(b).encode();s.send_response(c);s.send_header('content-length',str(len(b)));s.end_headers();s.wfile.write(b)
+    def do_GET(s): s.j(200,{'ok':True})
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=json.loads(s.rfile.read(n) or b'{}')
+        if s.path=='/v1/token':
+            ttl=int(cfg.get('session_ttl_seconds','3600'));exp=int(time.time())+ttl;body='%s.%d'%(b.get('client'),exp)
+            print(ts(),'INFO issued service token client=%s kid=%s ttl=%ds'%(b.get('client'),cfg.get('signing_key_id'),ttl),flush=True)
+            return s.j(200,{'token':'st1.%s.%s'%(body,sign(body)),'expires_at':exp})
+        if s.path=='/v1/introspect':
+            try:
+                _,c,e,sig=b['token'].split('.');ok=hmac.compare_digest(sig,sign('%s.%s'%(c,e)))
+            except Exception: return s.j(200,{'active':False,'reason':'malformed'})
+            if not ok: return s.j(200,{'active':False,'reason':'bad_signature'})
+            if int(e)<time.time(): return s.j(200,{'active':False,'reason':'expired','expired_seconds_ago':int(time.time()-int(e)),'client':c})
+            return s.j(200,{'active':True,'client':c})
+        s.j(404,{})
+    def log_message(s,*a): pass
+cfg=load();threading.Thread(target=watch,daemon=True).start()
+print(ts(),'INFO token-issuer 1.12.0 issuer=%s kid=%s listening on :8080'%(cfg.get('issuer'),cfg.get('signing_key_id')),flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+GATEWAY=$(pyapp <<'PY'
+import http.server,json,time,os,random,urllib.request
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+I=os.environ['INTROSPECT_URL'];V=os.environ.get('APP_VERSION')
+class H(http.server.BaseHTTPRequestHandler):
+    def j(s,c,b):
+        b=json.dumps(b).encode();s.send_response(c);s.send_header('content-length',str(len(b)));s.end_headers();s.wfile.write(b)
+    def do_GET(s): s.j(200,{'ok':True})
+    def do_POST(s):
+        n=int(s.headers.get('content-length') or 0);b=json.loads(s.rfile.read(n) or b'{}')
+        tok=s.headers.get('authorization','')[7:]
+        r=json.loads(urllib.request.urlopen(urllib.request.Request(I,data=json.dumps({'token':tok}).encode()),timeout=3).read())
+        if not r.get('active'):
+            extra=' %ss ago'%r['expired_seconds_ago'] if 'expired_seconds_ago' in r else ''
+            print(ts(),'WARN POST /v1/transfers 401 payout=%s client=%s: service token %s%s'%(b.get('payout'),r.get('client','?'),r.get('reason'),extra),flush=True)
+            return s.j(401,{'error':'invalid_token','reason':r.get('reason')})
+        print(ts(),'INFO POST /v1/transfers 202 payout=%s amount=%s %s client=%s'%(b.get('payout'),b.get('amount'),b.get('currency'),r['client']),flush=True)
+        s.j(202,{'transfer':'tr_%s'%os.urandom(5).hex()})
+    def log_message(s,*a): pass
+print(ts(),'INFO transfer-gateway %s listening on :8080, bank rail=SEPA-INST'%V,flush=True)
+http.server.ThreadingHTTPServer(('',8080),H).serve_forever()
+PY
+)
+
+WORKER=$(pyapp <<'PY'
+import os,json,time,random,urllib.request,urllib.error
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+T=os.environ['TOKEN_URL'];G=os.environ['TRANSFER_URL'];R=int(os.environ['TOKEN_REFRESH_SECONDS']);B=os.environ.get('BATCH_SIZE')
+def token():
+    return json.loads(urllib.request.urlopen(urllib.request.Request(T,data=json.dumps({'client':'disbursement-worker'}).encode()),timeout=5).read())['token']
+tok=token();got=time.time()
+print(ts(),'INFO disbursement-worker 6.3.1 started: batch_size=%s, transfer gateway %s'%(B,G),flush=True)
+print(ts(),'INFO service token acquired',flush=True)
+while True:
+    if time.time()-got>=R:
+        try: tok=token();got=time.time();print(ts(),'INFO service token refreshed',flush=True)
+        except Exception as e: print(ts(),'WARN token refresh failed: %s'%e,flush=True)
+    po='po_%s'%os.urandom(4).hex();amt='%.2f'%random.uniform(12,2400)
+    try:
+        urllib.request.urlopen(urllib.request.Request(G,data=json.dumps({'payout':po,'amount':amt,'currency':'EUR'}).encode(),headers={'authorization':'Bearer '+tok}),timeout=5).read()
+        print(ts(),'INFO payout %s EUR %s submitted'%(po,amt),flush=True)
+    except urllib.error.HTTPError as e:
+        print(ts(),'ERROR payout %s EUR %s not submitted: transfer-gateway %d %s %s; requeued'%(po,amt,e.code,e.reason,e.read().decode()),flush=True)
+    except Exception as e:
+        print(ts(),'ERROR payout %s not submitted: %s; requeued'%(po,e),flush=True)
+    time.sleep(random.uniform(3,5))
+PY
+)
+
+GROWTH=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO exp-assigner 0.3.0 loading experiments from /etc/experiments/active.yaml',flush=True)
+print(ts(),'ERROR yaml.scanner.ScannerError: mapping values are not allowed here\n  in "/etc/experiments/active.yaml", line 14, column 23',flush=True)
+sys.exit(1)
+PY
+)
+
+UPLIFT=$(pyapp <<'PY'
+import time,sys
+def ts(): return time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+print(ts(),'INFO computing uplift for exp-417 (checkout-button-color), 14 days',flush=True)
+time.sleep(3)
+print(ts(),'ERROR query exceeded memory limit: Resources exceeded during query execution: The query could not be executed in the allotted memory. Peak usage: 128% of limit.',flush=True)
+sys.exit(1)
+PY
+)
+
+apply <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: token-issuer-config, namespace: authn}
+data:
+  config.yaml: |
+    issuer: https://authn.acme.internal
+    signing_key_id: k-2026-11
+    session_ttl_seconds: 86400
+    allowed_clients: disbursement-worker,transfer-gateway,reconciler
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: token-issuer, namespace: authn, labels: {app: token-issuer}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: token-issuer}}
+  template:
+    metadata: {labels: {app: token-issuer}}
+    spec:
+      containers:
+      - name: issuer
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$ISSUER']
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        volumeMounts: [{name: conf, mountPath: /etc/token-issuer}]
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+      volumes:
+      - name: conf
+        configMap: {name: token-issuer-config}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: token-issuer, namespace: authn}
+spec:
+  selector: {app: token-issuer}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: transfer-gateway, namespace: disbursements, labels: {app: transfer-gateway}, annotations: {kubernetes.io/change-cause: "2.1.4"}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: transfer-gateway}}
+  template:
+    metadata: {labels: {app: transfer-gateway}}
+    spec:
+      containers:
+      - name: gateway
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$GATEWAY']
+        env:
+        - {name: APP_VERSION, value: "2.1.4"}
+        - {name: INTROSPECT_URL, value: "http://token-issuer.authn.svc.cluster.local/v1/introspect"}
+        - {name: IDEMPOTENCY_MODE, value: lenient}
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: transfer-gateway, namespace: disbursements}
+spec:
+  selector: {app: transfer-gateway}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: disbursement-worker, namespace: disbursements, labels: {app: disbursement-worker}, annotations: {kubernetes.io/change-cause: "6.3.1"}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: disbursement-worker}}
+  template:
+    metadata: {labels: {app: disbursement-worker}}
+    spec:
+      containers:
+      - name: worker
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$WORKER']
+        env:
+        - {name: TOKEN_URL, value: "http://token-issuer.authn.svc.cluster.local/v1/token"}
+        - {name: TRANSFER_URL, value: "http://transfer-gateway.disbursements.svc.cluster.local/v1/transfers"}
+        - {name: TOKEN_REFRESH_SECONDS, value: "120"}
+        - {name: BATCH_SIZE, value: "50"}
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: exp-assigner, namespace: growth-exp, labels: {app: exp-assigner}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: exp-assigner}}
+  template:
+    metadata: {labels: {app: exp-assigner}}
+    spec:
+      containers:
+      - name: assigner
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$GROWTH']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: uplift-report-1214, namespace: growth-exp}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: report
+        image: python:3.12-alpine
+        imagePullPolicy: IfNotPresent
+        command: ["python","-c",'$UPLIFT']
+        resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
+EOF
+
+kubectl -n authn rollout status deploy/token-issuer --timeout=180s >/dev/null
+kubectl -n disbursements rollout status deploy/transfer-gateway --timeout=180s >/dev/null
+kubectl -n disbursements rollout status deploy/disbursement-worker --timeout=180s >/dev/null
+sleep 40
+kubectl -n disbursements patch deploy disbursement-worker --type=json -p '[
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/3/value","value":"100"},
+ {"op":"add","path":"/metadata/annotations/kubernetes.io~1change-cause","value":"6.3.1: batch size 50 -> 100 for month-end volume"}]' >/dev/null
+kubectl -n disbursements rollout status deploy/disbursement-worker --timeout=180s >/dev/null
+sleep 60
+kubectl -n disbursements patch deploy transfer-gateway --type=json -p '[
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"2.2.0"},
+ {"op":"replace","path":"/spec/template/spec/containers/0/env/2/value","value":"strict"},
+ {"op":"add","path":"/metadata/annotations/kubernetes.io~1change-cause","value":"2.2.0: strict idempotency-key validation"}]' >/dev/null
+kubectl -n disbursements rollout status deploy/transfer-gateway --timeout=180s >/dev/null
+sleep 60
+kubectl -n authn patch configmap token-issuer-config --type=merge -p '{"data":{"config.yaml":"issuer: https://authn.acme.internal\nsigning_key_id: k-2026-11\n# SEC-2231: shorten service session lifetime\nsession_ttl_seconds: 60\nallowed_clients: disbursement-worker,transfer-gateway,reconciler\n"}}' >/dev/null
+# wait for the first expired-token rejection
+for _ in $(seq 70); do
+  kubectl -n disbursements logs deploy/transfer-gateway --tail=-1 | grep -c 'service token expired' >/dev/null && break
+  sleep 5
+done
+echo "injected ho5-session-ttl"
