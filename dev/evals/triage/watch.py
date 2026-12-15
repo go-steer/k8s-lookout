@@ -131,6 +131,19 @@ def first_fault(ss: list[Session]) -> Session | None:
     return next((s for s in ss if s.cls == "fault"), None)
 
 
+def critical_fault(ss: list[Session]) -> Session | None:
+    return next((s for s in ss if s.cls == "fault" and (s.opener or {}).get("severity") == "critical"), None)
+
+
+def chosen_fault(ss: list[Session]) -> Session | None:
+    """The session an incident run starts from: the first critical one on
+    the fault, else the first on the fault. The first session is often a
+    readiness blip from the fault's own rollout; a critical signal that
+    follows it (endpoints empty, a storm, a capacity drop) is the page an
+    on-call agent would pick up."""
+    return critical_fault(ss) or first_fault(ss)
+
+
 def fault_in_followup(ss: list[Session]) -> Session | None:
     return next((s for s in ss if s.cls != "fault" and "fault" in s.followup_classes), None)
 
@@ -142,6 +155,8 @@ def summarize_opener(p: dict | None) -> dict:
         "kind": p.get("kind", ""), "reason": p.get("reason", ""), "severity": p.get("severity", ""),
         "object": "/".join(x for x in (p.get("kind_of_object", ""), p.get("namespace", ""), p.get("name", "")) if x),
         "message": (p.get("message") or "")[:240], "enriched": bool(p.get("enrichment")),
+        "enrichment_bytes": len(json.dumps(p["enrichment"])) if p.get("enrichment") else 0,
+        "payload_bytes": len(json.dumps(p)),
     }
 
 
@@ -152,6 +167,7 @@ def record(case: str, ss: list[Session], t_inject: dt.datetime, t_verified: dt.d
         return None if t is None else round((t - t_inject).total_seconds(), 1)
 
     hit = first_fault(ss)
+    chosen = chosen_fault(ss)
     joined = fault_in_followup(ss)
     return {
         "case": case,
@@ -163,6 +179,8 @@ def record(case: str, ss: list[Session], t_inject: dt.datetime, t_verified: dt.d
         "detect_after_verify_s": (round((hit.opened - t_verified).total_seconds(), 1)
                                   if hit and t_verified else None),
         "opener": summarize_opener(hit.opener) if hit else {},
+        "chosen_after_s": rel(chosen.opened) if chosen else None,
+        "chosen": summarize_opener(chosen.opener) if chosen else {},
         "fault_in_followup_of": summarize_opener(joined.opener) if joined and not hit else {},
         "sessions": {c: sum(1 for s in ss if s.cls == c) for c in ("fault", "noise", "baseline")},
         "timeline": [{"after_s": rel(s.opened), "class": s.cls, "followups": s.followups,
@@ -173,17 +191,20 @@ def record(case: str, ss: list[Session], t_inject: dt.datetime, t_verified: dt.d
 def report_md(rows: list[dict]) -> str:
     """A markdown table of the watch.jsonl rows."""
     lines = [
-        "| case | detected | after inject | after verify | opener | sev | enriched | sessions f/n/b |",
+        "| case | detected | after inject | after verify | first opener | sev | handed to the arms | sessions f/n/b |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         o = r.get("opener") or {}
+        c = r.get("chosen") or {}
+        handed = (f"{c.get('kind', '')} {c.get('object', '')} ({c.get('severity') or 'no severity'}, "
+                  f"{_fmt_s(r.get('chosen_after_s'))}, enrichment {c.get('enrichment_bytes', 0)} B)") if c else ""
         sess = r.get("sessions", {})
         det = "yes" if r["detected"] else ("in followup" if r.get("fault_in_followup_of") else "no")
         lines.append(
             f"| {r['case']} | {det} | {_fmt_s(r.get('detect_after_s'))} | {_fmt_s(r.get('detect_after_verify_s'))} "
             f"| {o.get('kind', '')} {o.get('object', '')} | {o.get('severity', '')} "
-            f"| {'yes' if o.get('enriched') else ''} "
+            f"| {handed} "
             f"| {sess.get('fault', 0)}/{sess.get('noise', 0)}/{sess.get('baseline', 0)} |")
     n = len(rows)
     d = sum(1 for r in rows if r["detected"])

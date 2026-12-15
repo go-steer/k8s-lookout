@@ -1170,6 +1170,27 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(row["fault_in_followup_of"]["object"], "Pod/decoy/p")
         self.assertIn("| c | in followup |", watch.report_md([row]))
 
+    def test_chosen_prefers_critical(self):
+        evs = [e for e in map(watch.parse_stub_line, [
+            _inject("2026-12-15T10:00:05Z", "a", "k8s-event", {"kind": "k8s-event", "namespace": "shop"}),
+            _inject("2026-12-15T10:00:40Z", "b", "k8s-event",
+                    {"kind": "objectstate.endpoints_empty", "namespace": "shop", "severity": "critical",
+                     "enrichment": {"bundle": "x" * 100}}),
+        ]) if e]
+        t0 = watch.parse_time(self.T0)
+        ss = watch.sessions(evs, {"shop"}, set(), t0)
+        self.assertEqual(watch.first_fault(ss).sid, "a")
+        self.assertEqual(watch.chosen_fault(ss).sid, "b")
+        row = watch.record("c", ss, t0, None, {"shop"}, set(), 600)
+        self.assertEqual(row["detect_after_s"], 5.0)
+        self.assertEqual(row["chosen_after_s"], 40.0)
+        self.assertEqual(row["chosen"]["kind"], "objectstate.endpoints_empty")
+        self.assertGreater(row["chosen"]["enrichment_bytes"], 100)
+        self.assertIn("objectstate.endpoints_empty shop (critical, 40s, enrichment 114 B)", watch.report_md([row]))
+        # No critical session: the first one on the fault.
+        self.assertEqual(watch.chosen_fault(ss[:1]).sid, "a")
+        self.assertIsNone(watch.critical_fault(ss[:1]))
+
     def test_classify_word_boundary(self):
         self.assertEqual(watch.classify({"namespace": "", "message": "shopping/x"}, {"shop"}, set()), "baseline")
         self.assertEqual(watch.classify({"namespace": "other"}, {"shop"}, set()), "baseline")
@@ -1180,6 +1201,9 @@ class WatchTest(unittest.TestCase):
         self.assertNotIn("SENTINEL_PROFILE", c._script_env())
         c.sentinel_profile = "production"
         self.assertEqual(c._script_env()["SENTINEL_PROFILE"], "production")
+        self.assertNotIn("INJECT_MAX_BYTES", c._script_env())
+        c.inject_cap = 65536
+        self.assertEqual(c._script_env()["INJECT_MAX_BYTES"], "65536")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,9 @@
 #   SETTLE          optional duration for --settle (e.g. 2m for crash-blip);
 #                   unset omits --settle so the sentinel runs its 0 (off)
 #                   default and smoke-tier crashloop stays unchanged.
+#   INJECT_MAX_BYTES optional; the stub's inject cap (default 8192, a
+#                   pre-v3.3.0 core-agent) and the sentinel's
+#                   --inject-max-bytes, with --enrich-cap at 3/4 of it.
 #   SENTINEL_PROFILE drill (default) or production. drill runs the
 #                   explicit source list and drill-speed timings below;
 #                   production runs deploy/'s shipped args (auto sources,
@@ -59,6 +62,10 @@ kubectl -n "$SENTINEL_NS" create configmap stub-daemon \
   --from-file=stub-daemon.py="$root/dev/drills/stub-daemon.py" \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f "$(examples_root)/sentinel/10-stub-daemon.yaml"
+# The stub's inject cap: 8 KiB like a pre-v3.3.0 core-agent unless
+# INJECT_MAX_BYTES asks for more. Always set, so a later run without
+# it puts the default back (and the pod restarts onto a changed script).
+kubectl -n "$SENTINEL_NS" set env deploy/stub-daemon "STUB_INJECT_MAX_BYTES=${INJECT_MAX_BYTES:-8192}"
 
 echo "▸ shipped deploy/ manifests (RBAC unmodified)"
 # -k, not -f: deploy/ carries a kustomization.yaml (for the no-clone
@@ -168,6 +175,13 @@ echo "▸ patching watcher: image=$image profile=$profile sources=$sources"
 # run every other scenario.
 if [[ "$profile" == drill ]] && kubectl get crd certificates.cert-manager.io >/dev/null 2>&1; then
   args+=("--expiry-acme-grace=60s")
+fi
+if [[ -n "${INJECT_MAX_BYTES:-}" ]]; then
+  # A daemon that takes bigger injects: fit payloads to it and let the
+  # enrichment bundle use three quarters of it (the rest is headroom
+  # for the payload's other fields and the double-JSON envelope).
+  echo "▸ inject ceiling: --inject-max-bytes=$INJECT_MAX_BYTES --enrich-cap=$((INJECT_MAX_BYTES * 3 / 4))"
+  args+=("--inject-max-bytes=$INJECT_MAX_BYTES" "--enrich-cap=$((INJECT_MAX_BYTES * 3 / 4))")
 fi
 if [[ -n "${SETTLE:-}" ]]; then
   echo "▸ settle gate enabled: --settle=$SETTLE"
