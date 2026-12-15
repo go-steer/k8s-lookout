@@ -25,6 +25,7 @@
 # Afterwards, point the eval at it:
 #   export KUBECONFIG="$OUT/kubeconfig" LOOKOUT_EXAMPLES_CONTEXT="$CTX"
 #   export TRIAGE_GKE_PROJECT="$PROJECT" TRIAGE_GKE_LOCATION="$ZONE" TRIAGE_GKE_CLUSTER="$CLUSTER"
+#   export TRIAGE_SENTINEL_REGISTRY="$SENTINEL_REGISTRY"
 
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -53,6 +54,13 @@ KUBECONFIG="$KUBECONFIG_GKE" gcloud container clusters get-credentials "$CLUSTER
   --project "$PROJECT" >/dev/null 2>&1
 export KUBECONFIG="$KUBECONFIG_GKE" LOOKOUT_EXAMPLES_CONTEXT="$CTX"
 
+if ! exists gcloud artifacts repositories describe "$AR_REPO" --location "$REGION" --project "$PROJECT"; then
+  log "creating Artifact Registry repo $AR_REPO in $REGION (the tree-built sentinel goes here)"
+  gcloud artifacts repositories create "$AR_REPO" --repository-format docker --location "$REGION" \
+    --project "$PROJECT" --labels "$LABELS" --quiet
+fi
+gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet >/dev/null 2>&1
+
 log "examples stack: sentinel, stub daemon, demo workloads"
 (cd "$root" && examples/sentinel/up)
 kubectl apply -f "$root/examples/workloads/" >/dev/null
@@ -62,4 +70,5 @@ log "ready. Next: ./grant-iam (review it first), then:"
 cat >&2 <<EOF
   export KUBECONFIG=$KUBECONFIG_GKE LOOKOUT_EXAMPLES_CONTEXT=$CTX
   export TRIAGE_GKE_PROJECT=$PROJECT TRIAGE_GKE_LOCATION=$ZONE TRIAGE_GKE_CLUSTER=$CLUSTER
+  export TRIAGE_SENTINEL_REGISTRY=$SENTINEL_REGISTRY
 EOF

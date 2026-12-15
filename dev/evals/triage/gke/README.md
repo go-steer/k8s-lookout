@@ -44,9 +44,17 @@ dev/evals/triage/gke/down        # deletes everything up and grant-iam created
   cases anywhere else. `ho3-spread-label`'s fault, a spread constraint on
   `topology.kubernetes.io/zone`, isn't a fault on GKE at all, because every
   GKE node carries that label.
-- **Sentinel image:** the runner can't build the sentinel from the tree
-  here, because GKE nodes can't pull a local image and it pushes to no
-  registry. It runs the released image (`examples/sentinel/up`'s default),
-  warns on stderr, and records `"source": "released"` in `meta.json`. Pass
-  `--sentinel-image` with an image the nodes can pull to run other code
-  (#920; see the main README's "The sentinel's image").
+- **Sentinel image:** GKE nodes can't pull an image from the local docker
+  daemon, so `./up` creates an Artifact Registry repo, `triage-eval-gke`,
+  and prints `TRIAGE_SENTINEL_REGISTRY` for it. With that set (or
+  `--sentinel-registry`), the runner builds the sentinel from the tree,
+  pushes it there tagged with the commit, and records `"source": "pushed"`
+  in `meta.json`. The nodes pull as the default compute service account. A
+  cluster on a custom node service account needs
+  `roles/artifactregistry.reader` on the repo. Without a registry the runner
+  falls back to the released image with a warning (#920; see the main
+  README's "The sentinel's image").
+- **Demo baseline:** before each case the runner re-applies
+  `examples/workloads/` and waits for it. GKE replaces nodes on
+  auto-upgrade, and that deletes the bare `vantage` Pod, which
+  `bad-rollout`'s verify gate execs into.

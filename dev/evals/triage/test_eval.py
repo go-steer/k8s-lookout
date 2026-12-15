@@ -923,6 +923,13 @@ class SentinelImageTest(unittest.TestCase):
         off_kind = sentinel_plan("", "")
         self.assertEqual((off_kind["source"], off_kind["image"]), ("released", RELEASED_SENTINEL_IMAGE))
         self.assertIn("--sentinel-image", off_kind["note"])  # the fallback says so, and how to change it
+        self.assertIn("--sentinel-registry", off_kind["note"])
+        pushed = sentinel_plan("", "", "us-central1-docker.pkg.dev/p/triage-eval-gke/", "0123456789abcdef")
+        self.assertEqual(pushed, {"source": "pushed",
+                                  "image": "us-central1-docker.pkg.dev/p/triage-eval-gke/lookout:triage-eval-0123456789ab"})
+        # kind side-loads whatever the registry says; a pin beats both
+        self.assertEqual(sentinel_plan("", "lookout-examples", "r", "c")["source"], "tree")
+        self.assertEqual(sentinel_plan("ghcr.io/x:v1", "", "r", "c")["source"], "pinned")
 
     def test_released_image_is_sentinel_ups_default(self):
         up = (Path(__file__).resolve().parents[3] / "examples" / "sentinel" / "up").read_text()
@@ -937,6 +944,9 @@ class SentinelImageTest(unittest.TestCase):
     def test_flag(self):
         build = load_runner().build_parser()
         self.assertEqual(build.parse_args(["run"]).sentinel_image, "")
+        with mock.patch.dict(os.environ, {"TRIAGE_SENTINEL_REGISTRY": "reg.example/p/r"}):
+            self.assertEqual(load_runner().build_parser().parse_args(["run"]).sentinel_registry, "reg.example/p/r")
+        self.assertEqual(build.parse_args(["run", "--sentinel-registry", "x/y"]).sentinel_registry, "x/y")
         args = build.parse_args(["run", "--sentinel-image", RELEASED_SENTINEL_IMAGE])
         self.assertEqual(args.sentinel_image, RELEASED_SENTINEL_IMAGE)
 
@@ -953,6 +963,44 @@ class SentinelImageTest(unittest.TestCase):
                                "running_image_id": "sha256:pod",
                                "version": "lookout v1.2.3-dev (commit abc, built now)"})
         self.assertEqual(c._script_env()["LOOKOUT_IMAGE"], TREE_SENTINEL_IMAGE)  # scenario re-runs keep it
+
+    def test_pushed_build_is_pushed_not_side_loaded(self):
+        c = FakeSentinelCluster()
+        plan = sentinel_plan("", "", "reg.example/p/r", "abcdef")
+        with mock.patch.object(cluster, "build_sentinel_image", return_value="sha256:built") as build, \
+                mock.patch.object(cluster, "kind_load_image") as load, \
+                mock.patch.object(cluster, "push_image") as push:
+            rec = c.setup_sentinel(plan, "", "v1.2.3-dev", "abcdef", self.LOG)
+        build.assert_called_once_with("reg.example/p/r/lookout:triage-eval-abcdef", "v1.2.3-dev", "abcdef", self.LOG)
+        push.assert_called_once_with("reg.example/p/r/lookout:triage-eval-abcdef", self.LOG)
+        load.assert_not_called()
+        self.assertEqual(c.deployed, ["reg.example/p/r/lookout:triage-eval-abcdef"])
+        self.assertEqual((rec["source"], rec["built_image_id"]), ("pushed", "sha256:built"))
+
+    def test_push_command_and_failure(self):
+        calls = []
+        with mock.patch.object(cluster, "_logged", side_effect=lambda cmd, log, timeout, env=None:
+                               calls.append(cmd) or True):
+            cluster.push_image("reg.example/p/r/lookout:t", self.LOG)
+        self.assertEqual(calls, [["docker", "push", "reg.example/p/r/lookout:t"]])
+        with mock.patch.object(cluster, "_logged", return_value=False):
+            with self.assertRaisesRegex(ClusterError, "configure-docker"):
+                cluster.push_image("reg.example/p/r/lookout:t", self.LOG)
+
+    def test_ensure_baseline_reapplies_workloads_and_waits_for_vantage(self):
+        c = Cluster(Path("lookout"), Path("state"))
+        calls = []
+        with mock.patch.object(Cluster, "kubectl", side_effect=lambda self_, *a, **kw: calls.append(a) or "",
+                               autospec=True):
+            c.ensure_baseline()
+        self.assertEqual(calls[0], ("apply", "-f", str(cluster.REPO_ROOT / "examples" / "workloads")))
+        waited = {a[4] for a in calls if "rollout" in a}
+        self.assertEqual(waited, {"deploy/web", "deploy/api", "deploy/worker"})
+        self.assertEqual(calls[-1][:4], ("-n", cluster.DEMO_NS, "wait", "pod/vantage"))
+        manifests = {f.name for f in (cluster.REPO_ROOT / "examples" / "workloads").iterdir()}
+        self.assertIn("40-vantage.yaml", manifests)  # the bare Pod verify gates exec into
+        for d in cluster.BASELINE_DEPLOYMENTS:
+            self.assertTrue(any(d in m for m in manifests), d)
 
     def test_pinned_image_is_side_loaded_only_from_a_local_daemon_on_kind(self):
         for kind, local, loads in (("lookout-examples", "sha256:local", 1), ("lookout-examples", "", 0),
