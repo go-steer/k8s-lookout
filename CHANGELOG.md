@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-15
+
+**This release puts the whole object in front of a troubleshooting agent in one lookout call.** `triage spec` and the bundle (MCP `k8s_triage_workload`) now carry the target's complete spec (`spec=`: every field the object sets, minus the API server's defaults, #918) and its complete status (`status=`), plus `quantity_notes=` when a request or limit almost certainly has the wrong unit, such as a `512m` memory limit. They also show ConfigMap values: `triage spec ConfigMap/…` and the bundle, for every ConfigMap the target's pods use, with credential lines in config files masked; Secrets stay keys-only. The sentinel's incident enrichment carries the complete spec and status whenever they fit `--enrich-cap`. The bundle now names a writer of the replica count other than the HorizontalPodAutoscaler (`scale.foreign_writer`), such as a GitOps sync or a CronJob fighting the autoscaler. Other additions say what holds a stuck deletion, which placement term or host port keeps a pod Unschedulable, which source wins for a variable set twice, and what a refused ServiceAccount is bound to. The default bundle is smaller (`--verbose` restores the old output), and Go 1.26.12 with `golang.org/x/net` v0.64.0 clears five advisories.
+
 ### Added
 
 - **The bundle names a writer of the replica count other than the workload's HorizontalPodAutoscaler: `scale.foreign_writer` in the delta section.**
