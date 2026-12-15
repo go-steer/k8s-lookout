@@ -127,7 +127,7 @@ func New(deps Deps) checks.Command {
 			"triage": {Hide: []string{"cert-warn", "store-cluster", "lists", "lists-preflight"}},
 		},
 		UsesSince: true, // the events and logs sections' lookback
-		Summary:   "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback and, for an Unschedulable pod, its placement checked against the nodes; routine Normal events and healthy neighbors are summarized, not listed, and a line another section already says is left out — the same event on every pod is one line with pods=N (verbose lists every row).",
+		Summary:   "The first call of every incident: one correlated snapshot of a workload — sanitized spec, everything abnormal, event timeline, broken dependency edges, blast radius, distilled logs — sectioned into a single payload instead of 5–6 separate reads. The spec carries command/args, pull secrets, volumes, mounts and placement; delta carries the last revisions for a rollback, for an Unschedulable pod its placement checked against the nodes, and, under an autoscaler, any other writer of the replica count (a sync job or kubectl re-setting replicas); routine Normal events and healthy neighbors are summarized, not listed, and a line another section already says is left out — the same event on every pod is one line with pods=N (verbose lists every row).",
 		Flags: []emit.FlagSpec{
 			{Name: "incident", Type: emit.FlagString, Default: "",
 				Help: "inject payload JSON (the message a lookout-watch incident session starts with); its object reference resolves to the target workload via the owner chain, or for a Service via its selector — alternative to --workload"},
@@ -151,6 +151,7 @@ func New(deps Deps) checks.Command {
 			checks.Kind("bundle.target", "the head record: which workload the bundle is about and which sections follow", emit.SeverityInfo),
 			checks.Kind(KindRolloutRevision, "delta section, Deployment targets: one recent revision of the pod template, from its ReplicaSet, newest first and at most 3 — images, desired/ready replicas, age, and which template fields changed from the revision before (names, never values)", emit.SeverityInfo),
 			checks.Kind(KindEventNormalSummary, "events section, default (not --verbose): one object's routine Normal events folded into one line — summed count, reason names, first/last seen; rollout-relevant Normal reasons (ScalingReplicaSet, Killing, DeploymentRollback, Preempted, TriggeredScaleUp, NotTriggerScaleUp, …) stay expanded as event.normal", emit.SeverityInfo),
+			checks.Kind(KindScaleForeignWriter, "delta section, Deployment and StatefulSet targets of a HorizontalPodAutoscaler: something other than the autoscaler writes spec.replicas. warning: within --since, the current ReplicaSet was scaled down to a size no SuccessfulRescale event of the autoscaler announced, or the autoscaler scaled up to a size it had already reached while announcing no scale-down; managedFields name the writer at the moment of a visible scale-down, else the object's recent writers, and the field's current owner. info: no such scale-down yet, but a server-side-apply manager owns spec.replicas, so its next apply resets it. Manager strings are tool names, never people", emit.SeverityWarning),
 			checks.Kind(KindRadiusHealthy, "radius section, default (not --verbose): the neighbors judged healthy, counted by kind instead of listed — a neighbor is folded only when its own status says healthy and no delta or edges finding names it; anything unjudgeable stays a radius.neighbor line. The target's own ReplicaSets are not counted, and a neighbor a delta or edges finding names is not repeated as a radius.neighbor line by default (#911)", emit.SeverityInfo),
 		}, composedKinds()...),
 		Output: append([]checks.OutputField{
@@ -175,6 +176,13 @@ func New(deps Deps) checks.Command {
 			{Name: "live_limits", Doc: "on a controller's spec.container: the container's limits on its live Pods, as live_requests is for requests — e.g. memory=96Mi under a template that sets no limit"},
 			{Name: "live_source", Doc: "beside live_requests/live_limits: LimitRange/<name> when the LimitRanger admission plugin recorded defaulting them (the Pod's kubernetes.io/limit-ranger annotation), a bare LimitRange when the namespace's LimitRanges could not be read (skipped= names them) or none matches any longer; omitted when something else changed them (a mutating webhook, or a rollout still replacing pods — rollout.revision says whether resources changed)"},
 			{Name: "live_pods", Doc: "beside live_requests/live_limits: N/M — how many of the M live pods running the container hold the values shown, when not all of them do"},
+			{Name: "hpa", Doc: "on scale.foreign_writer: the HorizontalPodAutoscaler targeting the workload, as HorizontalPodAutoscaler/<name>"},
+			{Name: "hpa_desired", Doc: "on scale.foreign_writer: the autoscaler's status.desiredReplicas"},
+			{Name: "foreign_scales", Doc: "on scale.foreign_writer: each size the current ReplicaSet was scaled down to that no autoscaler SuccessfulRescale announced, as `to N xCOUNT between FIRST and LAST`, or `at LAST` when once (events aggregate repeats, so COUNT is how often; xCOUNT+ when an event the aggregator combined from different messages contributed, which counts once), joined by \"; \""},
+			{Name: "writer", Doc: "on scale.foreign_writer: the managedFields entry that wrote the object within 30s of the last foreign scale-down, as manager (Operation[ subresource], time) — the likely writer, named even after the autoscaler took spec.replicas back"},
+			{Name: "hpa_scale_ups", Doc: "on scale.foreign_writer: the autoscaler's SuccessfulRescale scale-ups in the window, as `to N at T` or `to N xCOUNT between FIRST and LAST`, ordered by their last announcement — present when it scaled up to a size it had already reached (to 6 twice, to 4 after 6) and announced no scale-down, so the count fell without it; survives the event aggregator combining the Deployment's own scale events"},
+			{Name: "recent_writers", Doc: "on scale.foreign_writer, when no write lines up with a visible scale-down: every managedFields entry other than the autoscaler's and status that wrote the object within --since, newest first, first 3 then +N more, in the writer's form"},
+			{Name: "replicas_owner", Doc: "on scale.foreign_writer: the managedFields entries other than the autoscaler's that own spec.replicas now, in the writer's form; omitted when the autoscaler owns it"},
 			{Name: "revision", Doc: "on rollout.revision: the ReplicaSet's deployment.kubernetes.io/revision"},
 			{Name: "current", Doc: "on rollout.revision: \"true\" on the newest revision, the one the Deployment is rolling to or running"},
 			{Name: "images", Doc: "on rollout.revision: the revision's container images, in container order"},
@@ -215,6 +223,8 @@ func composedOutput() []checks.OutputField {
 		"sa_grants": true, "sa_missing": true, "resource": true, "env_shadows": true,
 		"neighbors": true, "reasons": true, "revision": true, "current": true,
 		"images": true, "changed": true, "observed": true, "skipped": true,
+		"hpa": true, "hpa_desired": true, "foreign_scales": true, "writer": true, "replicas_owner": true,
+		"hpa_scale_ups": true, "recent_writers": true,
 		checks.DetailDeletingFor: true, checks.DetailFinalizers: true,
 		memory.DetailTriageStatus: true, memory.DetailTriageRootCause: true,
 		memory.DetailTriageAction: true, memory.DetailTriageSession: true,
@@ -374,8 +384,11 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	// Fetch bounded workload events up front so any RBAC refusal on core/v1
 	// events is recorded on the bundle.target head alongside LoadCluster gaps.
 	verbose := inv.Flags.Bool("verbose")
-	var podEvents []corev1.Event
-	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now(), !verbose, &podEvents)
+	var podEvents, scaleEvents []corev1.Event
+	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now(), !verbose, &podEvents, &scaleEvents)
+	// The namespace's autoscalers: does one own the target's replica
+	// count, and does something else write it too (scale_writer.go).
+	hpas, hpaErr := bundleAutoscalers(ctx, client, wl)
 	// The namespace's LimitRanges, read only when a pod says one
 	// defaulted its resources: they name the source of a limit the
 	// template never set (#899).
@@ -421,26 +434,9 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 			refused = append(refused, r.String())
 		}
 	}
-	if limitRangeErr != nil {
-		if note == "" {
-			note = "limitranges"
-		} else {
-			note += ",limitranges"
-		}
-		if r, ok := checks.ForbiddenRefusal(limitRangeErr); ok {
-			refused = append(refused, r.String())
-		}
-	}
-	if claimErr != nil {
-		if note == "" {
-			note = skippedClaims
-		} else {
-			note += "," + skippedClaims
-		}
-		if r, ok := checks.ForbiddenRefusal(claimErr); ok {
-			refused = append(refused, r.String())
-		}
-	}
+	note, refused = addReadGap(note, refused, "limitranges", limitRangeErr)
+	note, refused = addReadGap(note, refused, skippedClaims, claimErr)
+	note, refused = addReadGap(note, refused, skippedHPAs, hpaErr)
 	if note != "" {
 		head.Details = append(head.Details, emit.Field{Key: "skipped", Value: note})
 	}
@@ -516,6 +512,8 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	deltaObjs.PlacementHostPorts = HostPortsOf(ctx, client, cluster, listNS)
 	deltaObjs.LimitRanges = limitRanges
 	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjs)
+	deltaFs = append(deltaFs, scaleWriterFindings(wl, cluster.WorkloadObject(wl), currentReplicaSet(wl, cluster.Objects()),
+		hpas, scaleEvents, inv.Scope.Since, deps.now())...)
 	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {
 		return 0, err
 	}
@@ -577,6 +575,24 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	return cluster.Scanned() + eventCount + lines, nil
 }
 
+// addReadGap records a scoped read the bundle could not make: its
+// name on the head's skipped= note and, when the API refused it, the
+// refusal for the head's message. A nil err changes nothing.
+func addReadGap(note string, refused []string, name string, err error) (string, []string) {
+	if err == nil {
+		return note, refused
+	}
+	if note == "" {
+		note = name
+	} else {
+		note += "," + name
+	}
+	if r, ok := checks.ForbiddenRefusal(err); ok {
+		refused = append(refused, r.String())
+	}
+	return note, refused
+}
+
 const maxBundleEvents = 25
 
 type eventGroupKey struct {
@@ -615,8 +631,11 @@ type eventGroup struct {
 // podEvents, when non-nil, also collects the matched pod Events the
 // delta section reads (delta.WantsEvent) — before the --since cutoff,
 // which bounds the timeline, not the evidence (#879, #880). One List
-// feeds both sections.
-func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.Snapshot, root graph.NodeID, wl emit.WorkloadRef, since time.Duration, now time.Time, fold bool, podEvents *[]corev1.Event) ([]emit.Finding, int, error) {
+// feeds both sections. scaleEvents, when non-nil, collects the
+// workload's ScalingReplicaSet events and every autoscaler's
+// SuccessfulRescale in the namespace, for scaleWriterFindings, also
+// before the cutoff (it applies --since itself).
+func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.Snapshot, root graph.NodeID, wl emit.WorkloadRef, since time.Duration, now time.Time, fold bool, podEvents, scaleEvents *[]corev1.Event) ([]emit.Finding, int, error) {
 	if wl.Namespace == "" {
 		return nil, 0, nil
 	}
@@ -674,7 +693,15 @@ func bundleEvents(ctx context.Context, client kubernetes.Interface, snap *graph.
 		if podEvents != nil {
 			*podEvents = (*podEvents)[:0]
 		}
+		if scaleEvents != nil {
+			*scaleEvents = (*scaleEvents)[:0]
+		}
 	}, func(ev *corev1.Event) {
+		// Before the match: an autoscaler's rescales are on the
+		// autoscaler, which the workload's subtree does not include.
+		if scaleEvents != nil && isScaleEvent(ev, wl) {
+			*scaleEvents = append(*scaleEvents, *ev)
+		}
 		io := ev.InvolvedObject
 		ns := io.Namespace
 		if ns == "" {

@@ -390,6 +390,14 @@ when:
 - replica counts are moving on their own — HPA thrash detection lives
   here (`event.hpa_thrash`, with the replica sequence recovered from
   `SuccessfulRescale` events).
+  When something other than the HPA keeps resetting the count (a GitOps
+  sync applying a manifest that still sets `replicas:`, a CronJob, a
+  `kubectl scale`), the bundle's delta section says so first:
+  `scale.foreign_writer` on the workload, with the unannounced
+  scale-downs (`foreign_scales=`) or the HPA scaling back up to sizes it
+  already reached (`hpa_scale_ups=`), and the writer from managedFields
+  (`writer=`, `recent_writers=`, `replicas_owner=`). Each such write
+  deletes pods, so users see drops with no crash anywhere.
 
 ```lookout
 lookout triage events --workload=Deployment/prod/api --since=1h
