@@ -220,7 +220,9 @@ type Signal struct {
 	// ProbeWarmup marks an Unhealthy event that is a readiness or
 	// startup probe failing while its container is still coming up:
 	// not Ready since it last started, inside the startup grace
-	// (--unhealthy-startup-grace). Stamped by the k8s-events source
+	// (--unhealthy-startup-grace), or in a run that ended inside the
+	// grace before it came up (the crash is the crash-loop gates'
+	// signal). Stamped by the k8s-events source
 	// from the pod cache, false whenever the pod is unknown, and read
 	// by the filter's unhealthy_warmup gate. Pipeline-internal, like
 	// PullClass.
