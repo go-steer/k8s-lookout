@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -153,6 +154,7 @@ func serviceCallers(ctx context.Context, client kubernetes.Interface, cluster *s
 		ref  emit.WorkloadRef
 		svcs map[string]bool
 		vars map[string]bool
+		pods map[string]*corev1.Pod
 	}
 	callers := map[string]*caller{}
 	for i := range all {
@@ -172,8 +174,9 @@ func serviceCallers(ctx context.Context, client kubernetes.Interface, cluster *s
 					ref := podController(p)
 					k := ref.String()
 					if callers[k] == nil {
-						callers[k] = &caller{ref: ref, svcs: map[string]bool{}, vars: map[string]bool{}}
+						callers[k] = &caller{ref: ref, svcs: map[string]bool{}, vars: map[string]bool{}, pods: map[string]*corev1.Pod{}}
 					}
+					callers[k].pods[p.Name] = p
 					callers[k].svcs["Service/"+s.namespace+"/"+s.name] = true
 					callers[k].vars[e.Name] = true
 				}
@@ -185,6 +188,8 @@ func serviceCallers(ctx context.Context, client kubernetes.Interface, cluster *s
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	// When none of the target's current pods was Ready yet (#940).
+	from, to, haveWindow := unreadyWindow(pods)
 	var out []emit.Finding
 	for i, k := range keys {
 		if i == maxCallers {
@@ -205,8 +210,19 @@ func serviceCallers(ctx context.Context, client kubernetes.Interface, cluster *s
 				{Key: "via", Value: "env"},
 				{Key: "calls", Value: strings.Join(sortedKeys(c.svcs), ",")},
 				{Key: "env_vars", Value: strings.Join(sortedKeys(c.vars), ",")},
+				{Key: "pods", Value: strconv.Itoa(len(c.pods))},
 			},
 		})
+		if haveWindow {
+			cps := make([]*corev1.Pod, 0, len(c.pods))
+			for _, p := range c.pods {
+				cps = append(cps, p)
+			}
+			if names := startedInWindow(cps, from, to); names != "" {
+				f := &out[len(out)-1]
+				f.Details = append(f.Details, emit.Field{Key: "started_before_target_ready", Value: names})
+			}
+		}
 	}
 	return out, nil
 }

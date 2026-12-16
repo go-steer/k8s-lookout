@@ -67,8 +67,11 @@ Without a live topology snapshot the watcher reads only that node's pods
 
 The `kind=storm` inject itself (abridged) names the ancestor, the spread,
 and representative incidents, and carries the same node bundle as the seed
-incident (spec, conditions, and the pods on the node as the radius). A storm
-grouped under a workload instead carries that workload's full bundle:
+incident (spec, conditions, and the pods on the node as the radius), because
+the node is NotReady. A storm grouped under a workload carries that workload's
+full bundle instead. A storm keyed on a node that is Ready, schedulable and
+free of pressure carries the bundles of the workloads it grouped
+(`members_bundled=`, `node_ready=True`): those pods only shared the node.
 
 ```json
 {"kind":"storm","fingerprint":"sha256:48bb2e3a…","severity":"critical",

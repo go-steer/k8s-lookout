@@ -16,6 +16,7 @@ package bundle
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,6 +146,8 @@ func Build(ctx context.Context, client kubernetes.Interface, cluster *state.Clus
 	// Who calls the target: pods anywhere whose environment names one
 	// of its Services (callers.go).
 	callerFs, callerErr := serviceCallers(ctx, client, cluster, wl, pods, opts, clusterPods)
+	// What the target calls: Services its environment names (callees.go).
+	calleeFs, calleeErr := serviceCallees(ctx, client, cluster, wl, pods, opts.CallerNamespaces)
 
 	// Head: what this bundle is about and how to read it.
 	head := emit.Finding{
@@ -187,6 +190,7 @@ func Build(ctx context.Context, client kubernetes.Interface, cluster *state.Clus
 	note, refused = addReadGap(note, refused, skippedClaims, claimErr)
 	note, refused = addReadGap(note, refused, skippedHPAs, hpaErr)
 	note, refused = addReadGap(note, refused, skippedCallers, callerErr)
+	note, refused = addReadGap(note, refused, skippedCallees, calleeErr)
 	if note != "" {
 		head.Details = append(head.Details, emit.Field{Key: "skipped", Value: note})
 	}
@@ -304,7 +308,7 @@ func Build(ctx context.Context, client kubernetes.Interface, cluster *state.Clus
 		radiusFs = dietRadius(radiusFs, own, flagged, objIdx)
 		radiusFs = foldHealthyNeighbors(radiusFs, wl, objIdx, flagged)
 	}
-	built.add(sectionRadius, append(radiusFs, callerFs...))
+	built.add(sectionRadius, slices.Concat(radiusFs, calleeFs, callerFs))
 
 	// logs: the pods' streams, distilled above.
 	built.Sections = append(built.Sections, Section{Name: sectionLogs, Findings: logFs, Err: logErr})
