@@ -283,6 +283,21 @@ events, edges and blast-radius sections become overflow pointers. In `incident` 
 undetected cases are skipped as `not detected by the sentinel` in
 `meta.json`'s `fixtures`, so they count as misses rather than failed runs.
 
+`--watch-draws N` repeats each case N times with the sentinel restarted,
+the fault re-injected and the arms run again, then reverts it. Each
+draw is independent. One draw hands every arm the same opener, so a
+case's watch-path result hinges on which session the sentinel happened
+to pick that time. In the ho5 runs the same case got a critical signal
+with a full bundle in one pass and a bare watchboard digest in the next.
+With draws, `--reps` counts runs per arm per draw: `--watch-draws 3
+--reps 1` costs the same agent runs as one draw at `--reps 3`, and three
+times the cluster time.
+
+- Each draw has its own case directory, `cases/<case>/draw-<d>/`.
+- `results.jsonl` and `watch.jsonl` rows carry `draw`, and reps are
+  numbered across draws.
+- `watch.md` adds a draw column and a per-case `k/N` detection count.
+
 ## Harnesses
 
 | harness | how it runs | notes |

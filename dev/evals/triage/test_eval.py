@@ -1220,3 +1220,58 @@ class WatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchDrawsTest(unittest.TestCase):
+    """--watch-draws: N independent draws per case, reps numbered across them."""
+
+    def fake_runner(self, draws: int, watch_mode: str = "incident"):
+        from types import SimpleNamespace
+        calls = []
+        fake = SimpleNamespace(
+            args=SimpleNamespace(watch=watch_mode, watch_draws=draws, reps=2),
+            out=Path("/out"),
+            over_budget=lambda: False,
+            run_draw=lambda case, cluster, arms, cdir, d: calls.append((cdir, d)) or ("ready" if d != 2 else "not detected by the sentinel"),
+        )
+        return fake, calls
+
+    def test_draws_loop_and_status(self):
+        runner = load_runner()
+        cls = next(v for k, v in vars(runner).items() if isinstance(v, type) and hasattr(v, "run_draw"))
+        fake, calls = self.fake_runner(3)
+        fixtures: dict = {}
+        case = mock.Mock()
+        case.name = "c"
+        cls.run_case(fake, case, None, ["a"], fixtures)
+        self.assertEqual([d for _, d in calls], [1, 2, 3])
+        self.assertEqual(calls[0][0], Path("/out/cases/c/draw-1"))
+        self.assertTrue(fixtures["c"].startswith("2/3 draws: ready; not detected"), fixtures["c"])
+
+    def test_one_draw_keeps_the_old_layout(self):
+        runner = load_runner()
+        cls = next(v for k, v in vars(runner).items() if isinstance(v, type) and hasattr(v, "run_draw"))
+        for draws, mode in ((1, "incident"), (3, "")):  # draws are a --watch option only
+            fake, calls = self.fake_runner(draws, mode)
+            fixtures: dict = {}
+            case = mock.Mock()
+            case.name = "c"
+            cls.run_case(fake, case, None, ["a"], fixtures)
+            self.assertEqual(calls, [(Path("/out/cases/c"), 0)])
+            self.assertEqual(fixtures["c"], "ready")
+
+    def test_report_counts_draws_per_case(self):
+        rows = [
+            {"case": "c", "draw": 1, "detected": True, "sessions": {}},
+            {"case": "c", "draw": 2, "detected": False, "sessions": {}},
+            {"case": "d", "draw": 1, "detected": True, "sessions": {}},
+        ]
+        md = watch.report_md(rows)
+        self.assertIn("| case | draw | detected |", md)
+        self.assertIn("| c | 2 | no |", md)
+        self.assertIn("Detected 2/3 draws", md)
+        self.assertIn("Per case: c 1/2, d 1/1.", md)
+
+    def test_flag(self):
+        self.assertEqual(load_runner().build_parser().parse_args(["run"]).watch_draws, 1)
+        self.assertEqual(load_runner().build_parser().parse_args(["run", "--watch-draws", "3"]).watch_draws, 3)

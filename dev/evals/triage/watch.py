@@ -200,9 +200,10 @@ def record(case: str, ss: list[Session], t_inject: dt.datetime, t_verified: dt.d
 
 def report_md(rows: list[dict]) -> str:
     """A markdown table of the watch.jsonl rows."""
+    draws = any(r.get("draw") for r in rows)
     lines = [
-        "| case | detected | after inject | after verify | first opener | sev | handed to the arms | sessions f/n/b |",
-        "|---|---|---|---|---|---|---|---|",
+        "| case | " + ("draw | " if draws else "") + "detected | after inject | after verify | first opener | sev | handed to the arms | sessions f/n/b |",
+        "|---|" + ("---|" if draws else "") + "---|---|---|---|---|---|---|",
     ]
     for r in rows:
         o = r.get("opener") or {}
@@ -212,13 +213,19 @@ def report_md(rows: list[dict]) -> str:
         sess = r.get("sessions", {})
         det = "yes" if r["detected"] else ("in followup" if r.get("fault_in_followup_of") else "no")
         lines.append(
-            f"| {r['case']} | {det} | {_fmt_s(r.get('detect_after_s'))} | {_fmt_s(r.get('detect_after_verify_s'))} "
+            f"| {r['case']} | " + (f"{r.get('draw', '')} | " if draws else "") + f"{det} | {_fmt_s(r.get('detect_after_s'))} | {_fmt_s(r.get('detect_after_verify_s'))} "
             f"| {o.get('kind', '')} {o.get('object', '')} | {o.get('severity', '')} "
             f"| {handed} "
             f"| {sess.get('fault', 0)}/{sess.get('noise', 0)}/{sess.get('baseline', 0)} |")
     n = len(rows)
     d = sum(1 for r in rows if r["detected"])
-    lines += ["", f"Detected {d}/{n}. Sessions: f = fault namespaces, n = planted noise, b = everything else."]
+    lines += ["", f"Detected {d}/{n}" + (" draws" if draws else "")
+              + ". Sessions: f = fault namespaces, n = planted noise, b = everything else."]
+    if draws:
+        per: dict[str, list[bool]] = {}
+        for r in rows:
+            per.setdefault(r["case"], []).append(bool(r["detected"]))
+        lines += ["", "Per case: " + ", ".join(f"{c} {sum(v)}/{len(v)}" for c, v in per.items()) + "."]
     return "\n".join(lines) + "\n"
 
 
