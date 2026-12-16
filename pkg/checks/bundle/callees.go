@@ -214,7 +214,7 @@ func serviceCallees(ctx context.Context, client kubernetes.Interface, cluster *s
 		if len(svc.Spec.Selector) > 0 && objs.podsRead {
 			ready, total := readyCount(backing)
 			d = append(d, emit.Field{Key: "ready", Value: strconv.Itoa(ready) + "/" + strconv.Itoa(total)})
-			if from, to, ok := unreadyWindow(backing); ok {
+			if from, to, ok := unreadyWindow(backing); ok && serviceOutlives(svc.CreationTimestamp.Time, from) {
 				if names := startedInWindow(pods, from, to); names != "" {
 					d = append(d, emit.Field{Key: "target_started_before_ready", Value: names})
 				}

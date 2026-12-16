@@ -28,7 +28,9 @@ package bundle
 // (its Ready condition's last transition). Before that window an older
 // pod, gone now, may have served; inside it none of the current pods
 // could. With a Recreate rollout or a single replica that is the
-// outage. A client pod "started" at its containers' latest start, so a
+// outage. A window counts only when the Service existed a minute
+// before it opened, so a first deploy, where every client starts beside
+// the service, flags nothing. A client pod "started" at its containers' latest start, so a
 // container that restarted after the service came back does not count.
 
 import (
@@ -42,6 +44,21 @@ import (
 
 // maxStartNames bounds the pod names on a started_before_* field.
 const maxStartNames = 5
+
+// minServiceLead is how long the Service must have existed before the
+// window opened for the window to count. On a first deploy every
+// client starts beside the service it calls and retries; that is no
+// outage, and naming every client pod as "started before the target
+// was Ready" would be noise. The window means something only for a
+// service that was already running and went away: a restart, a
+// Recreate rollout.
+const minServiceLead = time.Minute
+
+// serviceOutlives reports whether a Service created at created existed
+// at least minServiceLead before the window opening at from.
+func serviceOutlives(created, from time.Time) bool {
+	return !created.IsZero() && from.Sub(created) >= minServiceLead
+}
 
 // unreadyWindow returns when none of pods had been Ready yet: from the
 // earliest creation to the earliest Ready transition among the pods
