@@ -26,8 +26,9 @@ import (
 
 // TestEnrich_ScopedPath_EnvShadows: the enrichment bundle's spec
 // section says, as `lookout bundle` does (#910), that an env entry
-// overrides the envFrom ConfigMap key of the same name — and carries
-// neither value.
+// overrides the envFrom ConfigMap key of the same name, and carries the
+// ConfigMap's value only where the CLI does: its spec.config_data line
+// (#926), masked by the same sanitizer.
 func TestEnrich_ScopedPath_EnvShadows(t *testing.T) {
 	t.Parallel()
 	dep := enrichDeployment()
@@ -46,7 +47,12 @@ func TestEnrich_ScopedPath_EnvShadows(t *testing.T) {
 	if !strings.Contains(b, want) {
 		t.Errorf("enrichment spec section lacks %s:\n%s", want, b)
 	}
-	if strings.Contains(b, "db-from-configmap") {
-		t.Errorf("a ConfigMap value reached the enrichment bundle:\n%s", b)
+	for _, l := range strings.Split(b, "\n") {
+		if strings.Contains(l, "db-from-configmap") && !strings.HasPrefix(l, "kind=spec.config_data ") {
+			t.Errorf("a ConfigMap value outside its spec.config_data line:\n%s", l)
+		}
+	}
+	if !strings.Contains(b, "kind=spec.config_data ") || !strings.Contains(b, " data_key=DB_HOST data_value=db-from-configmap.svc") {
+		t.Errorf("enrichment spec section lacks the ConfigMap's config_data line:\n%s", b)
 	}
 }

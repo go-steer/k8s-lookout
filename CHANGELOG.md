@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The bundle names a target Service's callers: `radius.neighbor relation=caller via=env calls=Service/<ns>/<name> env_vars=…`, one line per workload whose pods address the Service in an env value.**
+  - In the watch-path run of the blind `ho5` cases, the agents saw a store's connection ceiling but not which workload opened the connections, because nothing in the target's namespace pointed back at the caller. A kubectl agent finds it by grepping every pod's env.
+  - A caller is a pod outside the target whose container env holds the Service's address as a literal value: `<svc>.<ns>` (with or without `.svc` and the cluster domain) from any namespace, or the bare `<svc>` host from the Service's own namespace. Pods fold into their controller (a ReplicaSet's pods into its Deployment); a bare pod is named as itself. The search covers the Services in the target's namespace that select its pods, plus the target itself when it is a Service. At most 10 callers, sorted, then `more_callers=N` on the last line. Names only: the line carries the variable names, never their values.
+  - The search lists pods cluster-wide, once per bundle, shared with the host-port check. A bundle whose target no Service selects reads nothing more. A refused List is `skipped=callers` on the head, and the bundle is partial. The sentinel's enrichment searches only the namespaces it watches.
+
+### Changed
+
+- **The sentinel's incident enrichment is now the `lookout bundle` output: the same function builds both (`bundle.Build`), and a test pins them equal.**
+  - Enrichment had its own assembly, which predated most of the bundle's work. It lacked the ConfigMap values the pods read, the HorizontalPodAutoscalers and `scale.foreign_writer`, LimitRange defaults, revisions, deletions and folding, and with `--storm=on` its live-graph path skipped the events and edges sections. An agent opened from an inject now starts from what it would get by running `lookout bundle` on the same target, cut to `--enrich-cap` at section boundaries as before.
+  - Storm sessions get the bundle of what the storm grouped under: a workload ancestor (a ReplicaSet whose pods all failed, a Deployment) gets its top workload's full bundle, a Node ancestor the node bundle. Other ancestors keep the blast radius from the live graph. Before, every storm carried the radius alone.
+  - Deploy: the watcher role gains `get` on ConfigMaps (for the values; `list` already returned them) and `list` on LimitRanges, in the base manifests, the Helm chart, and the `scope-namespaced` and `no-secrets` components. Without them the enrichment degrades to a bundle without those lines.
+
 ## [0.47.0] - 2026-12-15
 
 **This release puts the whole object in front of a troubleshooting agent in one lookout call.** `triage spec` and the bundle (MCP `k8s_triage_workload`) now carry the target's complete spec (`spec=`: every field the object sets, minus the API server's defaults, #918) and its complete status (`status=`), plus `quantity_notes=` when a request or limit almost certainly has the wrong unit, such as a `512m` memory limit. They also show ConfigMap values: `triage spec ConfigMap/…` and the bundle, for every ConfigMap the target's pods use, with credential lines in config files masked; Secrets stay keys-only. The sentinel's incident enrichment carries the complete spec and status whenever they fit `--enrich-cap`. The bundle now names a writer of the replica count other than the HorizontalPodAutoscaler (`scale.foreign_writer`), such as a GitOps sync or a CronJob fighting the autoscaler. Other additions say what holds a stuck deletion, which placement term or host port keeps a pod Unschedulable, which source wins for a variable set twice, and what a refused ServiceAccount is bound to. The default bundle is smaller (`--verbose` restores the old output), and Go 1.26.12 with `golang.org/x/net` v0.64.0 clears five advisories.

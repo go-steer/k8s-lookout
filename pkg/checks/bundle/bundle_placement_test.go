@@ -185,17 +185,19 @@ func TestBundleExplainsAHostPortConflict(t *testing.T) {
 	}
 
 	// Settled by the namespace's own pods, or no hostPort asked for: no
-	// extra read.
+	// read for the port. The one cluster-wide List left is the caller
+	// search's (callers.go): a Service selects the target. When the port
+	// does need one, the two share it (the first case above).
 	old2 := apiPod("api-"+hash+"-old02", false)
 	old2.Spec.NodeName = "node-2"
 	old2.Spec.Containers[0].Ports = port
-	if _, pend, lists = run(append(base, old, old2, pending), false); lists != 0 ||
+	if _, pend, lists = run(append(base, old, old2, pending), false); lists != 1 ||
 		!strings.HasSuffix(pend, passed+`hostPort 8080/TCP: free on 0/2 schedulable nodes (held by prod/api-`+hash+`-old01, prod/api-`+hash+`-old02)"`) {
 		t.Errorf("settled in the namespace: %d cluster-wide Lists, placement %s", lists, pend)
 	}
 	plain := pending.DeepCopy()
 	plain.Spec.Containers[0].Ports = nil
-	if _, _, lists = run(append(base, old, plain, other), false); lists != 0 {
-		t.Errorf("no hostPort asked for: %d cluster-wide pod Lists, want 0", lists)
+	if _, _, lists = run(append(base, old, plain, other), false); lists != 1 {
+		t.Errorf("no hostPort asked for: %d cluster-wide pod Lists, want the caller search's 1", lists)
 	}
 }

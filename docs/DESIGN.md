@@ -992,8 +992,9 @@ unlike a mined key it groups a failure a human already calls a single event.
 
 The first 2–3 tool calls of an incident session are predictable. Before
 injecting, the sentinel calls `pkg/checks` in-process — the same code as
-`lookout bundle`, sharing the live topology index — scoped to the affected
-object, and attaches the bundle to the initial inject payload (size-capped;
+`lookout bundle` (`bundle.Build`), so the inject matches what the CLI prints —
+scoped to the affected object or a storm's ancestor, and attaches the bundle
+to the initial inject payload (size-capped;
 overflow keys reference `lookout` commands the agent can run itself). The
 session starts warm: seconds, not turns. Enrichment is per-severity
 configurable (always for `critical`, off for `info`).

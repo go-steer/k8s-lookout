@@ -159,10 +159,13 @@ func New(deps Deps) checks.Command {
 			{Name: "sections", Doc: "on the bundle.target head finding: the sections that follow"},
 			{Name: "resolved_from", Doc: "on the bundle.target head finding: the target as it was given, when the bundle is about a different object — a Service resolves to the one workload its selector selects (the spec section then also carries the Service's own spec.resource line: type, selector, ports as name:port->targetPort/proto), and a Pod name that matches no pod resolves to the one workload of that name in that namespace"},
 			{Name: "skipped", Doc: "on the bundle.target head finding: comma-separated resources the List pass could not read (denied) or was told to omit (--lists) — the bundle is a documented partial, secret-free by default under a least-privilege role. When a List was refused, the head's message names each refusal, why this identity lacks it, and the grant that fixes it"},
-			{Name: "relation", Doc: "radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config)"},
+			{Name: "relation", Doc: "radius neighbor's relation to the target: upstream (routes/owns/governs it), downstream (it points at), lateral (shares a node/volume/config), caller (a workload anywhere whose container env names one of the target's Services by DNS name — <svc>.<ns>[.svc[.domain]] from any namespace, a bare <svc> host from the Service's own namespace; envFrom and config files are not read, so no caller line is not a claim that nothing calls it)"},
 			{Name: "hop", Doc: "radius neighbor's BFS depth from the target (1 = direct edge)"},
+			{Name: "calls", Doc: "on a radius caller: the target's Services its env names, as Service/<namespace>/<name>, comma-joined"},
+			{Name: "env_vars", Doc: "on a radius caller: the env variables whose values name them (names only, never values)"},
+			{Name: "more_callers", Doc: "on the last radius caller line, when the search found more callers than it lists (10): how many more"},
 			{Name: "observed", Doc: "unknown on a radius neighbor whose kind the bundle's List pass could not read (skipped= names it): it is referenced, and nothing is claimed about whether it exists"},
-			{Name: "via", Doc: "on a radius ConfigMap/Secret neighbor: how the target's pods reach it — env, envFrom, volume, imagePullSecret, comma-joined when more than one; on an edges finding: how the broken reference is reached from the workload — mount, ingress, or imagePullSecret"},
+			{Name: "via", Doc: "on a radius ConfigMap/Secret neighbor: how the target's pods reach it — env, envFrom, volume, imagePullSecret, comma-joined when more than one; on a caller: env; on an edges finding: how the broken reference is reached from the workload — mount, ingress, or imagePullSecret"},
 			{Name: "service_account", Doc: "pod's service account (a Pod's spec.resource, a controller's spec.pod_template); on a radius or edges imagePullSecret, the ServiceAccount contributing it, when the pod spec does not name it itself; on an RBAC edges finding, the ServiceAccount it is about; on a logs finding with reason APIForbidden, the ServiceAccount the API server refused (<namespace>/<name> when not the pod's namespace)"},
 			{Name: "sa_grants", Doc: "spec section, beside service_account: the RoleBindings (in the workload's namespace) and ClusterRoleBindings naming that ServiceAccount, as <BindingKind>/<name>-><RoleKind>/<name>, first 5 then +N more; (missing) marks a roleRef that does not exist, (group) a grant through the system:serviceaccounts groups (the bootstrap system:* group grants are left out). none = no binding names it; unknown = a binding List was refused (skipped= on the head). Role rules are not shown — set it beside a logs APIForbidden verb/resource. Omitted for the implicit default ServiceAccount when nothing binds it, unless the logs section has an APIForbidden line naming default"},
 			{Name: "sa_missing", Doc: "spec section: true when the ServiceAccount the pods run as does not exist; omitted when it exists or the ServiceAccounts List was not read"},
@@ -224,7 +227,7 @@ func composedOutput() []checks.OutputField {
 		"neighbors": true, "reasons": true, "revision": true, "current": true,
 		"images": true, "changed": true, "observed": true, "skipped": true,
 		"hpa": true, "hpa_desired": true, "foreign_scales": true, "writer": true, "replicas_owner": true,
-		"hpa_scale_ups": true, "recent_writers": true,
+		"hpa_scale_ups": true, "recent_writers": true, "calls": true, "env_vars": true, "more_callers": true,
 		checks.DetailDeletingFor: true, checks.DetailFinalizers: true,
 		memory.DetailTriageStatus: true, memory.DetailTriageRootCause: true,
 		memory.DetailTriageAction: true, memory.DetailTriageSession: true,
@@ -340,15 +343,6 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	id, err := cluster.WorkloadNode(wl)
-	if err != nil {
-		return 0, err
-	}
-	pods, err := cluster.WorkloadPods(wl)
-	if err != nil {
-		return 0, err
-	}
-
 	// Memory merge (§9.4): with --store, every bundle finding —
 	// the head included — joins against the sentinel's open
 	// triage-status records, so an incident bundle regenerated
@@ -381,198 +375,40 @@ func run(ctx context.Context, deps Deps, inv emit.Invocation) (int, error) {
 		return nil
 	}
 
-	// Fetch bounded workload events up front so any RBAC refusal on core/v1
-	// events is recorded on the bundle.target head alongside LoadCluster gaps.
-	verbose := inv.Flags.Bool("verbose")
-	var podEvents, scaleEvents []corev1.Event
-	eventFs, eventCount, eventErr := bundleEvents(ctx, client, cluster.Snapshot(), id, wl, inv.Scope.Since, deps.now(), !verbose, &podEvents, &scaleEvents)
-	// The namespace's autoscalers: does one own the target's replica
-	// count, and does something else write it too (scale_writer.go).
-	hpas, hpaErr := bundleAutoscalers(ctx, client, wl)
-	// The namespace's LimitRanges, read only when a pod says one
-	// defaulted its resources: they name the source of a limit the
-	// template never set (#899).
-	limitRanges, limitRangeErr := bundleLimitRanges(ctx, client, wl.Namespace, pods)
-	// The claims the pods mount, which the List pass does not read: a
-	// claim's existence and its deletion (deletion.go, #908).
-	claims, claimErr := bundleClaims(ctx, client, wl.Namespace, pods)
-
-	// Head: what this bundle is about and how to read it.
-	head := emit.Finding{
-		Kind:         "bundle.target",
-		Severity:     emit.SeverityInfo,
-		Namespace:    wl.Namespace,
-		KindOfObject: wl.Kind,
-		Name:         wl.Name,
-		Details: []emit.Field{
-			{Key: "workload", Value: wl.String()},
-			{Key: "pods", Value: strconv.Itoa(len(pods))},
-			{Key: "sections", Value: strings.Join([]string{sectionSpec, sectionDelta, sectionEvents, sectionEdges, sectionRadius, sectionLogs}, ",")},
-		},
+	built, err := Build(ctx, client, cluster, wl, BuildOptions{
+		Entry:         seed.wl,
+		ResolvedFrom:  resolvedFrom,
+		ListNamespace: listNS,
+		Since:         inv.Scope.Since,
+		Depth:         depth,
+		Logs:          deps.Logs,
+		MaxTemplates:  maxTemplates,
+		CertWarn:      inv.Flags.Duration("cert-warn"),
+		Verbose:       inv.Flags.Bool("verbose"),
+		Now:           deps.now(),
+	})
+	if err != nil {
+		return 0, err
 	}
-	if resolvedFrom != "" {
-		head.Details = append(head.Details, emit.Field{Key: "resolved_from", Value: resolvedFrom})
-	}
-	note := cluster.SkippedNote()
-	// skipped= is the digest; a refused List also says why and which
-	// grant fixes it, in the wording every other refusal uses (#584).
-	// A --lists deselection is the caller's own choice and needs no
-	// explanation.
-	var refused []string
-	for _, req := range cluster.Skipped() {
-		if why := cluster.SkipReason(req); strings.HasPrefix(why, "forbidden: ") {
-			refused = append(refused, why)
-		}
-	}
-	if eventErr != nil {
-		if r, ok := checks.ForbiddenRefusal(eventErr); ok {
-			if note == "" {
-				note = "events"
-			} else {
-				note += ",events"
-			}
-			refused = append(refused, r.String())
-		}
-	}
-	note, refused = addReadGap(note, refused, "limitranges", limitRangeErr)
-	note, refused = addReadGap(note, refused, skippedClaims, claimErr)
-	note, refused = addReadGap(note, refused, skippedHPAs, hpaErr)
-	if note != "" {
-		head.Details = append(head.Details, emit.Field{Key: "skipped", Value: note})
-	}
-	if len(refused) > 0 {
-		head.Message = "partial bundle, the sections that need these reads are incomplete: " + strings.Join(refused, " | ")
-	}
+	head := built.Head
 	if joiner != nil {
 		joiner.Annotate(&head)
 	}
 	if err := inv.Out.Emit(head); err != nil {
 		return 0, err
 	}
-
-	// The logs are distilled before the spec is rendered, though they
-	// are emitted last: an API refusal in them is what makes the
-	// grants of an implicit default ServiceAccount worth showing in
-	// the spec (#901).
-	getter := deps.Logs
-	if getter == nil {
-		getter = logs.ClientGetter(client)
-	}
-	var targets []logs.Target
-	for _, p := range pods {
-		targets = append(targets, logs.PodTargets(p)...)
-	}
-	lines, logFs, err := logs.Distill(ctx, getter, targets, logs.DistillOptions{
-		Since:        inv.Scope.Since,
-		MaxTemplates: maxTemplates,
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	// spec: the sanitized target object, straight from the List pass.
-	if obj := cluster.WorkloadObject(wl); obj != nil {
-		render := checks.CompactSpecFindings
-		if verbose {
-			render = checks.SpecFindingsAt
+	for _, sec := range built.Sections {
+		if sec.Err != nil {
+			return 0, sec.Err
 		}
-		specFs, err := render(deps.now(), wl.Kind, wl.Namespace, wl.Name, obj)
-		if err != nil {
+		if err := out(sec.Name, sec.Findings); err != nil {
 			return 0, err
 		}
-		specFs = withServiceAccountGrants(specFs, wl, obj, cluster, refusedServiceAccounts(logFs))
-		specFs = withLiveResources(specFs, obj, pods, limitRanges)
-		specFs = withEnvShadows(specFs, wl, obj, cluster)
-		if specFs, err = withConfigData(ctx, client, specFs, wl, obj, cluster, deps.now()); err != nil {
-			return 0, err
-		}
-		if !verbose {
-			specFs = dietSpec(specFs)
-		}
-		if err := out(sectionSpec, specFs); err != nil {
-			return 0, err
-		}
-	}
-	// ...and the Service it was resolved from, when it was (#900).
-	svcFs, err := entryServiceSpec(cluster, seed.wl)
-	if err != nil {
-		return 0, err
-	}
-	if err := out(sectionSpec, svcFs); err != nil {
-		return 0, err
-	}
-
-	// delta: abnormal state of the target's own objects, judged with
-	// the pod Events the events section listed (readiness flapping, a
-	// young pod a Warning event explains), then the rollout history a
-	// rollback would walk back through (#881).
-	deltaObjs := deltaObjectsFor(cluster.WorkloadObject(wl), pods)
-	deltaObjs.Events = podEvents
-	deltaObjs.PlacementNodes = NodesOf(cluster.Objects())
-	deltaObjs.PlacementHostPorts = HostPortsOf(ctx, client, cluster, listNS)
-	deltaObjs.LimitRanges = limitRanges
-	deltaFs := delta.ScanObjects(deps.now(), delta.Config{}, deltaObjs)
-	deltaFs = append(deltaFs, scaleWriterFindings(wl, cluster.WorkloadObject(wl), currentReplicaSet(wl, cluster.Objects()),
-		hpas, scaleEvents, inv.Scope.Since, deps.now())...)
-	if err := out(sectionDelta, append(deltaFs, revisionFindings(wl, cluster.Objects(), deps.now())...)); err != nil {
-		return 0, err
-	}
-	// The target's ownership subtree (its ReplicaSets): by default
-	// neither listed as neighbors nor their routine events (#911).
-	own := ownedObjects(cluster.Snapshot(), id)
-
-	// events: bounded timeline of Kubernetes Events across the workload
-	// and its owned pods/controllers (§5).
-	if !verbose {
-		eventFs = dietEvents(eventFs, deltaFs, own)
-	}
-	if err := out(sectionEvents, eventFs); err != nil {
-		return 0, err
-	}
-
-	// edges: dependency-edge validity, same Cluster, same graph.
-	edgeFs, err := cluster.EdgeFindings(wl, inv.Flags.Duration("cert-warn"), deps.now())
-	if err != nil {
-		return 0, err
-	}
-	if err := out(sectionEdges, edgeFs); err != nil {
-		return 0, err
-	}
-
-	// radius: the blast-radius neighborhood (§6.4), with how the
-	// target reaches each ConfigMap/Secret (and the imagePullSecrets
-	// the graph does not edge, #881); by default the neighbors judged
-	// healthy fold into one summary line (#885).
-	refs, err := cluster.DependencyRefs(wl)
-	if err != nil {
-		return 0, err
-	}
-	radiusFs := withDependencyRelations(radiusFindings(cluster.Snapshot(), id, depth), cluster.Snapshot(), refs)
-	objIdx := objectIndex(cluster.Objects())
-	addClaims(objIdx, claims)
-	radiusFs = withDeletions(withClaims(radiusFs, objIdx, claimErr == nil), objIdx, deps.now())
-	if !verbose {
-		flagged := map[objKey]bool{}
-		for _, fs := range [][]emit.Finding{deltaFs, edgeFs} {
-			for _, f := range fs {
-				flagged[findingKey(f)] = true
-			}
-		}
-		radiusFs = dietRadius(radiusFs, own, flagged, objIdx)
-		radiusFs = foldHealthyNeighbors(radiusFs, wl, objIdx, flagged)
-	}
-	if err := out(sectionRadius, radiusFs); err != nil {
-		return 0, err
-	}
-
-	// logs: the pods' streams, distilled above.
-	if err := out(sectionLogs, logFs); err != nil {
-		return 0, err
 	}
 
 	// The summary counts the whole scan: every listed object, matched
 	// events, and every raw log line distilled.
-	return cluster.Scanned() + eventCount + lines, nil
+	return cluster.Scanned() + built.Scanned, nil
 }
 
 // addReadGap records a scoped read the bundle could not make: its

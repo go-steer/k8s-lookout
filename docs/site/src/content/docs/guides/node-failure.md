@@ -66,8 +66,9 @@ Without a live topology snapshot the watcher reads only that node's pods
 (one List narrowed by `spec.nodeName`) rather than skipping the bundle.
 
 The `kind=storm` inject itself (abridged) names the ancestor, the spread,
-and representative incidents, and carries a radius-only enrichment bundle —
-the blast map of the node from the live topology snapshot:
+and representative incidents, and carries the same node bundle as the seed
+incident (spec, conditions, and the pods on the node as the radius). A storm
+grouped under a workload instead carries that workload's full bundle:
 
 ```json
 {"kind":"storm","fingerprint":"sha256:48bb2e3a…","severity":"critical",

@@ -34,9 +34,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/go-steer/k8s-lookout/pkg/checks/bundle"
+	"github.com/go-steer/k8s-lookout/pkg/checks/checktest"
 	"github.com/go-steer/k8s-lookout/pkg/emit"
 	"github.com/go-steer/k8s-lookout/pkg/engine"
 	"github.com/go-steer/k8s-lookout/pkg/graph"
@@ -723,101 +726,6 @@ func liveSnapshotOf(t *testing.T, objs ...any) func() (*graph.Snapshot, error) {
 	return g.Snapshot
 }
 
-// TestEnrich_LivePath_ReusesGraphAndCaches: with the graph feed on,
-// enrichment must NOT run its own List pass — owner chain, pods, and
-// radius come from the live snapshot + informer cache, the workload
-// object costs one GET, and the edges section is an overflow trailer
-// (the live informer set has no Service/RBAC index).
-func TestEnrich_LivePath_ReusesGraphAndCaches(t *testing.T) {
-	t.Parallel()
-	pod := enrichPod()
-	// The fake clientset holds ONLY the deployment: everything else
-	// must come from the live seams, and any List would fail loudly.
-	cs := fake.NewClientset(enrichDeployment())
-	cs.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, fmt.Errorf("live path must not List (asked for %s)", a.GetResource().Resource)
-	})
-	e := testEnricher(newMetrics(), cs, enrichLogFixture())
-	e.snapshot = liveSnapshotOf(t, pod, enrichReplicaSet(), enrichNode())
-	e.livePod = func(ns, name string) (*corev1.Pod, error) {
-		if ns == pod.Namespace && name == pod.Name {
-			return pod, nil
-		}
-		return nil, fmt.Errorf("no cached pod %s/%s", ns, name)
-	}
-
-	b := e.Incident(context.Background(), crashSignal())
-
-	head, _, _ := strings.Cut(b, "\n")
-	for _, want := range []string{"workload=Deployment/prod/api", "pods=1", "sections=spec,delta,radius,logs"} {
-		if !strings.Contains(head, want) {
-			t.Errorf("live head missing %q:\n%s", want, head)
-		}
-	}
-	for _, want := range []string{
-		"section=spec",   // from the one API GET
-		"section=delta",  // over cached pod + fetched deployment
-		"section=radius", // from the live snapshot (node neighbor)
-		"kind_of_object=Node",
-		"section=logs",
-		`overflow section=edges cmd="lookout state edges --workload=Deployment/prod/api"`,
-	} {
-		if !strings.Contains(b, want) {
-			t.Errorf("live bundle missing %q:\n%s", want, b)
-		}
-	}
-	if strings.Contains(b, "enrichment_error") {
-		t.Errorf("live path should have succeeded end to end:\n%s", b)
-	}
-	// The scoped fallback still works when the object is NOT in the
-	// live graph yet: same enricher, unknown pod → falls back, and
-	// the reactor above makes the List fail → resolve-stage trailer
-	// (proving it took the fallback, not the live path).
-	sig := crashSignal()
-	sig.Name = "not-in-graph"
-	sig.Key.UID = "uid-unknown"
-	b2 := e.Incident(context.Background(), sig)
-	if !strings.Contains(b2, "enrichment_error stage=resolve") {
-		t.Errorf("unknown object should route to the scoped fallback:\n%s", b2)
-	}
-}
-
-// TestEnrich_LivePath_UnwatchedKindUnknownNotMissing is the M2 drill
-// observation 3 regression: the live informer set holds mount-
-// referenced ConfigMaps identity-only (§6.3), so an existing-but-
-// unwatched ConfigMap must render as radius.neighbor observed=unknown
-// — never as radius.missing reason=ReferencedNotFound, which drill B
-// asserted about a ConfigMap that existed the whole time. Watched
-// kinds (a genuinely absent Node here would be one) keep the real
-// missing claim.
-func TestEnrich_LivePath_UnwatchedKindUnknownNotMissing(t *testing.T) {
-	t.Parallel()
-	pod := enrichPod() // references ConfigMap app-config, never ingested
-	cs := fake.NewClientset(enrichDeployment())
-	e := testEnricher(newMetrics(), cs, enrichLogFixture())
-	e.snapshot = liveSnapshotOf(t, pod, enrichReplicaSet(), enrichNode())
-	e.livePod = func(ns, name string) (*corev1.Pod, error) { return pod, nil }
-
-	b := e.Incident(context.Background(), crashSignal())
-
-	var cmLine string
-	for _, line := range strings.Split(b, "\n") {
-		if strings.Contains(line, "name=app-config") && strings.Contains(line, "section=radius") {
-			cmLine = line
-			break
-		}
-	}
-	if cmLine == "" {
-		t.Fatalf("radius section lost the referenced ConfigMap:\n%s", b)
-	}
-	if strings.Contains(cmLine, "radius.missing") || strings.Contains(cmLine, "ReferencedNotFound") {
-		t.Errorf("existing-but-unwatched ConfigMap mislabeled as missing:\n%s", cmLine)
-	}
-	if !strings.Contains(cmLine, "kind=radius.neighbor") || !strings.Contains(cmLine, "observed=unknown") {
-		t.Errorf("unwatched ConfigMap should be radius.neighbor observed=unknown:\n%s", cmLine)
-	}
-}
-
 // TestEnrich_ScopedPath_MissingConfigMapStaysMissing pins the other
 // side of the observation-3 fix: the scoped fallback runs a full List
 // pass (watches everything), so a ConfigMap that is REALLY gone keeps
@@ -849,47 +757,160 @@ func TestEnrich_ScopedPath_MissingConfigMapStaysMissing(t *testing.T) {
 
 // --- storm enrichment ---
 
-// TestEnrichStorm_RadiusOnly: a node storm's enrichment is the
-// ancestor + affected summary + radius from the live graph — cheap by
-// design: no logs, no spec, no per-member reads.
-func TestEnrichStorm_RadiusOnly(t *testing.T) {
+// TestEnrich_MatchesTheCLIBundle: the enrichment bundle is `lookout
+// bundle` in-process. Every spec, delta, events, edges and radius line
+// the CLI prints for the incident's workload is in the inject, in the
+// same order. (The logs differ only by the enrichment's tighter tail
+// and template caps.)
+func TestEnrich_MatchesTheCLIBundle(t *testing.T) {
 	t.Parallel()
-	pod1, pod2 := enrichPod(), enrichPod()
-	pod2.Name = "api-" + enrichHash + "-y7q2m"
-	cs := fake.NewClientset()
-	cs.PrependReactor("*", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, fmt.Errorf("storm enrichment must not touch the API (asked %s %s)", a.GetVerb(), a.GetResource().Resource)
+	cs := fake.NewClientset(enrichFixtureObjects()...)
+	e := testEnricher(newMetrics(), cs, enrichLogFixture())
+	e.cap = 1 << 20
+	enriched := sectionLines(e.Incident(context.Background(), crashSignal()))
+
+	cmd := bundle.New(bundle.Deps{
+		Client: func(context.Context) (kubernetes.Interface, error) { return cs, nil },
+		Logs:   enrichLogFixture(),
+		Now:    func() time.Time { return enrichNow },
 	})
-	e := testEnricher(newMetrics(), cs, &enrichFakeLogs{})
-	e.snapshot = liveSnapshotOf(t, pod1, pod2, enrichReplicaSet(), enrichNode())
-
-	info := engine.StormInfo{
-		ID:             "Node//node-1",
-		Ancestor:       engine.Ancestor{Kind: "Node", Name: "node-1"},
-		Fingerprint:    "sha256:feed",
-		Reason:         "CrashLoopBackOff",
-		Severity:       engine.SeverityCritical,
-		AffectedCount:  2,
-		NamespaceCount: 1,
+	res := checktest.Run(t, cmd, "--workload=Deployment/prod/api")
+	if res.Code != emit.ExitData {
+		t.Fatalf("lookout bundle exit %d: %s", res.Code, res.Stderr)
 	}
-	b := e.Storm(context.Background(), info)
+	cli := sectionLines(res.Stdout)
+	if len(cli) == 0 {
+		t.Fatal("the CLI bundle printed no section lines")
+	}
+	if !slices.Equal(enriched, cli) {
+		t.Errorf("enrichment and `lookout bundle` disagree:\n--- enrichment\n%s\n--- cli\n%s",
+			strings.Join(enriched, "\n"), strings.Join(cli, "\n"))
+	}
+}
 
+// sectionLines are a bundle's finding lines outside the logs section.
+func sectionLines(out string) []string {
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, " section=") && !strings.Contains(l, " section=logs") {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// TestEnrich_LiveGraphChangesNothing: with the graph feed on, a workload
+// incident is still bundled from the namespace List pass, so the inject
+// is the same with or without it.
+func TestEnrich_LiveGraphChangesNothing(t *testing.T) {
+	t.Parallel()
+	cs := fake.NewClientset(enrichFixtureObjects()...)
+	plain := testEnricher(newMetrics(), cs, enrichLogFixture())
+	live := testEnricher(newMetrics(), cs, enrichLogFixture())
+	live.snapshot = liveSnapshotOf(t, enrichPod(), enrichReplicaSet(), enrichNode())
+	a := plain.Incident(context.Background(), crashSignal())
+	b := live.Incident(context.Background(), crashSignal())
+	if a != b {
+		t.Errorf("the live graph changed the bundle:\n--- without\n%s\n--- with\n%s", a, b)
+	}
+}
+
+// TestEnrichStorm_WorkloadAncestorGetsTheWorkloadBundle: a storm over a
+// ReplicaSet (every pod of it failing) carries the bundle of its
+// Deployment, the same one an incident on one of the pods gets, with the
+// storm's ancestor and counts on the head.
+func TestEnrichStorm_WorkloadAncestorGetsTheWorkloadBundle(t *testing.T) {
+	t.Parallel()
+	cs := fake.NewClientset(enrichFixtureObjects()...)
+	e := testEnricher(newMetrics(), cs, enrichLogFixture())
+	e.snapshot = liveSnapshotOf(t, enrichPod(), enrichReplicaSet(), enrichNode())
+	b := e.Storm(context.Background(), engine.StormInfo{
+		ID:             "ReplicaSet/prod/api-" + enrichHash,
+		Ancestor:       engine.Ancestor{Kind: "ReplicaSet", Namespace: enrichNS, Name: "api-" + enrichHash},
+		Reason:         "Unhealthy",
+		Severity:       engine.SeverityCritical,
+		AffectedCount:  3,
+		NamespaceCount: 1,
+	})
 	head, _, _ := strings.Cut(b, "\n")
-	for _, want := range []string{"kind=bundle.target", "kind_of_object=Node", "name=node-1", "affected=2", "affected_namespaces=1", "sections=radius"} {
+	for _, want := range []string{"workload=Deployment/prod/api", "resolved_from=ReplicaSet/prod/api-" + enrichHash,
+		`ancestor="ReplicaSet prod/api-` + enrichHash + `"`, "affected=3", "affected_namespaces=1"} {
 		if !strings.Contains(head, want) {
 			t.Errorf("storm head missing %q:\n%s", want, head)
 		}
 	}
-	if !strings.Contains(b, "section=radius") || !strings.Contains(b, pod1.Name) {
-		t.Errorf("storm bundle should carry the node's radius:\n%s", b)
-	}
-	for _, forbidden := range []string{"section=logs", "section=spec", "section=delta"} {
-		if strings.Contains(b, forbidden) {
-			t.Errorf("storm enrichment must be radius-only; found %q:\n%s", forbidden, b)
+	for _, want := range []string{"section=spec", "section=delta", "section=radius"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("storm bundle missing %s:\n%s", want, b)
 		}
 	}
 	if got := testutil.ToFloat64(e.metrics.enrichments.WithLabelValues("ok")); got != 1 {
 		t.Errorf("enrichments_total{outcome=ok} = %v, want 1", got)
+	}
+}
+
+// TestEnrichStorm_NodeAncestorGetsTheNodeBundle: a storm keyed on a node
+// carries the Node bundle, whose spec and delta say whether the node
+// itself is the problem or its pods merely share it.
+func TestEnrichStorm_NodeAncestorGetsTheNodeBundle(t *testing.T) {
+	t.Parallel()
+	pod1, pod2 := enrichPod(), enrichPod()
+	pod2.Name = "api-" + enrichHash + "-y7q2m"
+	cs := fake.NewClientset(pod1, pod2, enrichNode())
+	e := testEnricher(newMetrics(), cs, &enrichFakeLogs{})
+	e.snapshot = liveSnapshotOf(t, pod1, pod2, enrichReplicaSet(), enrichNode())
+	b := e.Storm(context.Background(), engine.StormInfo{
+		ID:             "Node//node-1",
+		Ancestor:       engine.Ancestor{Kind: "Node", Name: "node-1"},
+		Reason:         "CrashLoopBackOff",
+		Severity:       engine.SeverityCritical,
+		AffectedCount:  2,
+		NamespaceCount: 1,
+	})
+	head, _, _ := strings.Cut(b, "\n")
+	for _, want := range []string{"kind_of_object=Node", "name=node-1", "node=node-1", `ancestor="Node node-1"`, "affected=2"} {
+		if !strings.Contains(head, want) {
+			t.Errorf("storm head missing %q:\n%s", want, head)
+		}
+	}
+	if !strings.Contains(b, "section=spec") || !strings.Contains(b, "section=radius") || !strings.Contains(b, pod1.Name) {
+		t.Errorf("storm bundle should carry the node's spec and radius:\n%s", b)
+	}
+}
+
+// TestEnrichStorm_OtherAncestorRadiusOnly: a storm keyed on a shared
+// ConfigMap has no workload or node to bundle; it carries the
+// ancestor's radius from the live graph and reads nothing from the API.
+func TestEnrichStorm_OtherAncestorRadiusOnly(t *testing.T) {
+	t.Parallel()
+	cs := fake.NewClientset()
+	cs.PrependReactor("*", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, fmt.Errorf("a ConfigMap storm must not touch the API (asked %s %s)", a.GetVerb(), a.GetResource().Resource)
+	})
+	e := testEnricher(newMetrics(), cs, &enrichFakeLogs{})
+	pod := enrichPod()
+	e.snapshot = liveSnapshotOf(t, pod, enrichReplicaSet(), enrichNode())
+	b := e.Storm(context.Background(), engine.StormInfo{
+		ID:             "ConfigMap/prod/app-config",
+		Ancestor:       engine.Ancestor{Kind: "ConfigMap", Namespace: enrichNS, Name: "app-config"},
+		Reason:         "CreateContainerConfigError",
+		Severity:       engine.SeverityCritical,
+		AffectedCount:  2,
+		NamespaceCount: 1,
+	})
+	head, _, _ := strings.Cut(b, "\n")
+	for _, want := range []string{"kind_of_object=ConfigMap", `ancestor="ConfigMap prod/app-config"`, "sections=radius"} {
+		if !strings.Contains(head, want) {
+			t.Errorf("storm head missing %q:\n%s", want, head)
+		}
+	}
+	if !strings.Contains(b, pod.Name) {
+		t.Errorf("storm radius should reach the pod using the ConfigMap:\n%s", b)
+	}
+	for _, forbidden := range []string{"section=logs", "section=spec", "section=delta", "enrichment_error", "workload="} {
+		if strings.Contains(b, forbidden) {
+			t.Errorf("ConfigMap storm found %q:\n%s", forbidden, b)
+		}
 	}
 }
 
