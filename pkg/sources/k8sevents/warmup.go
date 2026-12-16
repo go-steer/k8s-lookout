@@ -32,6 +32,14 @@ package k8sevents
 // pod not in the cache, another pod with the same name, a liveness
 // probe, a container that is not running — fails open.
 //
+// A container can also fail readiness and then exit before it ever
+// comes up. search-api in the eval exits while its index is
+// unreachable: three failures in its first 3s, then a crash. By the
+// time the event with count 3 arrived, the container was no longer
+// running. When the failures fall inside an ended run shorter than the
+// grace, they are dropped too (crashedRun). The restart is the crash-loop
+// gates' signal.
+//
 // Probe shutdown is the other end of a pod's life: a rollout replaces a
 // pod, its app stops listening, and the kubelet records one more
 // readiness failure while the pod terminates. In the eval that last
@@ -74,13 +82,15 @@ func (o *ownerResolver) probeWarmup(ev *corev1.Event, lastSeen time.Time, grace 
 		return false
 	}
 	cs := containerStatus(pod, obj.FieldPath)
-	if cs == nil || cs.State.Running == nil {
+	if cs == nil {
 		return false
 	}
-	started := cs.State.Running.StartedAt.Time
-	if started.IsZero() || lastSeen.Before(started.Add(-readySlack)) {
-		return false // the failures belong to an earlier run of the container
+	if r := cs.State.Running; r == nil || r.StartedAt.IsZero() || lastSeen.Before(r.StartedAt.Add(-readySlack)) {
+		// The failures belong to a run of the container that has
+		// already ended.
+		return crashedRun(cs, lastSeen, grace)
 	}
+	started := cs.State.Running.StartedAt.Time
 	var ready *corev1.PodCondition
 	for i := range pod.Status.Conditions {
 		if pod.Status.Conditions[i].Type == corev1.PodReady {
@@ -125,6 +135,26 @@ func containerStatus(pod *corev1.Pod, fieldPath string) *corev1.ContainerStatus 
 		}
 	}
 	return nil
+}
+
+// crashedRun reports whether lastSeen falls inside a run of the
+// container that has already ended (the current terminated state, or
+// the last one before a restart) and that run lasted less than grace:
+// a container that exited before it ever came up. Its readiness
+// failures add nothing to the crash. The restart is the crash-loop
+// gates' signal (BackOff/CrashLoopBackOff, their own debounce and
+// --settle), and a container that keeps crashing fires there.
+func crashedRun(cs *corev1.ContainerStatus, lastSeen time.Time, grace time.Duration) bool {
+	for _, t := range []*corev1.ContainerStateTerminated{cs.State.Terminated, cs.LastTerminationState.Terminated} {
+		if t == nil || t.StartedAt.IsZero() || t.FinishedAt.IsZero() {
+			continue
+		}
+		start, end := t.StartedAt.Time, t.FinishedAt.Time
+		if end.Sub(start) < grace && !lastSeen.Before(start.Add(-readySlack)) && !lastSeen.After(end.Add(readySlack)) {
+			return true
+		}
+	}
+	return false
 }
 
 // probeShutdown reports whether ev is a readiness or startup probe

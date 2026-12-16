@@ -209,3 +209,45 @@ func TestToSignalStampsProbeShutdown(t *testing.T) {
 		t.Errorf("a vanished pod's readiness failure: shutdown=%v warmup=%v, want true/false", sig.ProbeShutdown, sig.ProbeWarmup)
 	}
 }
+
+// TestProbeWarmupCrashedRun: readiness failures from a run that ended
+// before the container ever came up are the crash's, not their own
+// incident.
+func TestProbeWarmupCrashedRun(t *testing.T) {
+	run := func(start, end time.Duration) *corev1.ContainerStateTerminated {
+		return &corev1.ContainerStateTerminated{
+			ExitCode: 1, Reason: "Error",
+			StartedAt: metav1.NewTime(warmT0.Add(start)), FinishedAt: metav1.NewTime(warmT0.Add(end)),
+		}
+	}
+	pod := func(state corev1.ContainerState, last *corev1.ContainerStateTerminated) *corev1.Pod {
+		p := warmPod(false, warmT0.Add(-time.Second))
+		p.Status.ContainerStatuses[0].State = state
+		p.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{Terminated: last}
+		return p
+	}
+	backoff := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	restarted := corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(warmT0.Add(20 * time.Second))}}
+
+	for _, tc := range []struct {
+		name     string
+		pod      *corev1.Pod
+		lastSeen time.Duration
+		want     bool
+	}{
+		{"terminated, not yet restarted", pod(corev1.ContainerState{Terminated: run(0, 3*time.Second)}, nil), 3 * time.Second, true},
+		{"in crash-loop back-off", pod(backoff, run(0, 3*time.Second)), 3 * time.Second, true},
+		{"restarted since", pod(restarted, run(0, 3*time.Second)), 3 * time.Second, true},
+		{"the ended run outlasted the grace", pod(backoff, run(0, 10*time.Minute)), 9 * time.Minute, false},
+		{"failures outside the ended run", pod(backoff, run(0, 3*time.Second)), 15 * time.Second, false},
+		{"no ended run on record", pod(backoff, nil), 3 * time.Second, false},
+	} {
+		if got := resolverWith(t, tc.pod).probeWarmup(probeEvent(refused), warmT0.Add(tc.lastSeen), 2*time.Minute); got != tc.want {
+			t.Errorf("%s: probeWarmup = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	liveness := probeEvent(`Liveness probe failed: Get "http://10.0.0.7:8080/healthz": context deadline exceeded`)
+	if resolverWith(t, pod(backoff, run(0, 3*time.Second))).probeWarmup(liveness, warmT0.Add(3*time.Second), 2*time.Minute) {
+		t.Error("a liveness failure is never dropped")
+	}
+}

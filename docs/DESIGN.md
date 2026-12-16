@@ -729,12 +729,15 @@ rollout (the watch-path eval, #921, opened 6 sessions this way during fixture
 deploys). The k8s-events source therefore marks an `Unhealthy` event
 `Signal.ProbeWarmup` when the pod cache shows its container has not been Ready
 since it last started and the failures fall within the grace (default `2m`) of
-that start, or when they all came before the container's first Ready; the
-filter drops marked events under `gate="unhealthy_warmup"`. This is a decision
+that start, when they all came before the container's first Ready, or when
+they fall inside a run that ended within the grace of its start (a container
+that exited before it came up: the restart is the crash-loop gates' signal,
+with their own debounce); the filter drops marked events under `gate="unhealthy_warmup"`. This is a decision
 on current pod state when the event arrives, not `#214`'s rejected deferred
 queue: a container still not Ready past the grace keeps producing events, and
-those pass. Liveness failures, unknown pods, replaced pods and non-running
-containers fail open; `0` disables the gate.
+those pass. Liveness failures, unknown pods and replaced pods fail open, and so
+does a container that is not running unless the failures fall in a short run
+that has ended; `0` disables the gate.
 
 The same gate drops a readiness or startup failure from a pod that is being
 deleted, or that a synced pod cache no longer holds (`Signal.ProbeShutdown`,
