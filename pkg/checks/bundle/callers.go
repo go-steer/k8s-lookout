@@ -38,6 +38,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -188,8 +189,10 @@ func serviceCallers(ctx context.Context, client kubernetes.Interface, cluster *s
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	// When none of the target's current pods was Ready yet (#940).
+	// When none of the target's current pods was Ready yet (#940), if
+	// its Service was running before that.
 	from, to, haveWindow := unreadyWindow(pods)
+	haveWindow = haveWindow && serviceOutlives(oldestService(cluster, svcs), from)
 	var out []emit.Finding
 	for i, k := range keys {
 		if i == maxCallers {
@@ -279,4 +282,24 @@ func podController(p *corev1.Pod) emit.WorkloadRef {
 		return emit.WorkloadRef{Kind: o.Kind, Namespace: p.Namespace, Name: o.Name}
 	}
 	return emit.WorkloadRef{Kind: "Pod", Namespace: p.Namespace, Name: p.Name}
+}
+
+// oldestService is the earliest creation among the target's Services
+// the List pass read; zero when it read none of them.
+func oldestService(cluster *state.Cluster, svcs []serviceRef) time.Time {
+	var oldest time.Time
+	for _, o := range cluster.Objects() {
+		svc, ok := o.(*corev1.Service)
+		if !ok {
+			continue
+		}
+		for _, r := range svcs {
+			if svc.Namespace == r.namespace && svc.Name == r.name {
+				if c := svc.CreationTimestamp.Time; !c.IsZero() && (oldest.IsZero() || c.Before(oldest)) {
+					oldest = c
+				}
+			}
+		}
+	}
+	return oldest
 }
