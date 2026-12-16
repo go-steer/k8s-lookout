@@ -59,6 +59,10 @@ var otherSourceBulkReads = []ListRequirement{
 	// state volumes, #616: lists storage.k8s.io/volumeattachments to join
 	// Multi-Attach / FailedAttachVolume events to the holding node and pod.
 	{"storage.k8s.io", "volumeattachments"},
+	// bundle and enrichment, #899: a pod whose resources the LimitRanger
+	// defaulted names the LimitRange that did it (delta limit_source).
+	// Policy objects; no data.
+	{"", "limitranges"},
 }
 
 // TestShippedClusterRoleGrantsSubsetOfLoadCluster is the least-privilege
@@ -116,21 +120,19 @@ func TestShippedClusterRoleGrantsSubsetOfLoadCluster(t *testing.T) {
 		}
 	}
 
-	// The live enrichment path (internal/watch/enrich.go workloadObject,
-	// unchanged by #192) still GETs the incident's resolved top owner,
-	// so the shipped role must grant get on every workload kind.
+	// Enrichment's GETs: the node bundle GETs a pod the live graph
+	// names (internal/watch/enrich.go livePod), and the workload
+	// bundle GETs the ConfigMaps a target's pods read for its
+	// spec.config_data lines (pkg/checks/bundle config_data.go, #926).
+	// A forbidden ConfigMap GET only drops those lines, so the grant
+	// is what keeps the sentinel's bundle equal to `lookout bundle`.
 	liveGets := []ListRequirement{
 		{"", "pods"},
-		{"apps", "deployments"},
-		{"apps", "replicasets"},
-		{"apps", "statefulsets"},
-		{"apps", "daemonsets"},
-		{"batch", "jobs"},
-		{"batch", "cronjobs"},
+		{"", "configmaps"},
 	}
 	for _, req := range liveGets {
 		if !roleAllows(role, req.Group, req.Resource, "get") {
-			t.Errorf("deploy/12-clusterrole-watcher.yaml does not grant get on %s/%s — enrichment's live path GETs the incident's top owner (M4 observation 2)",
+			t.Errorf("deploy/12-clusterrole-watcher.yaml does not grant get on %s/%s — enrichment GETs it (see liveGets)",
 				groupLabel(req.Group), req.Resource)
 		}
 	}

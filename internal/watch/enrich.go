@@ -22,21 +22,22 @@ package watch
 // session starts warm: the first 2–3 predictable tool calls are
 // already answered.
 //
-// Two read paths, one composition:
+// One composition, one read path: a workload incident (a pod or one of
+// its owners, or a Service) resolves to its top owning workload and
+// runs bundle.Build — the very function `lookout bundle` calls — over
+// one namespace-scoped state.LoadCluster pass, so the inject carries
+// what the CLI bundle prints: the complete spec with the ConfigMap
+// values the pods read (#926), HPAs, LimitRange defaults, revisions,
+// scale.foreign_writer (#933), events, edges, radius with the
+// Service's callers, and distilled logs. The callers search lists pods
+// only in the namespaces the sentinel watches. A test pins the parity
+// (TestEnrich_MatchesTheCLIBundle), so the two cannot drift again.
 //
-//   - live (--storm on): the topology graph the graph feed maintains
-//     and the shared informer caches already hold the owner chain,
-//     the pods, and the blast radius — enrichment reuses them and
-//     pays only one API GET (the workload object) plus the log
-//     fetches. The edges section is NOT computed here: its validity
-//     checks need the Service/EndpointSlice/RBAC index the live
-//     informer set deliberately does not carry (§7.5 watches pods/
-//     nodes/replicasets only), so the bundle instead carries an
-//     `overflow section=edges cmd="lookout state edges …"` trailer —
-//     the §4.4.4 posture: the inject itself teaches the next move.
-//   - scoped fallback (--storm off, or the object is not in the live
-//     topology yet): one namespace-scoped state.LoadCluster pass —
-//     exactly what `lookout bundle` does — feeding all five sections.
+// Storms bundle their ancestor the same way: a workload ancestor gets
+// the workload bundle, a Node ancestor the node bundle, and any other
+// kind the live graph's blast radius alone. The live graph serves only
+// Node and object neighborhoods; it never stands in for a workload
+// bundle.
 //
 // Failure honesty: enrichment NEVER blocks the inject. Every stage
 // error becomes a schema-stable `enrichment_error stage=<s>
@@ -50,7 +51,8 @@ package watch
 // status (spec=, status=, #918) only when the whole bundle fits with
 // them; otherwise they are dropped first, before any section is cut.
 // Truncation happens ONLY at section boundaries —
-// the section order is fixed (spec, delta, edges, radius, logs), and
+// the section order is fixed (spec, delta, events, edges, radius,
+// logs), and
 // the first section that does not fit drops it and every later one
 // (a prefix cut, never a mid-line splice). Dropped and uncomputed
 // sections become `overflow section=<s> cmd="lookout …"` trailers
@@ -176,36 +178,34 @@ func (e *enricher) Incident(ctx context.Context, sig engine.Signal) string {
 	what := fmt.Sprintf("%s/%s", sig.Namespace, sig.Name)
 	b := newEnrichBundle(e.cap)
 	if sig.KindOfObject == "Node" {
-		// A Node is enriched as the object it is, on either read path
-		// (issue #376): the node_notready family is the one critical
-		// signal class whose inject used to arrive bare with --storm
-		// off, and with it on carried only the radius.
-		e.nodeIncident(ctx, sig, b)
+		// A Node is enriched as the object it is (issue #376): the
+		// node_notready family is the one critical signal class whose
+		// inject used to arrive bare with --storm off, and with it on
+		// carried only the radius.
+		e.nodeIncident(ctx, sig.Name, b)
 		return e.finish(b, "Node/"+sig.Name)
 	}
-	if e.snapshot == nil || !e.liveIncident(ctx, sig, b) {
-		if !scopedTargetKinds[sig.KindOfObject] {
-			// Nothing to build: the scoped path can only produce a
-			// workload bundle, and this kind is not one and has no
-			// workload behind it. Sending the resolver's complaint
-			// instead would spend the inject's enrichment budget
-			// saying so on every such signal forever — a fact about
-			// the enricher, not about the incident (issue #366). The
-			// live path above can still have something to say (the
-			// object's radius), which is why this gate is here and
-			// not in front of it.
-			return e.skipped(what, "no workload behind a "+sig.KindOfObject)
-		}
-		e.scopedIncident(ctx, sig, b)
+	ref := emit.WorkloadRef{Kind: sig.KindOfObject, Namespace: sig.Namespace, Name: sig.Name}
+	if workloadTargetKinds[sig.KindOfObject] {
+		e.workloadIncident(ctx, ref, sig.ControllerRef, b)
+		return e.finish(b, what)
 	}
-	return e.finish(b, what)
+	if e.objectRadius(ctx, ref, b, true) {
+		return e.finish(b, what)
+	}
+	// Nothing to build: this kind is not a workload, names none, and
+	// is not in the live graph. Sending the resolver's complaint
+	// instead would spend the inject's enrichment budget saying so on
+	// every such signal forever — a fact about the enricher, not about
+	// the incident (issue #366).
+	return e.skipped(what, "no workload behind a "+sig.KindOfObject)
 }
 
-// scopedTargetKinds are the incident object kinds the scoped path can
-// resolve to a workload: the seven workload kinds, plus Service —
-// which is not a workload but names one through its selector, and
-// endpoints_empty is the signal that needs it (issue #366).
-var scopedTargetKinds = map[string]bool{
+// workloadTargetKinds are the incident object kinds enrichment can
+// resolve to a workload and bundle: the seven workload kinds, plus
+// Service — which is not a workload but names one through its
+// selector, and endpoints_empty is the signal that needs it (#366).
+var workloadTargetKinds = map[string]bool{
 	"Pod":         true,
 	"Deployment":  true,
 	"ReplicaSet":  true,
@@ -216,48 +216,42 @@ var scopedTargetKinds = map[string]bool{
 	"Service":     true,
 }
 
-// Storm builds the (deliberately cheap) storm enrichment: the
-// ancestor's blast radius from the live graph, radius only — no
-// logs, no per-member reads. Storms only exist when the graph feed
-// runs, so there is no scoped fallback here.
+// Storm enriches a storm's session with the bundle of what it grouped
+// under: a workload ancestor (the ReplicaSet whose pods all failed, the
+// Deployment) gets the full bundle of its top workload, a Node ancestor
+// the Node bundle, and any other ancestor (a Namespace, a ConfigMap)
+// its blast radius from the live graph. The head keeps the storm's
+// ancestor and counts. Storms only exist when the graph feed runs.
 func (e *enricher) Storm(ctx context.Context, info engine.StormInfo) string {
 	if e.snapshot == nil {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
+	a := info.Ancestor
 	b := newEnrichBundle(e.cap)
 	b.head = emit.Finding{
-		Kind:         "bundle.target",
-		Severity:     emit.SeverityInfo,
-		Namespace:    info.Ancestor.Namespace,
-		KindOfObject: info.Ancestor.Kind,
-		Name:         info.Ancestor.Name,
-		Details: []emit.Field{
-			{Key: "ancestor", Value: info.Ancestor.Display()},
-			{Key: "affected", Value: strconv.Itoa(info.AffectedCount)},
-			{Key: "affected_namespaces", Value: strconv.Itoa(info.NamespaceCount)},
-		},
+		Kind: "bundle.target", Severity: emit.SeverityInfo,
+		Namespace: a.Namespace, KindOfObject: a.Kind, Name: a.Name,
 	}
-	snap, err := e.snapshot()
-	if err != nil {
-		b.fail(stageResolve, err)
-		return e.finish(b, "storm "+info.Ancestor.Display())
+	what := "storm " + a.Display()
+	ref := emit.WorkloadRef{Kind: a.Kind, Namespace: a.Namespace, Name: a.Name}
+	switch {
+	case a.Kind == "Node":
+		e.nodeIncident(ctx, a.Name, b)
+	case workloadTargetKinds[a.Kind]:
+		e.workloadIncident(ctx, ref, "", b)
+	default:
+		if !e.objectRadius(ctx, ref, b, false) {
+			b.fail(stageResolve, fmt.Errorf("storm ancestor %s not in the topology graph", a.Display()))
+		}
 	}
-	kind, known := stormObjectKinds[info.Ancestor.Kind]
-	var id graph.NodeID
-	ok := known
-	if known {
-		id, ok = snap.Lookup(kind, info.Ancestor.Namespace, info.Ancestor.Name)
-	}
-	if !ok {
-		b.fail(stageResolve, fmt.Errorf("storm ancestor %s not in the topology graph", info.Ancestor.Display()))
-		return e.finish(b, "storm "+info.Ancestor.Display())
-	}
-	b.stage(ctx, enrichSectionRadius, ancestorRadiusCmd(info.Ancestor), func() ([]emit.Finding, error) {
-		return bundle.RadiusFindings(snap, id, enrichRadiusDepth), nil
-	})
-	return e.finish(b, "storm "+info.Ancestor.Display())
+	b.head.Details = append(b.head.Details,
+		emit.Field{Key: "ancestor", Value: a.Display()},
+		emit.Field{Key: "affected", Value: strconv.Itoa(info.AffectedCount)},
+		emit.Field{Key: "affected_namespaces", Value: strconv.Itoa(info.NamespaceCount)},
+	)
+	return e.finish(b, what)
 }
 
 // skipped records an enrichment that had nothing to build: no bytes
@@ -299,120 +293,54 @@ func (e *enricher) finish(b *enrichBundle, what string) string {
 	return out
 }
 
-// liveWorkloadKinds are the graph kinds the live path accepts as an
-// owner-chain target — the same set `bundle` targets. Unlike
-// bundle's resolution the live walk accepts UNOBSERVED owners: the
-// Deployment behind a ReplicaSet exists in the live graph only as a
-// referenced identity (the §7.5 informer set watches pods/nodes/
-// replicasets), and the object itself is fetched with one API GET.
-var liveWorkloadKinds = map[graph.NodeKind]bool{
-	graph.KindPod:         true,
-	graph.KindDeployment:  true,
-	graph.KindReplicaSet:  true,
-	graph.KindStatefulSet: true,
-	graph.KindDaemonSet:   true,
-	graph.KindJob:         true,
-	graph.KindCronJob:     true,
-}
-
-// liveIncident is the cheap path over the live topology + informer
-// caches. Returns false — WITHOUT touching the builder — when the
-// object cannot be resolved there (graph not ready yet, kind not in
-// the topology, object unseen): the scoped fallback takes over.
-// Correctness never depends on the live graph; it is an optimization
-// of enrichment cost, exactly like §7.5's "correlation is an
-// optimization of session count".
-func (e *enricher) liveIncident(ctx context.Context, sig engine.Signal, b *enrichBundle) bool {
+// objectRadius bundles an object that is not a workload (a PVC, a
+// storm's Namespace or ConfigMap) as its blast radius from the live
+// graph, the one section about it enrichment can build. For an
+// incident (asTarget) it also writes the head and trailers naming the
+// closest real read for the sections that are absent, not broken
+// (#366); a storm keeps its own head and ships the radius alone. False,
+// touching nothing, when there is no live graph or the object is not
+// in it.
+func (e *enricher) objectRadius(ctx context.Context, ref emit.WorkloadRef, b *enrichBundle, asTarget bool) bool {
+	if e.snapshot == nil {
+		return false
+	}
 	snap, err := e.snapshot()
 	if err != nil {
 		return false
 	}
-	if sig.KindOfObject == "Service" {
-		// A Service names its workload through its selector, and the
-		// live informer set has no Service index or pod templates to
-		// evaluate one against (see the file comment: this is the
-		// same gap that makes edges an overflow here). The scoped
-		// fallback's List pass has both, so hand it over — the live
-		// path is an optimization, never the correctness (#366).
-		return false
-	}
-	kind, ok := stormObjectKinds[sig.KindOfObject]
+	kind, ok := stormObjectKinds[ref.Kind]
 	if !ok {
 		return false
 	}
-	id, ok := snap.Lookup(kind, sig.Namespace, sig.Name)
+	id, ok := snap.Lookup(kind, ref.Namespace, ref.Name)
 	if !ok {
 		return false
 	}
-	wid, wl := liveTopOwner(snap, id, sig)
-
-	// Pods from the shared informer cache — the same cache the graph
-	// was built from, so a resolved pod node is a cache hit.
-	var pods []*corev1.Pod
-	for _, pid := range snap.PodsUnder(wid) {
-		ref, ok := snap.Resolve(pid)
-		if !ok || !ref.Observed {
-			continue
-		}
-		if p, err := e.podByName(ctx, ref.Namespace, ref.Name); err == nil {
-			pods = append(pods, p)
-		}
-	}
-	sortPods(pods)
-	b.setTarget(wl, len(pods))
-
-	var obj any
-	if workloadObjectKinds[wl.Kind] {
-		// spec + delta share the one API GET this path pays.
-		b.stageSpec(ctx, specCmd(wl), func() ([]emit.Finding, error) {
-			o, err := e.workloadObject(ctx, wl)
-			if err != nil {
-				return nil, err
-			}
-			obj = o
-			return checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, o)
-		})
-		b.stage(ctx, enrichSectionDelta, deltaCmd(wl), func() ([]emit.Finding, error) {
-			return delta.ScanObjects(e.now(), delta.Config{}, bundle.DeltaObjectsFor(obj, pods)), nil
-		})
-		// events + edges: not computable without namespace Lists (see file
-		// comment) — trailers name the follow-up commands that compute them.
-		b.skip(enrichSectionEvents, eventsCmd(wl))
-		b.skip(enrichSectionEdges, edgesCmd(wl))
-	} else {
-		// A target that is not a workload (and not a Node, which
-		// nodeIncident handles) has no workload object to GET and no
-		// workload edges to validate. Those sections are absent, not
-		// broken: running them put `unsupported workload kind` in
-		// every such bundle, which describes the enricher rather than
-		// the incident (issue #366). The radius below is the part
-		// that IS about the incident, so this bundle still earns its
-		// bytes.
-		cmd := nonWorkloadCmd(wl)
+	cmd := nonWorkloadCmd(ref)
+	if asTarget {
+		b.setTarget(ref, len(snap.PodsUnder(id)))
 		b.skip(enrichSectionSpec, cmd)
 		b.skip(enrichSectionDelta, cmd)
 		b.skip(enrichSectionEvents, cmd)
 		b.skip(enrichSectionEdges, cmd)
 	}
-	b.stage(ctx, enrichSectionRadius, radiusCmd(wl), func() ([]emit.Finding, error) {
-		return bundle.RadiusFindings(snap, wid, enrichRadiusDepth), nil
-	})
-	b.stage(ctx, enrichSectionLogs, logsCmd(wl), func() ([]emit.Finding, error) {
-		return e.distillFindings(ctx, pods)
+	b.stage(ctx, enrichSectionRadius, cmd, func() ([]emit.Finding, error) {
+		return bundle.RadiusFindings(snap, id, enrichRadiusDepth), nil
 	})
 	return true
 }
 
-// scopedIncident is the fallback read path: one namespace-scoped
-// state.LoadCluster pass (the CLI bundle's own List pass, §6.3
-// one-shot) feeding all six sections.
-func (e *enricher) scopedIncident(ctx context.Context, sig engine.Signal, b *enrichBundle) {
-	ref := emit.WorkloadRef{Kind: sig.KindOfObject, Namespace: sig.Namespace, Name: sig.Name}
+// workloadIncident is `lookout bundle` in-process: one namespace-scoped
+// state.LoadCluster pass (the CLI's own List pass), resolution of the
+// incident's object to its top workload, then bundle.Build — the same
+// composition, defaults and folds the CLI emits — cut to the enrichment
+// budget at section boundaries by render. An inject and `lookout bundle`
+// on the same target carry the same sections.
+func (e *enricher) workloadIncident(ctx context.Context, ref emit.WorkloadRef, controllerRef string, b *enrichBundle) {
 	var (
 		cluster *state.Cluster
 		wl      emit.WorkloadRef
-		id      graph.NodeID
-		pods    []*corev1.Pod
 	)
 	if err := func() error {
 		if err := ctx.Err(); err != nil {
@@ -422,69 +350,67 @@ func (e *enricher) scopedIncident(ctx context.Context, sig engine.Signal, b *enr
 		if e.listsPreflight {
 			loadOpts = append(loadOpts, state.Preflight())
 		}
-		c, err := state.LoadCluster(ctx, e.client, sig.Namespace, loadOpts...)
+		c, err := state.LoadCluster(ctx, e.client, ref.Namespace, loadOpts...)
 		if err != nil {
 			return err
 		}
-		w, err := bundle.ResolveIncidentTarget(c, ref, sig.ControllerRef)
+		w, err := bundle.ResolveIncidentTarget(c, ref, controllerRef)
 		if err != nil {
 			return err
 		}
-		i, err := c.WorkloadNode(w)
-		if err != nil {
-			return err
-		}
-		p, err := c.WorkloadPods(w)
-		if err != nil {
-			return err
-		}
-		cluster, wl, id, pods = c, w, i, p
+		cluster, wl = c, w
 		return nil
 	}(); err != nil {
 		b.fail(stageResolve, err)
 		return
 	}
-	b.setTarget(wl, len(pods))
-	// Partial load (§7.6): some lists were denied or deselected. The
-	// resolve stage still succeeded (the target's own resources were
-	// readable), so render every section we can and mark the gap on the
-	// head rather than failing the whole enrichment.
-	if note := cluster.SkippedNote(); note != "" {
-		b.head.Details = append(b.head.Details, emit.Field{Key: "skipped", Value: note})
+	opts := bundle.BuildOptions{
+		Entry:         ref,
+		ListNamespace: ref.Namespace,
+		Depth:         enrichRadiusDepth,
+		Logs:          e.logGetter,
+		LogTail:       e.logLines,
+		MaxTemplates:  enrichMaxTemplates,
+		// Half the budget for the log fetches: a hung stream costs the
+		// logs section (an enrichment_error trailer), never the rest.
+		LogTimeout:       e.timeout / 2,
+		CallerNamespaces: e.podNamespaces,
+		Now:              e.now(),
 	}
+	if wl != ref {
+		opts.ResolvedFrom = ref.String()
+	}
+	built, err := bundle.Build(ctx, e.client, cluster, wl, opts)
+	if err != nil {
+		b.setTarget(wl, 0)
+		b.fail(stageResolve, err)
+		return
+	}
+	// The head as the CLI writes it, less sections=: render lists the
+	// sections that actually shipped under the cap.
+	b.head = built.Head
+	b.head.Details = slices.DeleteFunc(slices.Clone(built.Head.Details), func(f emit.Field) bool { return f.Key == "sections" })
+	for _, sec := range built.Sections {
+		fs, err := sec.Findings, sec.Err
+		b.stage(ctx, sec.Name, sectionCmd(sec.Name, wl), func() ([]emit.Finding, error) { return fs, err })
+	}
+}
 
-	b.stageSpec(ctx, specCmd(wl), func() ([]emit.Finding, error) {
-		obj := cluster.WorkloadObject(wl)
-		if obj == nil {
-			return nil, nil // identity referenced but never listed
-		}
-		fs, err := checks.SpecFindings(wl.Kind, wl.Namespace, wl.Name, obj)
-		if err != nil {
-			return nil, err
-		}
-		// nil: this stage runs before the logs stage, so an unbound
-		// implicit default stays quiet here.
-		fs = bundle.WithServiceAccountGrants(fs, wl, obj, cluster, nil)
-		return bundle.WithEnvShadows(fs, wl, obj, cluster), nil
-	})
-	b.stage(ctx, enrichSectionDelta, deltaCmd(wl), func() ([]emit.Finding, error) {
-		objs := bundle.DeltaObjectsFor(cluster.WorkloadObject(wl), pods)
-		objs.PlacementNodes = bundle.NodesOf(cluster.Objects())
-		objs.PlacementHostPorts = bundle.HostPortsOf(ctx, e.client, cluster, sig.Namespace)
-		return delta.ScanObjects(e.now(), delta.Config{}, objs), nil
-	})
-	b.stage(ctx, enrichSectionEvents, eventsCmd(wl), func() ([]emit.Finding, error) {
-		return bundle.EventFindings(ctx, e.client, cluster.Snapshot(), id, wl, 0, e.now())
-	})
-	b.stage(ctx, enrichSectionEdges, edgesCmd(wl), func() ([]emit.Finding, error) {
-		return cluster.EdgeFindings(wl, 0, e.now())
-	})
-	b.stage(ctx, enrichSectionRadius, radiusCmd(wl), func() ([]emit.Finding, error) {
-		return bundle.RadiusFindings(cluster.Snapshot(), id, enrichRadiusDepth), nil
-	})
-	b.stage(ctx, enrichSectionLogs, logsCmd(wl), func() ([]emit.Finding, error) {
-		return e.distillFindings(ctx, pods)
-	})
+// sectionCmd is the follow-up command that reproduces one section.
+func sectionCmd(name string, wl emit.WorkloadRef) string {
+	switch name {
+	case enrichSectionSpec:
+		return specCmd(wl)
+	case enrichSectionDelta:
+		return deltaCmd(wl)
+	case enrichSectionEvents:
+		return eventsCmd(wl)
+	case enrichSectionEdges:
+		return edgesCmd(wl)
+	case enrichSectionLogs:
+		return logsCmd(wl)
+	}
+	return radiusCmd(wl)
 }
 
 // nodeIncident builds a Node bundle (issue #376): the sections a
@@ -506,10 +432,10 @@ func (e *enricher) scopedIncident(ctx context.Context, sig engine.Signal, b *enr
 // on nodes and pods cluster-wide, and nothing more is needed. Either
 // may fail alone and the bundle still carries what the other one
 // produced; only both failing is a resolve failure.
-func (e *enricher) nodeIncident(ctx context.Context, sig engine.Signal, b *enrichBundle) {
-	ref := emit.WorkloadRef{Kind: "Node", Name: sig.Name}
-	node, nodeErr := e.nodeByName(ctx, sig.Name)
-	snap, id, pods, podErr := e.nodeTopology(ctx, sig.Name, node)
+func (e *enricher) nodeIncident(ctx context.Context, name string, b *enrichBundle) {
+	ref := emit.WorkloadRef{Kind: "Node", Name: name}
+	node, nodeErr := e.nodeByName(ctx, name)
+	snap, id, pods, podErr := e.nodeTopology(ctx, name, node)
 	if nodeErr != nil && podErr != nil {
 		b.fail(stageResolve, nodeErr)
 		return
@@ -518,10 +444,10 @@ func (e *enricher) nodeIncident(ctx context.Context, sig engine.Signal, b *enric
 	// `workload=`: a Node has no Kind/namespace/name workload form, and
 	// `workload=Node//x` would read as a flag value no command accepts.
 	b.setTarget(ref, len(pods))
-	b.head.Details[0] = emit.Field{Key: "node", Value: sig.Name}
+	b.head.Details[0] = emit.Field{Key: "node", Value: name}
 
 	nodeCmd := nonWorkloadCmd(ref)
-	b.stage(ctx, enrichSectionSpec, "lookout triage spec Node/"+sig.Name, func() ([]emit.Finding, error) {
+	b.stage(ctx, enrichSectionSpec, "lookout triage spec Node/"+name, func() ([]emit.Finding, error) {
 		if nodeErr != nil {
 			return nil, nodeErr
 		}
@@ -642,25 +568,6 @@ func sortPods(pods []*corev1.Pod) {
 	})
 }
 
-// distillFindings runs the tail-limited log distillation over the
-// target pods (--enrich-log-lines per container stream, template cap
-// enrichMaxTemplates).
-func (e *enricher) distillFindings(ctx context.Context, pods []*corev1.Pod) ([]emit.Finding, error) {
-	getter := e.logGetter
-	if getter == nil {
-		getter = logs.ClientGetter(e.client)
-	}
-	var targets []logs.Target
-	for _, p := range pods {
-		targets = append(targets, logs.PodTargets(p)...)
-	}
-	_, fs, err := logs.Distill(ctx, getter, targets, logs.DistillOptions{
-		Tail:         e.logLines,
-		MaxTemplates: enrichMaxTemplates,
-	})
-	return fs, err
-}
-
 // podByName reads one pod: informer cache first, API GET fallback.
 func (e *enricher) podByName(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
 	if e.livePod != nil {
@@ -671,62 +578,12 @@ func (e *enricher) podByName(ctx context.Context, namespace, name string) (*core
 	return e.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 }
 
-// workloadObjectKinds is workloadObject's switch as a set: the kinds
-// there is a workload object to read at all.
-var workloadObjectKinds = map[string]bool{
-	"Pod":         true,
-	"Deployment":  true,
-	"ReplicaSet":  true,
-	"StatefulSet": true,
-	"DaemonSet":   true,
-	"Job":         true,
-	"CronJob":     true,
-}
-
 // nonWorkloadCmd names the closest real read for a target that is not
 // a workload, so the sections enrichment cannot build still point at
 // an invocation the agent can actually run (§7.6: overflow keys are
 // real commands).
 func nonWorkloadCmd(wl emit.WorkloadRef) string {
 	return ancestorRadiusCmd(engine.Ancestor{Kind: wl.Kind, Namespace: wl.Namespace, Name: wl.Name})
-}
-
-// workloadObject GETs the resolved target object — the live path's
-// one API read.
-func (e *enricher) workloadObject(ctx context.Context, wl emit.WorkloadRef) (any, error) {
-	opts := metav1.GetOptions{}
-	switch wl.Kind {
-	case "Pod":
-		return e.podByName(ctx, wl.Namespace, wl.Name)
-	case "Deployment":
-		return e.client.AppsV1().Deployments(wl.Namespace).Get(ctx, wl.Name, opts)
-	case "ReplicaSet":
-		return e.client.AppsV1().ReplicaSets(wl.Namespace).Get(ctx, wl.Name, opts)
-	case "StatefulSet":
-		return e.client.AppsV1().StatefulSets(wl.Namespace).Get(ctx, wl.Name, opts)
-	case "DaemonSet":
-		return e.client.AppsV1().DaemonSets(wl.Namespace).Get(ctx, wl.Name, opts)
-	case "Job":
-		return e.client.BatchV1().Jobs(wl.Namespace).Get(ctx, wl.Name, opts)
-	case "CronJob":
-		return e.client.BatchV1().CronJobs(wl.Namespace).Get(ctx, wl.Name, opts)
-	}
-	return nil, fmt.Errorf("unsupported workload kind %q", wl.Kind)
-}
-
-// liveTopOwner walks the live owner chain to the topmost
-// workload-kind owner (observed or referenced — see
-// liveWorkloadKinds), defaulting to the object itself.
-func liveTopOwner(snap *graph.Snapshot, id graph.NodeID, sig engine.Signal) (graph.NodeID, emit.WorkloadRef) {
-	chain := snap.OwnerChain(id)
-	for i := len(chain) - 1; i >= 0; i-- {
-		ref, ok := snap.Resolve(chain[i])
-		if !ok || !liveWorkloadKinds[ref.Kind] {
-			continue
-		}
-		return chain[i], emit.WorkloadRef{Kind: ref.Kind.String(), Namespace: ref.Namespace, Name: ref.Name}
-	}
-	return id, emit.WorkloadRef{Kind: sig.KindOfObject, Namespace: sig.Namespace, Name: sig.Name}
 }
 
 // Follow-up commands per section — REAL invocations with real
@@ -838,16 +695,6 @@ func (b *enrichBundle) stage(ctx context.Context, name, cmd string, fn func() ([
 	}
 	b.computed++
 	b.secs = append(b.secs, sec)
-}
-
-// stageSpec is stage for the spec section: it renders the findings
-// whole, and also without the complete spec and status
-// (checks.WithoutCompleteSpec), which render falls back to when the
-// whole bundle does not fit the cap. So spec= and status= ride along
-// whenever there is room, and are the first thing given up when there
-// is not — before any later section is cut.
-func (b *enrichBundle) stageSpec(ctx context.Context, cmd string, fn func() ([]emit.Finding, error)) {
-	b.stage(ctx, enrichSectionSpec, cmd, fn)
 }
 
 // skip records a section deliberately not computed in-process; it

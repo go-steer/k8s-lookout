@@ -27,6 +27,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/go-steer/k8s-lookout/pkg/checks/delta"
@@ -113,6 +114,39 @@ func HostPortsOf(ctx context.Context, client kubernetes.Interface, cluster *stat
 	return delta.NewHostPorts(pods, ns).WithClusterRead(func() (*delta.HostPorts, error) {
 		return delta.ClusterHostPorts(ctx, client)
 	})
+}
+
+// hostPortsOf is HostPortsOf with the cluster-wide read taken from
+// clusterPods, which Build shares with the caller search so the two
+// cost one List.
+func hostPortsOf(ctx context.Context, cluster *state.Cluster, ns string, clusterPods func(context.Context) ([]corev1.Pod, error)) *delta.HostPorts {
+	for _, r := range cluster.Skipped() {
+		if r.Group == "" && r.Resource == "pods" {
+			return nil
+		}
+	}
+	return delta.NewHostPorts(listedPods(cluster), ns).WithClusterRead(func() (*delta.HostPorts, error) {
+		all, err := clusterPods(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ptrs := make([]*corev1.Pod, len(all))
+		for i := range all {
+			ptrs[i] = &all[i]
+		}
+		return delta.NewHostPorts(ptrs, metav1.NamespaceAll), nil
+	})
+}
+
+// listedPods are the pods the List pass read.
+func listedPods(cluster *state.Cluster) []*corev1.Pod {
+	var pods []*corev1.Pod
+	for _, o := range cluster.Objects() {
+		if p, ok := o.(*corev1.Pod); ok {
+			pods = append(pods, p)
+		}
+	}
+	return pods
 }
 
 // EventFindings lists bounded Kubernetes Events matching wl and its owned

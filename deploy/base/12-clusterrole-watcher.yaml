@@ -220,10 +220,19 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     # Enrichment scoped-list continued: configmaps feed the bundle's
-    # edges section (reference-integrity checks). List only —
-    # ConfigMap VALUES never leave pkg/emit unsanitized, and the graph
-    # ingests metadata + content hashes only (§6.5).
+    # edges section (reference-integrity checks), and `get` reads the
+    # ConfigMaps a target's pods use for its spec.config_data lines, as
+    # `lookout bundle` does (#926). `get` returns nothing `list` does
+    # not already; ConfigMap VALUES never leave pkg/emit unsanitized,
+    # and the graph ingests metadata + content hashes only (§6.5).
     resources: ["configmaps"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    # Enrichment: the LimitRanges of an incident's namespace, read only
+    # when a pod says one defaulted its resources (#899), so the bundle
+    # names where a limit the template never set came from. Policy
+    # objects, no data.
+    resources: ["limitranges"]
     verbs: ["list"]
   - apiGroups: [""]
     # "list" for the enrichment scoped-list pass (above); "watch" for
