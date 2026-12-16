@@ -195,7 +195,7 @@ func buildMetrics(reg prometheus.Registerer) *metrics {
 		}, []string{"reason", "namespace"}),
 		eventsFiltered: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "lookout_events_filtered_total",
-			Help: "Total signals rejected by the engine filter before dedup, by the rule that rejected them (reason_not_allowed|namespace_excluded|namespace_not_allowed|unhealthy_warmup|unhealthy_debounce|crashloop_debounce|imagepull_transient_debounce|failedscheduling_not_pending|failedscheduling_stale|scaleup_hold|autopilot_scale_to_zero|failedscheduling_min_count|failedscheduling_min_span|settle). The leading-edge debounces, settle gate, and FailedScheduling verdict gate deliberately swallow events; without this counter a gate tuned too tight is indistinguishable from a broken watcher.",
+			Help: "Total signals rejected by the engine filter before dedup, by the rule that rejected them (reason_not_allowed|namespace_excluded|namespace_not_allowed|unhealthy_warmup|unhealthy_shutdown|unhealthy_debounce|crashloop_debounce|imagepull_transient_debounce|failedscheduling_not_pending|failedscheduling_stale|scaleup_hold|autopilot_scale_to_zero|failedscheduling_min_count|failedscheduling_min_span|settle). The leading-edge debounces, settle gate, and FailedScheduling verdict gate deliberately swallow events; without this counter a gate tuned too tight is indistinguishable from a broken watcher.",
 		}, []string{"gate"}),
 		gateOutcomes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "lookout_watch_gate_outcomes_total",

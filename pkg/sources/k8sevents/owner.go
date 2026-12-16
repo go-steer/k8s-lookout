@@ -47,6 +47,10 @@ import (
 //     fold.
 type ownerResolver struct {
 	pods corev1listers.PodLister
+	// podsSynced reports the pod informer's initial LIST done. Until
+	// then a missing pod proves nothing (probeShutdown). Nil reads as
+	// not synced.
+	podsSynced func() bool
 	// replicaSets is nil when the deployment cannot list ReplicaSets;
 	// ReplicaSet-owned pods then report the ReplicaSet.
 	replicaSets appsv1listers.ReplicaSetLister
