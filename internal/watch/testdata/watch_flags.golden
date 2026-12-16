@@ -92,6 +92,7 @@ token-env	string	""	frozen
 token-poll	duration	"1m0s"	stable
 triage-regress-factor	int	"3"	stable
 unhealthy-min-count	int	"3"	frozen
+unhealthy-startup-grace	duration	"2m0s"	experimental
 watch-scope	string	"cluster"	stable
 watchboard-batch	int	"5"	stable
 watchboard-flush	duration	"1m0s"	stable

@@ -439,3 +439,24 @@ func TestFilter_Accept_ZeroCountFailsOpen(t *testing.T) {
 		})
 	}
 }
+
+// TestFilter_Decide_UnhealthyWarmup: a probe warm-up is dropped under
+// its own gate name whatever its count; the same event without the
+// mark goes through the count debounce as before.
+func TestFilter_Decide_UnhealthyWarmup(t *testing.T) {
+	t.Parallel()
+	f := NewFilter(NewFilterConfig(nil, nil, nil, 0, 0, 0))
+	warm := makeEvent("Unhealthy", "default", 7)
+	warm.ProbeWarmup = true
+	if ok, gate := f.Decide(warm); ok || gate != GateUnhealthyWarmup {
+		t.Errorf("warm-up: ok=%v gate=%q, want rejected by %q", ok, gate, GateUnhealthyWarmup)
+	}
+	if ok, _ := f.Decide(makeEvent("Unhealthy", "default", 7)); !ok {
+		t.Error("the same event without the mark should pass the count debounce")
+	}
+	other := makeEvent("FailedMount", "default", 1)
+	other.ProbeWarmup = true
+	if ok, gate := f.Decide(other); !ok && gate == GateUnhealthyWarmup {
+		t.Error("the mark only applies to Unhealthy")
+	}
+}

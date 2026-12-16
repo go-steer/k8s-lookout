@@ -719,6 +719,23 @@ event-#1 behavior reachable by flag. Per-pod gate decisions are logged at most
 once per 15 m unless the decision changes (bounded 50k-entry memo, suppressing
 overflow), while `lookout_events_filtered_total{gate}` counts every sighting.
 
+#### Probe warm-up gate (`--unhealthy-startup-grace`)
+
+A readiness or startup probe failing while its container is still coming up is
+the probe doing its job: the kubelet probes a port nothing listens on yet and
+records `connection refused` several times in a container's first seconds, so
+`--unhealthy-min-count=3` alone is crossed by every slow-starting pod of every
+rollout (the watch-path eval, #921, opened 6 sessions this way during fixture
+deploys). The k8s-events source therefore marks an `Unhealthy` event
+`Signal.ProbeWarmup` when the pod cache shows its container has not been Ready
+since it last started and the failures fall within the grace (default `2m`) of
+that start, or when they all came before the container's first Ready; the
+filter drops marked events under `gate="unhealthy_warmup"`. This is a decision
+on current pod state when the event arrives, not `#214`'s rejected deferred
+queue: a container still not Ready past the grace keeps producing events, and
+those pass. Liveness failures, unknown pods, replaced pods and non-running
+containers fail open; `0` disables the gate.
+
 #### Settle gate (`--settle`, #834)
 
 To suppress transient crash-loop startup blips (such as kubelet object-cache

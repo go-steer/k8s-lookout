@@ -217,6 +217,15 @@ type Signal struct {
 	// payloads are composed field by field).
 	PullClass PullClass
 
+	// ProbeWarmup marks an Unhealthy event that is a readiness or
+	// startup probe failing while its container is still coming up:
+	// not Ready since it last started, inside the startup grace
+	// (--unhealthy-startup-grace). Stamped by the k8s-events source
+	// from the pod cache, false whenever the pod is unknown, and read
+	// by the filter's unhealthy_warmup gate. Pipeline-internal, like
+	// PullClass.
+	ProbeWarmup bool
+
 	// PullCause is the registry's own error text for an image-pull
 	// failure whose OWN message does not carry it (issue #387) —
 	// inherited from the last cause-bearing event for the same object
