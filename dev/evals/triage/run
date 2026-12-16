@@ -86,7 +86,7 @@ class Runner:
         with self.lock:
             return self.args.budget_usd > 0 and self.spent >= self.args.budget_usd
 
-    def run_one(self, case, label: str, rep: int, question: str) -> None:
+    def run_one(self, case, label: str, rep: int, question: str, draw: int = 0) -> None:
         run_id = f"{case.name}/{label}/r{rep}"
         if self.over_budget():
             log(f"  skip {run_id}: total budget ${self.args.budget_usd:.2f} reached")
@@ -122,6 +122,8 @@ class Runner:
             "run": run_id, "case": case.name, "arm": label, "harness": harness_name, "rep": rep,
             "result": res.to_json(), "grade": g.to_json(),
         }
+        if draw:
+            row["draw"] = draw
         (rdir / "result.json").write_text(json.dumps(row, indent=2) + "\n")
         with self.lock:
             self.spent += res.cost_usd
@@ -134,7 +136,7 @@ class Runner:
             f"${res.cost_usd:.3f} · {res.duration_s:.0f}s")
 
     def watch_case(self, case, cluster: Cluster, cdir: Path, ns_before: set[str],
-                   t_inject: dt.datetime) -> dict | None:
+                   t_inject: dt.datetime, draw: int = 0) -> dict | None:
         """Wait up to --watch-window past verify for the sentinel to open a
         session on the fault's namespaces; record every session it opened
         since the inject in watch.jsonl. Returns the fault opener's payload."""
@@ -155,6 +157,8 @@ class Runner:
             time.sleep(20)
         chosen = watch.chosen_fault(ss)
         row = watch.record(case.name, ss, t_inject, t_verified, fault, noise, self.args.watch_window)
+        if draw:
+            row["draw"] = draw
         (cdir / "watch.json").write_text(json.dumps(row, indent=2) + "\n")
         (cdir / "stub.log").write_text("".join(
             f"{e['time'].isoformat()} {e['verb']} sid={e['sid']} kind={e['kind']} "
@@ -170,21 +174,37 @@ class Runner:
         return chosen.opener if chosen else None
 
     def run_case(self, case, cluster: Cluster, arms: list[str], fixtures: dict) -> None:
-        cdir = self.out / "cases" / case.name
+        """One case: a single inject, or with --watch-draws N > 1, N
+        independent draws (sentinel restart, inject, watch, arms, revert)
+        so a watch-path result does not hinge on one sentinel opener."""
+        draws = self.args.watch_draws if self.args.watch else 1
+        if draws <= 1:
+            fixtures[case.name] = self.run_draw(case, cluster, arms, self.out / "cases" / case.name, 0)
+            return
+        statuses = []
+        for d in range(1, draws + 1):
+            if self.over_budget():
+                statuses.append("skipped: total budget reached")
+                break
+            statuses.append(self.run_draw(case, cluster, arms, self.out / "cases" / case.name / f"draw-{d}", d))
+        ready = sum(1 for st in statuses if st in ("ready", "detected"))
+        fixtures[case.name] = f"{ready}/{draws} draws: " + "; ".join(statuses)
+
+    def run_draw(self, case, cluster: Cluster, arms: list[str], cdir: Path, draw: int) -> str:
+        """Inject, verify, (watch,) run the arms and revert once; returns
+        the fixture status. draw is 0 outside --watch-draws."""
         cdir.mkdir(parents=True, exist_ok=True)
         flog = cdir / "fixture.log"
-        log(f"case {case.name} ({case.fixture_label})")
+        log(f"case {case.name} ({case.fixture_label})" + (f" draw {draw}/{self.args.watch_draws}" if draw else ""))
         try:
             cluster.ensure_baseline()
         except ClusterError as e:
-            fixtures[case.name] = f"baseline workloads not ready: {e}"
-            return
+            return f"baseline workloads not ready: {e}"
         if case.has_fixture and not self.args.reuse_sentinel:
             try:
                 cluster.restart_sentinel()
             except ClusterError as e:
-                fixtures[case.name] = f"sentinel restart failed: {e}"
-                return
+                return f"sentinel restart failed: {e}"
         mark = len(cluster.stub_lines())
         injected = False
         opener = None
@@ -194,30 +214,24 @@ class Runner:
             if case.has_fixture:
                 injected = True
                 if not cluster.run_script(case, "inject", flog, self.args.fixture_timeout):
-                    fixtures[case.name] = "inject failed (see fixture.log)"
-                    return
+                    return "inject failed (see fixture.log)"
                 log("  fault injected; waiting for verify (readiness gate)")
                 if not cluster.run_script(case, "verify", flog, self.args.fixture_timeout):
-                    fixtures[case.name] = "verify failed — fault never became observable (see fixture.log)"
-                    return
+                    return "verify failed — fault never became observable (see fixture.log)"
                 if self.args.watch:
-                    opener = self.watch_case(case, cluster, cdir, ns_before, t_inject)
+                    opener = self.watch_case(case, cluster, cdir, ns_before, t_inject, draw)
                     if self.args.watch == "detect":
-                        fixtures[case.name] = "detected" if opener else "not detected"
-                        return
+                        return "detected" if opener else "not detected"
                     if opener is None:
-                        fixtures[case.name] = "not detected by the sentinel"
-                        return
+                        return "not detected by the sentinel"
             elif not cluster.settle():
-                fixtures[case.name] = "baseline not settled"
-                return
+                return "baseline not settled"
             # New namespaces/CRDs from the inject; re-prove the sentinel stays hidden.
             try:
                 cluster.refresh_reader()
                 cluster.prove_reader(self.kubeconfig)
             except ClusterError as e:
-                fixtures[case.name] = f"reader identity not ready: {e}"
-                return
+                return f"reader identity not ready: {e}"
             question = case.prompt
             if self.args.watch == "incident":
                 (cdir / "incident.json").write_text(json.dumps(opener, indent=2) + "\n")
@@ -225,19 +239,19 @@ class Runner:
             elif case.incident:
                 payload = cluster.incident_payload(mark, case.incident_match)
                 if payload is None:
-                    fixtures[case.name] = f"no sentinel INJECT matched {list(case.incident_match)}"
-                    return
+                    return f"no sentinel INJECT matched {list(case.incident_match)}"
                 (cdir / "incident.json").write_text(json.dumps(payload, indent=2) + "\n")
                 question = incident_prompt(payload, case.prompt)
             (cdir / "question.md").write_text(question + "\n")
-            fixtures[case.name] = "ready"
-            jobs = [(a, r) for r in range(1, self.args.reps + 1) for a in arms]
+            base = (draw - 1) * self.args.reps if draw else 0
+            jobs = [(a, base + r) for r in range(1, self.args.reps + 1) for a in arms]
             # Arms share one injected fault; shuffle so no arm always sees it youngest.
-            random.Random(f"{self.out.name}/{case.name}").shuffle(jobs)
+            random.Random(f"{self.out.name}/{case.name}/{draw}").shuffle(jobs)
             with ThreadPoolExecutor(max_workers=self.args.parallel) as pool:
-                futs = [pool.submit(self.run_one, case, a, r, question) for a, r in jobs]
+                futs = [pool.submit(self.run_one, case, a, r, question, draw) for a, r in jobs]
                 for f in futs:
                     f.result()
+            return "ready"
         finally:
             if injected and not self.args.keep_fault:
                 log("  reverting")
@@ -282,8 +296,13 @@ def cmd_run(args) -> int:
     log(f"sentinel: {sentinel['image']} ({sentinel['source']})")
     if "note" in sentinel:
         log(f"WARNING: sentinel {sentinel['note']}")
-    n_runs = len(cases) * len(arms) * args.reps
-    log(f"{len(cases)} cases × {len(arms)} arms × {args.reps} reps = {n_runs} runs; "
+    draws = args.watch_draws if args.watch else 1
+    if draws < 1:
+        print("--watch-draws must be >= 1", file=sys.stderr)
+        return 2
+    n_runs = len(cases) * len(arms) * args.reps * draws
+    log(f"{len(cases)} cases × {len(arms)} arms × {args.reps} reps"
+        + (f" × {draws} draws" if draws > 1 else "") + f" = {n_runs} runs; "
         f"cap ${args.max_run_usd:.2f}/run" + (f", ${args.budget_usd:.2f} total" if args.budget_usd else ""))
     if args.dry_run:
         for c in cases:
@@ -331,6 +350,7 @@ def cmd_run(args) -> int:
         "harness_version": "; ".join(f"{n}: {h.version()}" for n, h in harnesses.items()),
         "case_set": args.case_set,
         "sentinel_profile": args.sentinel_profile, "watch": args.watch, "watch_window_s": args.watch_window,
+        "watch_draws": draws,
         "inject_cap": args.inject_cap,
         "model": args.model, "judge_model": args.judge_model, "arms": arms, "reps": args.reps,
         "max_run_usd": args.max_run_usd, "timeout_s": args.timeout,
@@ -574,6 +594,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="watch-path mode: detect records which sessions the sentinel opens for each fault "
                         "(no agents); incident hands the arms the fault's opener with a generic prompt "
                         "instead of the case's question (watch.jsonl, watch.md)")
+    r.add_argument("--watch-draws", type=int, default=1,
+                   help="with --watch: independent sentinel draws per case (restart, inject, watch, arms, revert "
+                        "each time); --reps is then runs per arm per draw. One draw hands every arm one opener, "
+                        "so a case's result hinges on which session the sentinel happened to pick")
     r.add_argument("--watch-window", type=int, default=600,
                    help="seconds past verify to wait for a session on the fault (--watch)")
     r.add_argument("--inject-cap", type=int, default=0,
