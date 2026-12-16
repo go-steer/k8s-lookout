@@ -1,0 +1,33 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# review-gate: a pull request that changes code must carry the author's
+# adversarial review in its description, under a "## Adversarial review"
+# heading: the risks checked, what was found, and what was done about each;
+# for a fix: pull request, that its regression test fails without the fix.
+# The check is the shared workflow in go-steer/.github, pinned by SHA; its
+# header documents the rules.
+name: review-gate
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  review-gate:
+    permissions:
+      pull-requests: read
+    uses: go-steer/.github/.github/workflows/review-gate.yml@bf0be9faf6b54cd47ac72b979dec2b7dbba4a492 # main
