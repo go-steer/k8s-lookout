@@ -89,9 +89,9 @@ func TestBundleNamesTheServiceCallers(t *testing.T) {
 	got := callerLines(res.Stdout)
 	// Ordered by Kind/namespace/name.
 	want := []string{
-		"namespace=web kind_of_object=Deployment name=frontend section=radius relation=caller hop=1 via=env calls=Service/prod/api env_vars=API_URL",
-		"namespace=jobs kind_of_object=Pod name=short-1 section=radius relation=caller hop=1 via=env calls=Service/prod/api env_vars=TARGET",
-		"namespace=prod kind_of_object=Pod name=batch-1 section=radius relation=caller hop=1 via=env calls=Service/prod/api env_vars=API_HOST",
+		"namespace=web kind_of_object=Deployment name=frontend section=radius relation=caller hop=1 via=env calls=Service/prod/api env_vars=API_URL pods=2",
+		"namespace=jobs kind_of_object=Pod name=short-1 section=radius relation=caller hop=1 via=env calls=Service/prod/api env_vars=TARGET pods=1",
+		"namespace=prod kind_of_object=Pod name=batch-1 section=radius relation=caller hop=1 via=env calls=Service/prod/api env_vars=API_HOST pods=1",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("caller lines = %d, want %d:\n%s", len(got), len(want), strings.Join(got, "\n"))

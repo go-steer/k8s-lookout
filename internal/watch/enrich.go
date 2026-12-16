@@ -33,11 +33,14 @@ package watch
 // only in the namespaces the sentinel watches. A test pins the parity
 // (TestEnrich_MatchesTheCLIBundle), so the two cannot drift again.
 //
-// Storms bundle their ancestor the same way: a workload ancestor gets
-// the workload bundle, a Node ancestor the node bundle, and any other
-// kind the live graph's blast radius alone. The live graph serves only
-// Node and object neighborhoods; it never stands in for a workload
-// bundle.
+// Storms bundle their ancestor the same way when it can explain the
+// failure: a workload ancestor gets the workload bundle, a NotReady,
+// pressured or cordoned Node the node bundle, and an object with a
+// blast radius that radius. A Ready Node, a Namespace or a key naming
+// no object explains nothing, so the storm carries the bundles of its
+// representative incidents' workloads instead, sharing the cap (#939).
+// The live graph serves only Node and object neighborhoods; it never
+// stands in for a workload bundle.
 //
 // Failure honesty: enrichment NEVER blocks the inject. Every stage
 // error becomes a schema-stable `enrichment_error stage=<s>
@@ -217,10 +220,15 @@ var workloadTargetKinds = map[string]bool{
 }
 
 // Storm enriches a storm's session with the bundle of what it grouped
-// under: a workload ancestor (the ReplicaSet whose pods all failed, the
-// Deployment) gets the full bundle of its top workload, a Node ancestor
-// the Node bundle, and any other ancestor (a Namespace, a ConfigMap)
-// its blast radius from the live graph. The head keeps the storm's
+// under, when that ancestor can explain the failure: a workload
+// ancestor (the ReplicaSet whose pods all failed, the Deployment) gets
+// the full bundle of its top workload, a Node that is NotReady, under
+// pressure or cordoned the Node bundle, and an object with a blast
+// radius (a ConfigMap, a PVC) that radius. A Ready Node, a Namespace,
+// and a key that names no object (the cluster, a registry host) explain
+// nothing — the members only happened together, or ran side by side —
+// so the storm instead carries the bundles of the workloads its
+// representative incidents belong to (#939). The head keeps the storm's
 // ancestor and counts. Storms only exist when the graph feed runs.
 func (e *enricher) Storm(ctx context.Context, info engine.StormInfo) string {
 	if e.snapshot == nil {
@@ -236,22 +244,127 @@ func (e *enricher) Storm(ctx context.Context, info engine.StormInfo) string {
 	}
 	what := "storm " + a.Display()
 	ref := emit.WorkloadRef{Kind: a.Kind, Namespace: a.Namespace, Name: a.Name}
+	stormFields := []emit.Field{
+		{Key: "ancestor", Value: a.Display()},
+		{Key: "affected", Value: strconv.Itoa(info.AffectedCount)},
+		{Key: "affected_namespaces", Value: strconv.Itoa(info.NamespaceCount)},
+	}
 	switch {
-	case a.Kind == "Node":
-		e.nodeIncident(ctx, a.Name, b)
 	case workloadTargetKinds[a.Kind]:
 		e.workloadIncident(ctx, ref, "", b)
+	case a.Kind == "Node":
+		node, nodeErr := e.nodeByName(ctx, a.Name)
+		if nodeErr == nil && nodeHealthy(node) {
+			// Co-location, not a cause: say so, and bundle the members.
+			b.head.Details = append(b.head.Details, emit.Field{Key: "node_ready", Value: "True"})
+			if out, ok := e.memberBundles(ctx, info, b, stormFields, what); ok {
+				return out
+			}
+			b.head.Details = b.head.Details[:len(b.head.Details)-1]
+		}
+		e.nodeIncidentWith(ctx, a.Name, node, nodeErr, b)
 	default:
-		if !e.objectRadius(ctx, ref, b, false) {
-			b.fail(stageResolve, fmt.Errorf("storm ancestor %s not in the topology graph", a.Display()))
+		radius := newEnrichBundle(e.cap)
+		radius.head = b.head
+		if a.Kind != "Namespace" && e.objectRadius(ctx, ref, radius, false) && radius.hasContent() {
+			b = radius
+			break
+		}
+		if out, ok := e.memberBundles(ctx, info, b, stormFields, what); ok {
+			return out
+		}
+		b.fail(stageResolve, fmt.Errorf("storm ancestor %s explains nothing and no representative incident names a workload", a.Display()))
+	}
+	b.head.Details = append(b.head.Details, stormFields...)
+	return e.finish(b, what)
+}
+
+// maxStormMemberBundles bounds the member bundles one storm inject
+// carries; maxStormMemberTries the representatives resolved to find
+// them (two pods of one Deployment are one bundle).
+const (
+	maxStormMemberBundles = 3
+	maxStormMemberTries   = 6
+)
+
+// memberBundles renders the storm head followed by the bundles of the
+// distinct top workloads of the storm's representative incidents, in
+// the order they arrived, at most maxStormMemberBundles. The cap is
+// shared: each bundle gets an equal part of what is left, so bytes one
+// leaves unused pass to the next. ok is false when no representative
+// resolves to a workload; the caller falls back.
+func (e *enricher) memberBundles(ctx context.Context, info engine.StormInfo, head *enrichBundle, stormFields []emit.Field, what string) (string, bool) {
+	clusters := map[string]*state.Cluster{}
+	type member struct {
+		ref     emit.WorkloadRef
+		cluster *state.Cluster
+		wl      emit.WorkloadRef
+	}
+	var members []member
+	seen := map[emit.WorkloadRef]bool{}
+	for i, rep := range info.Representatives {
+		if i == maxStormMemberTries || len(members) == maxStormMemberBundles || ctx.Err() != nil {
+			break
+		}
+		if !workloadTargetKinds[rep.KindOfObject] {
+			continue
+		}
+		ref := emit.WorkloadRef{Kind: rep.KindOfObject, Namespace: rep.Namespace, Name: rep.Name}
+		c, wl, err := e.resolveWorkload(ctx, ref, "", clusters)
+		if err != nil || seen[wl] {
+			continue
+		}
+		seen[wl] = true
+		members = append(members, member{ref, c, wl})
+	}
+	if len(members) == 0 {
+		return "", false
+	}
+	names := make([]string, len(members))
+	for i, m := range members {
+		names[i] = m.wl.String()
+	}
+	head.head.Details = append(head.head.Details, stormFields...)
+	head.head.Details = append(head.head.Details, emit.Field{Key: "members_bundled", Value: strings.Join(names, ",")})
+
+	var sb strings.Builder
+	sb.Write(head.renderHead(nil))
+	left := e.cap - sb.Len()
+	computed, errs, truncated := 0, 0, false
+	for i, m := range members {
+		sub := newEnrichBundle(max(left/(len(members)-i), 0))
+		e.buildWorkload(ctx, m.cluster, m.ref, m.wl, sub)
+		out, cut := sub.render()
+		sb.WriteString(out)
+		left -= len(out)
+		computed += sub.computed
+		errs += len(sub.errs)
+		truncated = truncated || cut
+		e.recordStageErrs(sub)
+	}
+	out := sb.String()
+	e.record(what, out, computed, errs, truncated)
+	return out, true
+}
+
+// nodeHealthy reports whether a Node explains nothing about the pods
+// on it: Ready, no pressure condition, schedulable.
+func nodeHealthy(n *corev1.Node) bool {
+	if n.Spec.Unschedulable {
+		return false
+	}
+	ready := false
+	for _, c := range n.Status.Conditions {
+		switch c.Type {
+		case corev1.NodeReady:
+			ready = c.Status == corev1.ConditionTrue
+		case corev1.NodeMemoryPressure, corev1.NodeDiskPressure, corev1.NodePIDPressure, corev1.NodeNetworkUnavailable:
+			if c.Status == corev1.ConditionTrue {
+				return false
+			}
 		}
 	}
-	b.head.Details = append(b.head.Details,
-		emit.Field{Key: "ancestor", Value: a.Display()},
-		emit.Field{Key: "affected", Value: strconv.Itoa(info.AffectedCount)},
-		emit.Field{Key: "affected_namespaces", Value: strconv.Itoa(info.NamespaceCount)},
-	)
-	return e.finish(b, what)
+	return ready
 }
 
 // skipped records an enrichment that had nothing to build: no bytes
@@ -271,11 +384,29 @@ func (e *enricher) skipped(what, why string) string {
 // finish renders, records metrics, and logs one line.
 func (e *enricher) finish(b *enrichBundle, what string) string {
 	out, truncated := b.render()
+	e.recordStageErrs(b)
+	e.record(what, out, b.computed, len(b.errs), truncated)
+	return out
+}
+
+// recordStageErrs counts one bundle's stage failures.
+func (e *enricher) recordStageErrs(b *enrichBundle) {
+	if e.metrics == nil {
+		return
+	}
+	for _, se := range b.errs {
+		e.metrics.enrichmentFailures.WithLabelValues(se.stage).Inc()
+	}
+}
+
+// record records one enrichment's outcome, size and truncation, and
+// logs one line.
+func (e *enricher) record(what, out string, computed, errs int, truncated bool) {
 	outcome := "ok"
-	if len(b.errs) > 0 {
+	if errs > 0 {
 		outcome = "partial"
 	}
-	if b.computed == 0 {
+	if computed == 0 {
 		outcome = "failed"
 	}
 	if e.metrics != nil {
@@ -284,13 +415,9 @@ func (e *enricher) finish(b *enrichBundle, what string) string {
 		if truncated {
 			e.metrics.enrichmentTruncated.Inc()
 		}
-		for _, se := range b.errs {
-			e.metrics.enrichmentFailures.WithLabelValues(se.stage).Inc()
-		}
 	}
 	log.Printf("enrich %s: %dB (outcome=%s, sections=%d, truncated=%v, errors=%d)",
-		what, len(out), outcome, b.computed, truncated, len(b.errs))
-	return out
+		what, len(out), outcome, computed, truncated, errs)
 }
 
 // objectRadius bundles an object that is not a workload (a PVC, a
@@ -338,32 +465,44 @@ func (e *enricher) objectRadius(ctx context.Context, ref emit.WorkloadRef, b *en
 // budget at section boundaries by render. An inject and `lookout bundle`
 // on the same target carry the same sections.
 func (e *enricher) workloadIncident(ctx context.Context, ref emit.WorkloadRef, controllerRef string, b *enrichBundle) {
-	var (
-		cluster *state.Cluster
-		wl      emit.WorkloadRef
-	)
-	if err := func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	cluster, wl, err := e.resolveWorkload(ctx, ref, controllerRef, nil)
+	if err != nil {
+		b.fail(stageResolve, err)
+		return
+	}
+	e.buildWorkload(ctx, cluster, ref, wl, b)
+}
+
+// resolveWorkload runs the namespace's List pass — once per namespace
+// when clusters caches them — and resolves ref to its top workload.
+func (e *enricher) resolveWorkload(ctx context.Context, ref emit.WorkloadRef, controllerRef string, clusters map[string]*state.Cluster) (*state.Cluster, emit.WorkloadRef, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, emit.WorkloadRef{}, err
+	}
+	c := clusters[ref.Namespace]
+	if c == nil {
 		loadOpts := []state.LoadOption{state.Tolerate(), state.Lists(e.lists)}
 		if e.listsPreflight {
 			loadOpts = append(loadOpts, state.Preflight())
 		}
-		c, err := state.LoadCluster(ctx, e.client, ref.Namespace, loadOpts...)
-		if err != nil {
-			return err
+		var err error
+		if c, err = state.LoadCluster(ctx, e.client, ref.Namespace, loadOpts...); err != nil {
+			return nil, emit.WorkloadRef{}, err
 		}
-		w, err := bundle.ResolveIncidentTarget(c, ref, controllerRef)
-		if err != nil {
-			return err
+		if clusters != nil {
+			clusters[ref.Namespace] = c
 		}
-		cluster, wl = c, w
-		return nil
-	}(); err != nil {
-		b.fail(stageResolve, err)
-		return
 	}
+	wl, err := bundle.ResolveIncidentTarget(c, ref, controllerRef)
+	if err != nil {
+		return nil, emit.WorkloadRef{}, err
+	}
+	return c, wl, nil
+}
+
+// buildWorkload runs bundle.Build for wl, resolved from ref in cluster,
+// into b.
+func (e *enricher) buildWorkload(ctx context.Context, cluster *state.Cluster, ref, wl emit.WorkloadRef, b *enrichBundle) {
 	opts := bundle.BuildOptions{
 		Entry:         ref,
 		ListNamespace: ref.Namespace,
@@ -433,8 +572,13 @@ func sectionCmd(name string, wl emit.WorkloadRef) string {
 // may fail alone and the bundle still carries what the other one
 // produced; only both failing is a resolve failure.
 func (e *enricher) nodeIncident(ctx context.Context, name string, b *enrichBundle) {
-	ref := emit.WorkloadRef{Kind: "Node", Name: name}
 	node, nodeErr := e.nodeByName(ctx, name)
+	e.nodeIncidentWith(ctx, name, node, nodeErr, b)
+}
+
+// nodeIncidentWith is nodeIncident with the Node already read.
+func (e *enricher) nodeIncidentWith(ctx context.Context, name string, node *corev1.Node, nodeErr error, b *enrichBundle) {
+	ref := emit.WorkloadRef{Kind: "Node", Name: name}
 	snap, id, pods, podErr := e.nodeTopology(ctx, name, node)
 	if nodeErr != nil && podErr != nil {
 		b.fail(stageResolve, nodeErr)
@@ -695,6 +839,16 @@ func (b *enrichBundle) stage(ctx context.Context, name, cmd string, fn func() ([
 	}
 	b.computed++
 	b.secs = append(b.secs, sec)
+}
+
+// hasContent reports whether any section computed a line.
+func (b *enrichBundle) hasContent() bool {
+	for _, s := range b.secs {
+		if len(s.body) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // skip records a section deliberately not computed in-process; it
