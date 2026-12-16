@@ -175,6 +175,7 @@ const (
 	GateNamespaceExcluded          = "namespace_excluded"
 	GateNamespaceNotAllowed        = "namespace_not_allowed"
 	GateUnhealthyDebounce          = "unhealthy_debounce"
+	GateUnhealthyWarmup            = "unhealthy_warmup"
 	GateCrashLoopDebounce          = "crashloop_debounce"
 	GatePullTransient              = "imagepull_transient_debounce"
 	GateFailedSchedulingNotPending = "failedscheduling_not_pending"
@@ -205,7 +206,9 @@ const (
 //     namespace. k8s-event kinds keep the frozen M0 behavior exactly
 //     (an empty-namespace event is rejected by a set allow-list).
 //  4. Leading-edge count debounce (k8s-event kinds): the Unhealthy
-//     probe-flap gate, the crash-loop-family gate, and the transient
+//     probe-flap gate (preceded by the probe warm-up drop: a readiness
+//     or startup probe failing while its container is still coming up,
+//     Signal.ProbeWarmup), the crash-loop-family gate, and the transient
 //     image-pull gate each require the event's repeat count to reach
 //     their threshold. Keyed on the message-aware CANONICAL reason so
 //     a generic kubelet "BackOff" lands in the right family. Within
@@ -250,6 +253,9 @@ func (f *Filter) Decide(sig Signal) (bool, string) {
 		canonical := CanonicalReasonForEvent(sig.Key.Reason, sig.Message)
 		switch canonical {
 		case "Unhealthy":
+			if sig.ProbeWarmup {
+				return false, GateUnhealthyWarmup
+			}
 			if belowMinCount(sig.Count, f.cfg.unhealthyMinCount) {
 				return false, GateUnhealthyDebounce
 			}

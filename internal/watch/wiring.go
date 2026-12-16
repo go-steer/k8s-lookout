@@ -1416,6 +1416,7 @@ func buildSources(f *flags, daemonToken string, client kubernetes.Interface, dyn
 		switch name {
 		case k8sevents.Name:
 			bs.k8sevents = k8sevents.New(client, 0)
+			bs.k8sevents.WithStartupGrace(f.unhealthyStartupGrace)
 			src = bs.k8sevents
 		case objectstate.Name:
 			bs.objState = objectstate.New(client, objectstate.DefaultConfig())

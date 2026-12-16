@@ -107,6 +107,9 @@ type Source struct {
 	// owners fills ControllerRef on pod events (owner.go); nil when
 	// owner resolution is off. Set in Run, before the handler can fire.
 	owners *ownerResolver
+	// startupGrace, set via WithStartupGrace, is the probe warm-up
+	// window (warmup.go); 0 disables the check.
+	startupGrace time.Duration
 	// allowed, when non-empty via WithReasons, restricts emitted events
 	// to matching canonical or raw Event.Reason values.
 	allowed map[string]bool
@@ -150,6 +153,13 @@ func (s *Source) WithFactory(f informers.SharedInformerFactory) {
 		s.factory = f
 	}
 }
+
+// WithStartupGrace sets the probe warm-up window (warmup.go): a
+// readiness or startup probe failure from a container not Ready since
+// it started, inside d of that start, is marked Signal.ProbeWarmup for
+// the filter to drop. Needs owner resolution (the pod cache); 0
+// disables it.
+func (s *Source) WithStartupGrace(d time.Duration) { s.startupGrace = d }
 
 // WithReasons restricts emitted events to the given raw or canonical
 // reason classes. Both raw reasons and their canonical equivalents
@@ -348,6 +358,7 @@ func (s *Source) toSignal(ev *corev1.Event) engine.Signal {
 		Source:      engine.SourceSentinel,
 		Severity:    engine.SeverityCritical,
 		TriageEvent: te,
+		ProbeWarmup: s.owners.probeWarmup(ev, te.LastSeen, s.startupGrace),
 	}
 }
 
