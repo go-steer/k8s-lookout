@@ -460,3 +460,18 @@ func TestFilter_Decide_UnhealthyWarmup(t *testing.T) {
 		t.Error("the mark only applies to Unhealthy")
 	}
 }
+
+func TestFilter_Decide_UnhealthyShutdown(t *testing.T) {
+	t.Parallel()
+	f := NewFilter(NewFilterConfig(nil, nil, nil, 0, 0, 0))
+	gone := makeEvent("Unhealthy", "default", 3)
+	gone.ProbeShutdown = true
+	if ok, gate := f.Decide(gone); ok || gate != GateUnhealthyShutdown {
+		t.Errorf("shutdown: ok=%v gate=%q, want rejected by %q", ok, gate, GateUnhealthyShutdown)
+	}
+	other := makeEvent("FailedMount", "default", 1)
+	other.ProbeShutdown = true
+	if ok, gate := f.Decide(other); !ok && gate == GateUnhealthyShutdown {
+		t.Error("the mark only applies to Unhealthy")
+	}
+}

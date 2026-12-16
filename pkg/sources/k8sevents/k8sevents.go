@@ -239,7 +239,8 @@ func (s *Source) Run(ctx context.Context, emit func(sources.Signal)) error {
 	if s.resolveOwners {
 		// Listers register their informers on the factory; Start
 		// below runs them (a no-op for ones already running).
-		s.owners = &ownerResolver{pods: factory.Core().V1().Pods().Lister()}
+		pods := factory.Core().V1().Pods()
+		s.owners = &ownerResolver{pods: pods.Lister(), podsSynced: pods.Informer().HasSynced}
 		if s.resolveReplicaSets {
 			s.owners.replicaSets = factory.Apps().V1().ReplicaSets().Lister()
 		}
@@ -354,11 +355,12 @@ func (s *Source) toSignal(ev *corev1.Event) engine.Signal {
 	te := toTriageEvent(ev)
 	te.ControllerRef = s.owners.controllerRef(ev)
 	return engine.Signal{
-		Kind:        engine.KindK8sEvent,
-		Source:      engine.SourceSentinel,
-		Severity:    engine.SeverityCritical,
-		TriageEvent: te,
-		ProbeWarmup: s.owners.probeWarmup(ev, te.LastSeen, s.startupGrace),
+		Kind:          engine.KindK8sEvent,
+		Source:        engine.SourceSentinel,
+		Severity:      engine.SeverityCritical,
+		TriageEvent:   te,
+		ProbeWarmup:   s.owners.probeWarmup(ev, te.LastSeen, s.startupGrace),
+		ProbeShutdown: s.owners.probeShutdown(ev, s.startupGrace),
 	}
 }
 

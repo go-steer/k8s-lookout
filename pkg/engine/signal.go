@@ -226,6 +226,14 @@ type Signal struct {
 	// PullClass.
 	ProbeWarmup bool
 
+	// ProbeShutdown marks an Unhealthy event that is a readiness or
+	// startup probe failing on a pod being deleted or already gone
+	// from a synced pod cache: a rollout's last probe of the pod it is
+	// replacing. Stamped by the k8s-events source, off with the
+	// warm-up gate, read by the filter's unhealthy_shutdown gate.
+	// Pipeline-internal, like PullClass.
+	ProbeShutdown bool
+
 	// PullCause is the registry's own error text for an image-pull
 	// failure whose OWN message does not carry it (issue #387) —
 	// inherited from the last cause-bearing event for the same object

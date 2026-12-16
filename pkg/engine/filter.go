@@ -176,6 +176,7 @@ const (
 	GateNamespaceNotAllowed        = "namespace_not_allowed"
 	GateUnhealthyDebounce          = "unhealthy_debounce"
 	GateUnhealthyWarmup            = "unhealthy_warmup"
+	GateUnhealthyShutdown          = "unhealthy_shutdown"
 	GateCrashLoopDebounce          = "crashloop_debounce"
 	GatePullTransient              = "imagepull_transient_debounce"
 	GateFailedSchedulingNotPending = "failedscheduling_not_pending"
@@ -208,7 +209,8 @@ const (
 //  4. Leading-edge count debounce (k8s-event kinds): the Unhealthy
 //     probe-flap gate (preceded by the probe warm-up drop: a readiness
 //     or startup probe failing while its container is still coming up,
-//     Signal.ProbeWarmup), the crash-loop-family gate, and the transient
+//     Signal.ProbeWarmup, or on a pod being deleted, Signal.ProbeShutdown),
+//     the crash-loop-family gate, and the transient
 //     image-pull gate each require the event's repeat count to reach
 //     their threshold. Keyed on the message-aware CANONICAL reason so
 //     a generic kubelet "BackOff" lands in the right family. Within
@@ -255,6 +257,9 @@ func (f *Filter) Decide(sig Signal) (bool, string) {
 		case "Unhealthy":
 			if sig.ProbeWarmup {
 				return false, GateUnhealthyWarmup
+			}
+			if sig.ProbeShutdown {
+				return false, GateUnhealthyShutdown
 			}
 			if belowMinCount(sig.Count, f.cfg.unhealthyMinCount) {
 				return false, GateUnhealthyDebounce

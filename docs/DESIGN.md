@@ -736,6 +736,16 @@ queue: a container still not Ready past the grace keeps producing events, and
 those pass. Liveness failures, unknown pods, replaced pods and non-running
 containers fail open; `0` disables the gate.
 
+The same gate drops a readiness or startup failure from a pod that is being
+deleted, or that a synced pod cache no longer holds (`Signal.ProbeShutdown`,
+`gate="unhealthy_shutdown"`). A rollout's replaced pod stops listening and the
+kubelet records one more failure while it terminates. In the eval, that last
+failure crossed the count for a pod replaced 75 s after it started. Its
+container had already exited, so the warm-up check failed open. The
+replacement pod reports its own failures. "Gone" requires the pod informer's
+initial LIST to have finished: a cache that never syncs (pods list refused)
+would otherwise call every pod gone.
+
 #### Settle gate (`--settle`, #834)
 
 To suppress transient crash-loop startup blips (such as kubelet object-cache

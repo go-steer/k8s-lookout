@@ -148,3 +148,64 @@ func TestToSignalStampsProbeWarmup(t *testing.T) {
 		t.Error("grace 0 must leave the mark off")
 	}
 }
+
+// synced is resolverWith over a pod cache whose initial LIST is done.
+func synced(t *testing.T, pods ...*corev1.Pod) *ownerResolver {
+	o := resolverWith(t, pods...)
+	o.podsSynced = func() bool { return true }
+	return o
+}
+
+// TestProbeShutdown: a readiness failure from a pod on its way out, or
+// already gone, is a rollout's last probe of the pod it replaced.
+func TestProbeShutdown(t *testing.T) {
+	deleting := warmPod(false, warmT0.Add(-time.Second))
+	now := metav1.NewTime(warmT0.Add(75 * time.Second))
+	deleting.DeletionTimestamp = &now
+	deleting.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 143}}
+	live := warmPod(false, warmT0.Add(-time.Second))
+	other := warmPod(false, warmT0.Add(-time.Second))
+	other.UID = "uid-replacement"
+	liveness := probeEvent(`Liveness probe failed: Get "http://10.0.0.7:8080/healthz": context deadline exceeded`)
+
+	for _, tc := range []struct {
+		name string
+		o    *ownerResolver
+		ev   *corev1.Event
+		want bool
+	}{
+		{"pod being deleted", synced(t, deleting), probeEvent(refused), true},
+		{"pod gone from a synced cache", synced(t), probeEvent(refused), true},
+		{"startup probe on a deleted pod", synced(t, deleting), probeEvent("Startup probe failed: HTTP probe failed with statuscode: 503"), true},
+		{"live pod", synced(t, live), probeEvent(refused), false},
+		{"liveness failure on a deleted pod", synced(t, deleting), liveness, false},
+		{"pod missing before the cache synced", resolverWith(t), probeEvent(refused), false},
+		{"a same-name pod with another UID", synced(t, other), probeEvent(refused), false},
+		{"no pod cache", nil, probeEvent(refused), false},
+	} {
+		if got := tc.o.probeShutdown(tc.ev, time.Minute); got != tc.want {
+			t.Errorf("%s: probeShutdown = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	notSynced := resolverWith(t)
+	notSynced.podsSynced = func() bool { return false }
+	if notSynced.probeShutdown(probeEvent(refused), time.Minute) {
+		t.Error("a cache that has not synced (pods list refused) proves no pod gone")
+	}
+	if synced(t, deleting).probeShutdown(probeEvent(refused), 0) {
+		t.Error("grace 0 disables the shutdown check with the warm-up one")
+	}
+}
+
+// TestToSignalStampsProbeShutdown: the conversion carries the mark.
+func TestToSignalStampsProbeShutdown(t *testing.T) {
+	ev := probeEvent(refused)
+	ev.Count = 3
+	ev.LastTimestamp = metav1.NewTime(warmT0.Add(75 * time.Second))
+	s := New(nil, 0)
+	s.WithStartupGrace(2 * time.Minute)
+	s.owners = synced(t)
+	if sig := s.toSignal(ev); !sig.ProbeShutdown || sig.ProbeWarmup {
+		t.Errorf("a vanished pod's readiness failure: shutdown=%v warmup=%v, want true/false", sig.ProbeShutdown, sig.ProbeWarmup)
+	}
+}

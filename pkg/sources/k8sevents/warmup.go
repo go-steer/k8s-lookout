@@ -31,12 +31,23 @@ package k8sevents
 // bumps the same Event's count), and those pass. Anything unknown —
 // pod not in the cache, another pod with the same name, a liveness
 // probe, a container that is not running — fails open.
+//
+// Probe shutdown is the other end of a pod's life: a rollout replaces a
+// pod, its app stops listening, and the kubelet records one more
+// readiness failure while the pod terminates. In the eval that last
+// failure crossed the count for a pod the fixture rollout replaced 75s
+// after it started. By then the container had exited, so the warm-up
+// check failed open. A readiness failure from a pod being deleted, or
+// already gone, says nothing about the workload: its replacement
+// reports its own. "Gone" needs a synced pod cache, because a cache that
+// never synced (pods list refused) would otherwise call every pod gone.
 
 import (
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // readySlack absorbs the kubelet's status-write lag between a
@@ -51,7 +62,7 @@ func (o *ownerResolver) probeWarmup(ev *corev1.Event, lastSeen time.Time, grace 
 	if o == nil || o.pods == nil || grace <= 0 || ev.Reason != "Unhealthy" || lastSeen.IsZero() {
 		return false
 	}
-	if !strings.HasPrefix(ev.Message, "Readiness probe failed") && !strings.HasPrefix(ev.Message, "Startup probe failed") {
+	if !readinessProbe(ev.Message) {
 		return false // a liveness failure restarts the container: never a warm-up
 	}
 	obj := ev.InvolvedObject
@@ -114,4 +125,33 @@ func containerStatus(pod *corev1.Pod, fieldPath string) *corev1.ContainerStatus 
 		}
 	}
 	return nil
+}
+
+// probeShutdown reports whether ev is a readiness or startup probe
+// failure from a pod that is being deleted, or that a synced pod cache
+// no longer holds. Disabled with the warm-up gate (grace <= 0). A
+// same-name pod with another UID fails open: it may be the cache
+// lagging behind a newer pod rather than a replacement of an older one.
+func (o *ownerResolver) probeShutdown(ev *corev1.Event, grace time.Duration) bool {
+	if o == nil || o.pods == nil || grace <= 0 || ev.Reason != "Unhealthy" || !readinessProbe(ev.Message) {
+		return false
+	}
+	obj := ev.InvolvedObject
+	if obj.Kind != "Pod" || obj.Namespace == "" || obj.Name == "" {
+		return false
+	}
+	pod, err := o.pods.Pods(obj.Namespace).Get(obj.Name)
+	switch {
+	case apierrors.IsNotFound(err):
+		return o.podsSynced != nil && o.podsSynced()
+	case err != nil, obj.UID != "" && pod.UID != obj.UID:
+		return false
+	}
+	return pod.DeletionTimestamp != nil
+}
+
+// readinessProbe reports whether an Unhealthy message is a readiness or
+// startup probe failure: the probes that gate traffic, not restarts.
+func readinessProbe(msg string) bool {
+	return strings.HasPrefix(msg, "Readiness probe failed") || strings.HasPrefix(msg, "Startup probe failed")
 }
