@@ -89,6 +89,15 @@ resolves to the owning workload via the graph's owner chain:
 lookout bundle --incident='{"kind":"k8s-event","reason":"BackOff","namespace":"prod","kind_of_object":"Pod","name":"api-6d5f8c-x2v9k"}'
 ```
 
+An `"kind":"applogs.error_surge"` inject (the opt-in `app-logs` source)
+means a workload's share of error log lines jumped above its own
+baseline while nothing else had failed: no restart, no failed probe, no
+event. Its `message` quotes the top masked error templates — start from
+those. The pods are probably all Running and Ready, so the bundle's
+delta can look clean; read `lookout triage logs --workload=<Kind>/<ns>/<name>
+--since=30m` for the full template set, then follow the dependency the
+errors name (a Service, a host, a ConfigMap value) with `bundle` on it.
+
 **Later messages in the same session are followups, not new incidents.**
 While the failure stays broken the sentinel sends reminders into this
 session — `"kind":"k8s-event-followup"` (or the source's own kind) with

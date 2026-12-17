@@ -43,6 +43,10 @@
 #                   production runs deploy/'s shipped args (auto sources,
 #                   storm on, store, default timings and enrichment) —
 #                   the triage eval's watch-path mode measures that.
+#   SENTINEL_SOURCES optional --sources value that replaces either
+#                   profile's list (e.g. to add the explicit-only app-logs
+#                   source); `auto` cannot be combined with names, so give
+#                   the full list.
 
 . "$(dirname "$0")/../lib.sh"
 require_examples_context
@@ -166,6 +170,13 @@ drill)
   exit 2
   ;;
 esac
+if [[ -n "${SENTINEL_SOURCES:-}" ]]; then
+  # Drop the drill profile's own --sources so the override is the only one.
+  kept=()
+  for a in "${args[@]}"; do [[ "$a" == --sources=* ]] || kept+=("$a"); done
+  args=("${kept[@]}" "--sources=$SENTINEL_SOURCES")
+  sources="$SENTINEL_SOURCES"
+fi
 echo "▸ patching watcher: image=$image profile=$profile sources=$sources"
 # cert-manager's issuance grace (default 15m): how long an ACME
 # Challenge may stay pending AND how long a brand-new Certificate may

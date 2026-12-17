@@ -228,7 +228,7 @@ deliberately absent from the wire-kind inventory below. The table here
 exists only to pin the fingerprint INPUTS, which are a cross-cluster
 contract in a way a glossary entry is not.
 
-## Kind inventory (v1: 59 reserved names — 51 active + 8 retired in #842; 32 at the M5 freeze, +2 `workload.*` #129, +3 `notification.*` #130, +3 `ingress.*` #135, +1 `family.member` #132, +2 `objectstate.*` #134, +1 `capacity.cluster_forecast` #131, +2 `autoscaling.*` #131, +2 `gateway.*` #168, +1 `sentinel.access_revoked` #385, +8 `leeway.*` #416 [retired & reserved #842], +2 `expiry.*` ACME stalls #542)
+## Kind inventory (v1: 60 reserved names — 52 active + 8 retired in #842; 32 at the M5 freeze, +2 `workload.*` #129, +3 `notification.*` #130, +3 `ingress.*` #135, +1 `family.member` #132, +2 `objectstate.*` #134, +1 `capacity.cluster_forecast` #131, +2 `autoscaling.*` #131, +2 `gateway.*` #168, +1 `sentinel.access_revoked` #385, +8 `leeway.*` #416 [retired & reserved #842], +2 `expiry.*` ACME stalls #542, +1 `applogs.error_surge` #950)
 
 The `sentinel.access_revoked` row and the third topology-drift verdict both
 landed without bumping this heading; the count above is the corrected one and
@@ -273,7 +273,11 @@ Gateway-API sibling of `ingress.*`: sustained `Programmed`/`Accepted`/
 `ResolvedRefs`=False status conditions on `Gateway`/`HTTPRoute`),
 `quota.forecast`,
 `notification.upgrade|upgrade_available|security_bulletin` (added
-post-M5, #130), `token.burn`.
+post-M5, #130), `token.burn`, `applogs.error_surge` (added post-M5,
+#950 — the explicit-only `app-logs` source: a workload's error-line
+share rose above its own baseline; `uid` is the top controller's,
+`reason` is `error_rate_jump`, and the message carries masked error
+templates only).
 
 Retired and reserved kinds (`Retired: true` in `pkg/inject/schema`,
 retired in `#842` — **retired, name reserved, never reused**):
@@ -603,8 +607,8 @@ first external consumer deploys.
   `lookout watch`'s `topology-drift` and `compute-class` sources in
   favor of [`github.com/go-steer/leeway`](https://github.com/go-steer/leeway).
   `lookout watch` no longer emits these eight kinds, but all eight remain
-  pinned to `Payload` in `TestSchemaV1_KindInventory` (51 active + 8
-  retired = 59 reserved v1 names) so existing v1 consumers and corpus
+  pinned to `Payload` in `TestSchemaV1_KindInventory` (52 active + 8
+  retired = 60 reserved v1 names since #950) so existing v1 consumers and corpus
   harvesters reading historical eventlogs or stores continue to decode
   them without breaking, and no future source can reuse a retired wire
   name. Per the repository owner's (`garisingh`) explicit decision
@@ -614,6 +618,12 @@ first external consumer deploys.
   minor releases and `>= 60` calendar days) was explicitly waived for
   `#842` only, while keeping `docs/cli-stability-policy.md` intact as
   general policy.
+- **2026-12-17 — `applogs.error_surge` added (#950):** one new
+  source-namespaced kind on `Payload`, from the explicit-only `app-logs`
+  source. No field changes; the ledger grows to 60 reserved names (52
+  active + 8 retired). The fingerprint recipe is unchanged: `uid` is the
+  workload's top controller (Deployment/StatefulSet/DaemonSet), so every
+  replica folds into one identity, and `reason` is `error_rate_jump`.
 
 ## Evolution
 

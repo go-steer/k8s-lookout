@@ -185,6 +185,10 @@ rules:
     # before leaving the process. Deployments operating workloads that print
     # unredacted PII/secrets to stdout and cannot rely on `pkg/emit` may remove
     # this rule (enrichment degrades cleanly to a bundle without `logs`).
+    # The explicit-only `app-logs` source (#950) reads logs CONTINUOUSLY with
+    # this same verb, but only when `--sources` names it: one pod per workload
+    # per poll within `--app-logs-qps`, counted in-process, and only masked
+    # error templates leave it. Without this rule that source fails startup.
     resources: ["pods/log"]
     verbs: ["get"]
   - apiGroups: [""]

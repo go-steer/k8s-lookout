@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/go-steer/k8s-lookout/pkg/sources"
+	"github.com/go-steer/k8s-lookout/pkg/sources/applogs"
 	"github.com/go-steer/k8s-lookout/pkg/sources/autoscaling"
 	"github.com/go-steer/k8s-lookout/pkg/sources/capacity"
 	"github.com/go-steer/k8s-lookout/pkg/sources/degradation"
@@ -68,6 +69,7 @@ func TestEverySourceDeclaresItsBarrier(t *testing.T) {
 		expiry.Name:        (*expiry.Source)(nil),
 		notifications.Name: (*notifications.Source)(nil),
 		quota.Name:         (*quota.Source)(nil),
+		applogs.Name:       (*applogs.Source)(nil),
 		saturation.Name:    (*saturation.Source)(nil),
 		tokenburn.Name:     (*tokenburn.Source)(nil),
 	}

@@ -68,6 +68,10 @@ const (
 //   - token-burn: reads the core-agent daemon's cost stack, a paid
 //     polling loop against the daemon — enabling it is a cost/topology
 //     decision the operator makes explicitly.
+//   - app-logs: reads pod logs continuously (issue #950) — a posture
+//     change for the pods/log grant, which is otherwise used on demand
+//     for enrichment, and a steady apiserver load. Experimental until a
+//     soak shows its precision.
 //
 // gateway IS a candidate, but unlike the others its RBAC grants are
 // inert on clusters without the Gateway API CRDs (RBAC for an absent
@@ -217,7 +221,7 @@ func resolveSourcesAuto(ctx context.Context, f *flags, client kubernetes.Interfa
 			res.lines = append(res.lines, fmt.Sprintf("source %s: enabled", name))
 		}
 	}
-	res.lines = append(res.lines, fmt.Sprintf("sources: auto resolved → %s (quota, notifications, and token-burn stay explicit-only: project tier, the notification subscription, and the core-agent cost stack)", strings.Join(res.enabled, ",")))
+	res.lines = append(res.lines, fmt.Sprintf("sources: auto resolved → %s (quota, notifications, token-burn and app-logs stay explicit-only: project tier, the notification subscription, the core-agent cost stack, and continuous pod log reads)", strings.Join(res.enabled, ",")))
 	return res, nil
 }
 

@@ -324,6 +324,7 @@ def cmd_run(args) -> int:
     cluster = Cluster(lookout_bin, scratch / "examples-state", gke=target if want_gke else None)
     cluster.sentinel_profile = "" if args.sentinel_profile == "drill" else args.sentinel_profile
     cluster.inject_cap = args.inject_cap
+    cluster.sentinel_sources = args.sentinel_sources
     kode = None
     try:
         ctx = cluster.guard()
@@ -349,7 +350,8 @@ def cmd_run(args) -> int:
         "harness": ",".join(harnesses),
         "harness_version": "; ".join(f"{n}: {h.version()}" for n, h in harnesses.items()),
         "case_set": args.case_set,
-        "sentinel_profile": args.sentinel_profile, "watch": args.watch, "watch_window_s": args.watch_window,
+        "sentinel_profile": args.sentinel_profile, "sentinel_sources": args.sentinel_sources,
+        "watch": args.watch, "watch_window_s": args.watch_window,
         "watch_draws": draws,
         "inject_cap": args.inject_cap,
         "model": args.model, "judge_model": args.judge_model, "arms": arms, "reps": args.reps,
@@ -590,6 +592,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--sentinel-profile", default="drill", choices=["drill", "production"],
                    help="sentinel args: drill (examples' fast timings, the default) or production "
                         "(deploy/'s shipped args and default timings)")
+    r.add_argument("--sentinel-sources", default="",
+                   help="replace the profile's --sources list (examples/sentinel/up's SENTINEL_SOURCES), "
+                        "e.g. to add the explicit-only app-logs source; auto cannot be combined with "
+                        "names, so give the full list")
     r.add_argument("--watch", default="", choices=["", "detect", "incident"],
                    help="watch-path mode: detect records which sessions the sentinel opens for each fault "
                         "(no agents); incident hands the arms the fault's opener with a generic prompt "

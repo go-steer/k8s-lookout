@@ -164,7 +164,8 @@ cluster** — the entire `triage` group, `state edges|webhooks|volumes`,
 `stab drift|drain`, `bundle`, `health`, `net probe`, the topology index, and
 the sentinel sources `k8s-events`, `object-state`, `rollout`, `saturation`
 (metrics.k8s.io + kubelet stats), `degradation`, `expiry`, `ingress` (pure
-client-go — it reads the Events ingress-gce writes), and `token-burn`.
+client-go — it reads the Events ingress-gce writes), `token-burn`, and
+`app-logs`.
 The GKE/GCP surface is small and enumerable: the `cloud` command group,
 `state wi`, the `perf probe` backend, the `quota` source, and one of the three
 cluster-autoscaler sub-sources (§10.1).
@@ -819,6 +820,7 @@ type Source interface {
 | `quota` | leading (countdown) | Cloud Quotas + Monitoring quota metrics, per **project** (§10.2) | "CPUS us-east1 at 91%, exhausted in ~6 days at current slope" |
 | `notifications` | reactive (provider announcements) | provider cluster-notification stream, per **project** (GKE notificationConfig Pub/Sub; post-M5 #130) | upgrade started on a node pool (info → store, correlates incident windows), security bulletin (warning → watchboard) |
 | `token-burn` | leading (trend) | `core-agent` cost-stack API (§12) | "session X burning 4× baseline; budget exhausted in ~20 min" |
+| `app-logs` | leading (rate shift) — **explicit-only, experimental** | `pods/log` reads, one pod per workload per poll under a fixed request budget (`--app-logs-qps`), workloads with a recently created pod first (post-M5 #950) | a workload's error-line share jumps above its own 30-minute baseline in ≥3 of the last 8 minutes while every pod stays Running and Ready (`applogs.error_surge`, warning only); the message carries masked error templates, never raw lines. Never auto-enabled: continuous log reads are a cost and data-handling posture the operator opts into |
 | `topology-drift` | leading (sustained placement skew) | Pod, Node, PVC, PV, and optional `LeewayPolicy` / `ClusterLeewayPolicy` informers (`docs/leeway-design.md`, #416) | workload placement skew across zones/nodes/pools exceeding its declared or inferred tolerance (`topology.drift` — single-zone concentration, soft spread ignored, unpinned post-incident imbalance) |
 | `compute-class` | leading (sustained fallback rank) | GKE `ComputeClass` (`cloud.google.com`), Node, and Pod informers (`docs/leeway-design.md` §7.7, #416) | pods stranded on fallback hardware priorities after primary capacity returns (`compute.fallback_sustained`, `compute.class_unhealthy`) |
 
