@@ -147,6 +147,8 @@ func MaskTemplate(text string, max int) string {
 }
 
 // reInlineVar matches variable-shaped substrings inside a token: UUIDs,
-// IPs (with a port), hex ids of 8+ characters, and numbers with an
-// optional duration or size unit. Matches without a digit are kept.
-var reInlineVar = regexp.MustCompile(`\b(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[0-9a-fA-F]{8,}|\d+(?:[.,]\d+)*(?:ns|us|µs|ms|s|m|h|[kmgtKMGT]i?[bB])?)\b`)
+// IPs (with a port), hex ids of 8+ characters, prefixed ids (letters
+// then 3+ digits: u067311, ord12345 — a path segment like /v1/ keeps
+// its one digit), and numbers with an optional duration or size unit.
+// Matches without a digit are kept.
+var reInlineVar = regexp.MustCompile(`\b(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[0-9a-fA-F]{8,}|[A-Za-z]+\d{3,}[A-Za-z0-9]*|\d+(?:[.,]\d+)*(?:ns|us|µs|ms|s|m|h|[kmgtKMGT]i?[bB])?)\b`)

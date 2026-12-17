@@ -65,6 +65,11 @@ func TestMaskTemplate(t *testing.T) {
 	if want := `{"level":"error","msg":"upstream pricing-db returned <*> after <*>","request_id":"<*>","peer":"<*>"}`; json != want {
 		t.Errorf("JSON template = %s, want %s", json, want)
 	}
+	// One error shape, not one template per user: prefixed ids mask,
+	// a one-digit path segment does not.
+	if got, want := MaskTemplate(`ERROR GET /v1/wishlist/u067311 failed`, 200), `ERROR GET /v1/wishlist/<*> failed`; got != want {
+		t.Errorf("path id template = %s, want %s", got, want)
+	}
 	if got := MaskTemplate(strings.Repeat("é", 100), 21); len(got) > 24 || !strings.HasSuffix(got, "...") {
 		t.Errorf("cut %q: want at most 21 bytes plus the ellipsis, on a rune boundary", got)
 	}
