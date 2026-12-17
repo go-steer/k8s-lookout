@@ -61,7 +61,7 @@ All ride `inject.Payload` with the full identity stamped (`source`, `severity`, 
 | `autoscaling.hpa_pinned` | `autoscaling` | An HPA sat at maxReplicas with its metric still over target past the sustain window — the autoscaler is out of headroom (escalates to critical when sustained longer). |
 | `autoscaling.hpa_metrics_dead` | `autoscaling` | An HPA's metrics pipeline is broken (ScalingActive=False with a FailedGet* reason, sustained) — autoscaling is silently dead. |
 | `saturation.forecast` | `saturation` | A linear-regression forecast says a resource dimension exhausts within --saturation-warn (critical below 15m). |
-| `degradation.capacity` | `degradation` | A Service's ready-endpoint ratio declined stepwise across --degradation-window — capacity eroding before the outage. |
+| `degradation.capacity` | `degradation` | A Service lost ready endpoints stepwise across --degradation-window — capacity eroding before the outage. A scale-up, rollout surge or scale-down is not a decline. |
 | `degradation.probe_flap` | `degradation` | A pod's readiness gate flipped repeatedly without ever sustaining failure long enough for the reactive Unhealthy path. |
 | `expiry.warning` | `expiry` | An expiry countdown (certificate/token) crossed a threshold: warning at --expiry-warn, critical at the design-fixed 72h. |
 | `expiry.challenge_stuck` | `expiry` | A cert-manager ACME Challenge stayed pending past --expiry-acme-grace, or reached a terminal failure state (invalid/errored/expired). Carries the ACME reason and DNS name; controller_ref names the owning Certificate, whose incident it reattaches to. |
