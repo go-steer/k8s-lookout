@@ -196,6 +196,52 @@ func TestCapacity_ScaleDownIsNotADecline(t *testing.T) {
 	}
 }
 
+// TestCapacity_ScaleDownWithTerminatingEndpointsIsNotADecline: a
+// scale-down 6 → 2 keeps the four removed pods in the slice, Ready=false
+// and Terminating=true, for their grace period. Seen live in the ho5
+// replica-fight watch run: "2/2 → 4/6 → 6/6 → 2/6" paged critical.
+func TestCapacity_ScaleDownWithTerminatingEndpointsIsNotADecline(t *testing.T) {
+	t.Parallel()
+	s, col, clock := newTestSource(t, Config{})
+
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 6, 0))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(withTerminating(slice("web-a", "prod", "web", "svc-1", 4, 0), 2))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(withTerminating(slice("web-a", "prod", "web", "svc-1", 2, 0), 4))
+	if got := col.kinds(); len(got) != 0 {
+		t.Fatalf("scale-down with terminating endpoints fired: %v", got)
+	}
+}
+
+// TestCapacity_UnreadyLossBesideTerminatingStillFires: pods failing
+// readiness (not terminating) during a scale-down are real loss.
+func TestCapacity_UnreadyLossBesideTerminatingStillFires(t *testing.T) {
+	t.Parallel()
+	s, col, clock := newTestSource(t, Config{})
+
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 6, 0))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(withTerminating(slice("web-a", "prod", "web", "svc-1", 3, 1), 2))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(withTerminating(slice("web-a", "prod", "web", "svc-1", 1, 3), 2))
+	if got := col.kinds(); len(got) != 1 {
+		t.Fatalf("signals = %v, want one: 3 of 4 remaining endpoints are unready", got)
+	}
+}
+
+// withTerminating appends n terminating endpoints (Ready=false,
+// Terminating=true) to sl, as the EndpointSlice controller does for a
+// deleted pod during its grace period.
+func withTerminating(sl *discoveryv1.EndpointSlice, n int) *discoveryv1.EndpointSlice {
+	for range n {
+		sl.Endpoints = append(sl.Endpoints, discoveryv1.Endpoint{Conditions: discoveryv1.EndpointConditions{
+			Ready: boolPtr(false), Serving: boolPtr(true), Terminating: boolPtr(true),
+		}})
+	}
+	return sl
+}
+
 // TestCapacity_LossDuringAScaleUpStillFires: pods failing while the
 // Service grows lose real capacity (4/4 → 3/6 → 2/8: half the ready
 // endpoints gone) and fire. The loss is measured on the ready count,
