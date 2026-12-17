@@ -454,10 +454,18 @@ func (s *Source) asPod(obj any, fn func(*corev1.Pod)) {
 
 // sliceCountsOf counts a slice's ready and total endpoints. A nil
 // Ready condition means unknown, which consumers must interpret as
-// ready (discovery/v1 API contract).
+// ready (discovery/v1 API contract). A terminating endpoint is left out
+// of both: its pod is going away on purpose (a scale-down, a rollout's
+// old pod, a deletion), and the API always reports it not Ready, so
+// counting it made every scale-down read as lost ready capacity for
+// the pods' termination grace.
 func sliceCountsOf(sl *discoveryv1.EndpointSlice) sliceCounts {
-	c := sliceCounts{total: len(sl.Endpoints)}
+	var c sliceCounts
 	for _, ep := range sl.Endpoints {
+		if ep.Conditions.Terminating != nil && *ep.Conditions.Terminating {
+			continue
+		}
+		c.total++
 		if ep.Conditions.Ready == nil || *ep.Conditions.Ready {
 			c.ready++
 		}
