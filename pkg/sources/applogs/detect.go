@@ -309,7 +309,8 @@ func (s *Source) signal(w *workload, v verdict, now time.Time) engine.Signal {
 }
 
 // topTemplates renders the most frequent masked error shapes as quoted
-// data: `"<template>" ×N`.
+// data: `"<template>" ×N`, with the template's own double quotes as
+// single quotes.
 func (w *workload) topTemplates(n int) []string {
 	type kv struct {
 		tpl string
@@ -327,7 +328,9 @@ func (w *workload) topTemplates(n int) []string {
 	})
 	var out []string
 	for i := 0; i < len(all) && i < n; i++ {
-		out = append(out, fmt.Sprintf("%q ×%d", all[i].tpl, all[i].n))
+		// Double quotes inside become single ones first, so a JSON
+		// line reads as itself instead of a wall of \" escapes.
+		out = append(out, fmt.Sprintf("%q ×%d", strings.ReplaceAll(all[i].tpl, `"`, `'`), all[i].n))
 	}
 	return out
 }

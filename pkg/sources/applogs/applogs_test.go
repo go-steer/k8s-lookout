@@ -206,7 +206,7 @@ func TestSurgeFires(t *testing.T) {
 	if sig.KindOfObject != "Deployment" || sig.Name != "pricing-api" || sig.Namespace != "pricing" || sig.Key.UID != "deploy-pricing-api" {
 		t.Errorf("object = %s %s/%s uid=%s, want the Deployment", sig.KindOfObject, sig.Namespace, sig.Name, sig.Key.UID)
 	}
-	for _, want := range []string{"error share 0%→50%", `"{\"level\":\"error\",\"msg\":\"upstream pricing-db returned <*> after <*>\",\"request_id\":\"<*>\"}"`} {
+	for _, want := range []string{"error share 0%→50%", `"{'level':'error','msg':'upstream pricing-db returned <*> after <*>','request_id':'<*>'}"`} {
 		if !strings.Contains(sig.Message, want) {
 			t.Errorf("message %q missing %q", sig.Message, want)
 		}
