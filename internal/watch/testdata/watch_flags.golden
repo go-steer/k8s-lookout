@@ -2,6 +2,10 @@
 # Format: <name>\t<type>\t<default>\t<stability>
 access-recheck	duration	"2m0s"	stable
 alert-excludes	string	""	experimental
+app-logs-interval	duration	"1m0s"	experimental
+app-logs-min-baseline	duration	"3m0s"	experimental
+app-logs-qps	float	"20"	experimental
+app-logs-window	duration	"8m0s"	experimental
 autopilot-scale-to-zero-hold	bool	"true"	experimental
 ax-ca-file	string	""	stable
 ax-router-credential-bundle	string	"/run/podidentity.podcert.ate.dev/credential-bundle.pem"	stable

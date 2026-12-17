@@ -11,10 +11,12 @@ set of signal sources that are enabled. Out of the box that is
 source's needs — RBAC grants, plus a metrics API for `saturation` and
 the Gateway API CRDs for `gateway` — and enables everything your
 deployment supports, announcing each decision with one startup line.
-Three of the fourteen sources are never auto-enabled: `quota` (a
+Four of the fifteen sources are never auto-enabled: `quota` (a
 per-GCP-project deployment decision), `notifications` (needs an
-operator-created Pub/Sub subscription), and `token-burn` (a polling
-loop against the core-agent daemon's cost stack).
+operator-created Pub/Sub subscription), `token-burn` (a polling
+loop against the core-agent daemon's cost stack), and `app-logs`
+(continuous reads of pod logs, an opt-in posture and a request budget
+you choose).
 
 ## The coverage map
 
@@ -41,6 +43,7 @@ shipped threshold.
 | Load balancers that never get programmed (Gateway API) | A Gateway or listener holds `Programmed=False` past the 5-minute grace, with `observedGeneration` caught up and the reason not `Pending`; an HTTPRoute parent holds `Accepted=False`/`ResolvedRefs=False` — the route config never became routable | `gateway` | **Auto** | the Gateway API CRDs served — absent, auto skips the source with one loud line (RBAC alone can't tell, so this is a discovery check) |
 | Cloud quota exhaustion, days out | `CPUS/us-east1` at 98% of limit, exhausted in ~16 h at the current slope — drafted increase request attached | `quota` | No — explicit | GCP provider (`-gke` image); project tier — exactly one sentinel per GCP project enables it |
 | Agent token spend burning out of control | One session's token rate at 4× the cross-session median, sustained two polls; a session budget projected to exhaust inside 30 minutes | `token-burn` | No — explicit | `core-agent` daemon — its cost stack is the data source |
+| Application errors with nothing else failing | A workload's share of error lines jumps above its own recent baseline in at least 3 of the last 8 minutes — no restart, no failed probe, no event (experimental) | `app-logs` | No — explicit | `pods/log` get, read continuously within `--app-logs-qps` |
 | The provider's own announcements: upgrades and security bulletins | A control-plane or node-pool upgrade starts (recorded for incident-window correlation); a security bulletin affecting the cluster lands on the watchboard | `notifications` | No — explicit | GKE notificationConfig topic + a Pub/Sub subscription (`--notifications-subscription`) |
 
 "Auto" means the source is on whenever the startup probe finds its
@@ -48,8 +51,8 @@ grants (the shipped `deploy/` manifests carry all of them) — a miss
 skips the source with a startup line naming the missing grant and the
 fix, never silently.
 
-Every kind in the signal-schema v1 ledger — 59 in the frozen schema —
-(51 active, 8 retired and reserved) is cataloged in the
+Every kind in the signal-schema v1 ledger — 60 in the frozen schema —
+(52 active, 8 retired and reserved) is cataloged in the
 [Signal kinds reference](/reference/signal-kinds/); every threshold
 above is a flag documented in the [`lookout watch` reference](/reference/watch/).
 
@@ -89,7 +92,7 @@ source expiry: enabled
 source capacity: enabled
 source ingress: enabled
 source gateway: disabled (Gateway API CRDs not served — install a GKE Gateway class or the upstream gateway.networking.k8s.io CRDs, or name gateway in --sources to make this fatal)
-sources: auto resolved → k8s-events,object-state,rollout,workload,autoscaling,degradation,expiry,capacity,ingress (quota, notifications, and token-burn stay explicit-only: project tier, the notification subscription, and the core-agent cost stack)
+sources: auto resolved → k8s-events,object-state,rollout,workload,autoscaling,degradation,expiry,capacity,ingress (quota, notifications, token-burn and app-logs stay explicit-only: project tier, the notification subscription, the core-agent cost stack, and continuous pod log reads)
 ```
 
 `--storm` defaults to auto the same way: the graph informer grants
@@ -122,13 +125,15 @@ full RBAC:
 ```
 
 `--sources=k8s-events` reproduces the pre-auto default surface
-byte-for-byte. The three explicit-only sources have deployment-specific
+byte-for-byte. The four explicit-only sources have deployment-specific
 homes: `quota` is a per-GCP-project opt-in on the `-gke` image,
 `notifications` needs a Pub/Sub subscription on the project's GKE
 notification topic (`--notifications-subscription`), and `token-burn`
 reads the `core-agent` daemon's cost stack (it disables itself,
-loudly, under the webhook sink) — which is why the strict list above
-names `token-burn` explicitly and leaves the other two out. Naming
+loudly, under the webhook sink), and `app-logs` reads pod logs
+continuously — a cost and data-handling posture only you can accept —
+which is why the strict list above names `token-burn` explicitly and
+leaves the other three out. Naming
 `gateway` in an explicit list makes a cluster without the Gateway API
 CRDs a fatal startup error rather than a skip. The shipped manifests in
 `deploy/` carry everything every portable source needs; see

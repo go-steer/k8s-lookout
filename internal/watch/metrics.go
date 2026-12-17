@@ -25,6 +25,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/go-steer/k8s-lookout/pkg/sources/applogs"
 )
 
 // reasonLabelCap bounds the distinct values the free-form "reason"
@@ -135,6 +137,13 @@ type metrics struct {
 	runnerTerminal          *prometheus.GaugeVec
 	sourceDenied            *prometheus.GaugeVec
 	namespaceErrors         *prometheus.CounterVec
+	appLogsReads            *prometheus.CounterVec
+	appLogsLines            *prometheus.CounterVec
+	appLogsBytes            prometheus.Counter
+	appLogsOverruns         prometheus.Counter
+	appLogsCycleSeconds     prometheus.Gauge
+	appLogsRotationSeconds  prometheus.Gauge
+	appLogsWorkloads        *prometheus.GaugeVec
 
 	// reasonSeen tracks the distinct free-form reason values already
 	// admitted to the "reason" label, bounded by reasonLabelCap
@@ -461,6 +470,7 @@ func buildMetrics(reg prometheus.Registerer) *metrics {
 		m.sourceDenied,
 		m.namespaceErrors,
 	)
+	reg.MustRegister(m.initAppLogs()...)
 	return m
 }
 
@@ -593,4 +603,60 @@ func serveMetrics(ctx context.Context, addr string, reg *prometheus.Registry, rd
 		}
 		return err
 	}
+}
+
+// initAppLogs builds the app-logs source's metrics (issue #950) and
+// returns them for registration; kept out of buildMetrics for length.
+func (m *metrics) initAppLogs() []prometheus.Collector {
+	m.appLogsReads = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "lookout_applogs_reads_total",
+		Help: "Total pod log reads by the app-logs source (issue #950), by result (ok|failed). Zero unless --sources names app-logs.",
+	}, []string{"result"})
+	m.appLogsLines = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "lookout_applogs_lines_total",
+		Help: "Total log lines the app-logs source classified, by class (all|error); probe-noise lines are not counted. Zero unless --sources names app-logs.",
+	}, []string{"class"})
+	m.appLogsBytes = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "lookout_applogs_bytes_total",
+		Help: "Total bytes of pod logs the app-logs source read. Zero unless --sources names app-logs.",
+	})
+	m.appLogsOverruns = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "lookout_applogs_cycle_overruns_total",
+		Help: "Total app-logs cycles that took longer than --app-logs-interval: reads are falling behind the budget. Zero unless --sources names app-logs.",
+	})
+	m.appLogsCycleSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "lookout_applogs_cycle_seconds",
+		Help: "Duration of the last app-logs cycle (plan, read, evaluate). Zero unless --sources names app-logs.",
+	})
+	m.appLogsRotationSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "lookout_applogs_rotation_seconds",
+		Help: "How long the least recently read eligible workload had gone unread at the end of the last app-logs cycle: the detection latency for a fault with no recent pod change. About --app-logs-interval on a small cluster; it grows with the workload count at a fixed --app-logs-qps. Zero unless --sources names app-logs.",
+	})
+	m.appLogsWorkloads = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "lookout_applogs_workloads",
+		Help: "Workloads the app-logs source tracks, by state (tracked|armed|surging): armed means a healthy baseline exists to jump from; surging means applogs.error_surge is latched. Zero unless --sources names app-logs.",
+	}, []string{"state"})
+	return []prometheus.Collector{
+		m.appLogsReads, m.appLogsLines, m.appLogsBytes, m.appLogsOverruns,
+		m.appLogsCycleSeconds, m.appLogsRotationSeconds, m.appLogsWorkloads,
+	}
+}
+
+// observeAppLogs copies one app-logs cycle's stats into the metrics:
+// counters advance by the delta since prev, gauges take cur.
+func (m *metrics) observeAppLogs(prev, cur applogs.Stats) {
+	if m == nil {
+		return
+	}
+	m.appLogsReads.WithLabelValues("ok").Add(float64(cur.ReadsOK - prev.ReadsOK))
+	m.appLogsReads.WithLabelValues("failed").Add(float64(cur.ReadsFailed - prev.ReadsFailed))
+	m.appLogsLines.WithLabelValues("all").Add(float64(cur.Lines - prev.Lines))
+	m.appLogsLines.WithLabelValues("error").Add(float64(cur.ErrorLines - prev.ErrorLines))
+	m.appLogsBytes.Add(float64(cur.Bytes - prev.Bytes))
+	m.appLogsOverruns.Add(float64(cur.Overruns - prev.Overruns))
+	m.appLogsCycleSeconds.Set(cur.CycleSeconds)
+	m.appLogsRotationSeconds.Set(cur.RotationSeconds)
+	m.appLogsWorkloads.WithLabelValues("tracked").Set(float64(cur.Tracked))
+	m.appLogsWorkloads.WithLabelValues("armed").Set(float64(cur.Armed))
+	m.appLogsWorkloads.WithLabelValues("surging").Set(float64(cur.Surging))
 }

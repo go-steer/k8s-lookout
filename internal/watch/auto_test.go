@@ -151,7 +151,7 @@ func TestResolveSourcesAuto_SummaryBlockStable(t *testing.T) {
 		"source capacity: enabled",
 		"source ingress: enabled",
 		"source gateway: enabled",
-		"sources: auto resolved → k8s-events,object-state,rollout,workload,autoscaling,saturation,degradation,expiry,capacity,ingress,gateway (quota, notifications, and token-burn stay explicit-only: project tier, the notification subscription, and the core-agent cost stack)",
+		"sources: auto resolved → k8s-events,object-state,rollout,workload,autoscaling,saturation,degradation,expiry,capacity,ingress,gateway (quota, notifications, token-burn and app-logs stay explicit-only: project tier, the notification subscription, the core-agent cost stack, and continuous pod log reads)",
 	}
 	if !slices.Equal(res.lines, want) {
 		t.Errorf("summary block drifted:\n got: %q\nwant: %q", res.lines, want)

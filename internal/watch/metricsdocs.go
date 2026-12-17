@@ -109,6 +109,13 @@ func MetricsInventory() []MetricDoc {
 		{m.runnerTerminal, "gauge", []string{"reason"}},
 		{m.sourceDenied, "gauge", []string{"source", "resource", "required"}},
 		{m.namespaceErrors, "counter", []string{"namespace", "cause"}},
+		{m.appLogsReads, "counter", []string{"result"}},
+		{m.appLogsLines, "counter", []string{"class"}},
+		{m.appLogsBytes, "counter", nil},
+		{m.appLogsOverruns, "counter", nil},
+		{m.appLogsCycleSeconds, "gauge", nil},
+		{m.appLogsRotationSeconds, "gauge", nil},
+		{m.appLogsWorkloads, "gauge", []string{"state"}},
 		{fm.clusterResolveErrors, "counter", []string{"cluster", "cause"}},
 	}
 	out := make([]MetricDoc, 0, len(rows)+len(telemetry.ExportSLIDocs()))

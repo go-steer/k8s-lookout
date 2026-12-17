@@ -45,6 +45,7 @@ import (
 	"github.com/go-steer/k8s-lookout/internal/telemetry"
 	"github.com/go-steer/k8s-lookout/internal/version"
 
+	"github.com/go-steer/k8s-lookout/pkg/checks/logs"
 	"github.com/go-steer/k8s-lookout/pkg/checks/state"
 	"github.com/go-steer/k8s-lookout/pkg/cloud"
 	"github.com/go-steer/k8s-lookout/pkg/emit"
@@ -54,6 +55,7 @@ import (
 	"github.com/go-steer/k8s-lookout/pkg/kube"
 	"github.com/go-steer/k8s-lookout/pkg/memory/distill"
 	"github.com/go-steer/k8s-lookout/pkg/sources"
+	"github.com/go-steer/k8s-lookout/pkg/sources/applogs"
 	"github.com/go-steer/k8s-lookout/pkg/sources/autoscaling"
 	"github.com/go-steer/k8s-lookout/pkg/sources/capacity"
 	"github.com/go-steer/k8s-lookout/pkg/sources/degradation"
@@ -1053,6 +1055,18 @@ func (r *runner) buildRunnerSources(
 		return nil, sharedFactories{}, cleanup, err
 	}
 	bs.provider = provider
+	if bs.appLogs != nil {
+		lc, err := appLogsClient(restCfg, f.appLogsQPS)
+		if err != nil {
+			return nil, sharedFactories{}, cleanup, fmt.Errorf("%s: log client: %w", applogs.Name, err)
+		}
+		bs.appLogs.WithLogGetter(logs.ClientGetter(lc))
+		var prev applogs.Stats
+		bs.appLogs.WithCycleHook(func(cur applogs.Stats) {
+			r.metrics.observeAppLogs(prev, cur)
+			prev = cur
+		})
+	}
 
 	factories := newSharedFactories(client, splitCSV(f.excludeNamespaces), f.scopeNamespaces())
 	switch {
@@ -1253,6 +1267,33 @@ func attachSharedFactories(bs *builtSources, factories sharedFactories) {
 		bs.capacity.WithFactory(ns)
 		bs.capacity.WithNodeFactory(factories.Cluster)
 	}
+	if bs.appLogs != nil {
+		bs.appLogs.WithFactory(ns)
+	}
+}
+
+// sentinelNamespace is the namespace the sentinel runs in, from the
+// in-cluster service account mount; "" out of cluster. The app-logs
+// source never reads its own namespace's logs.
+func sentinelNamespace() string {
+	b, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// appLogsClient builds the app-logs source's log client: a copy of the
+// runner's config with its own client-side limiter, so a busy log
+// budget never queues the informers' and enrichment's requests behind
+// it. The source paces itself to --app-logs-qps; the client's limit
+// sits a little above that.
+func appLogsClient(restCfg *rest.Config, qps float64) (kubernetes.Interface, error) {
+	cfg := rest.CopyConfig(restCfg)
+	cfg.RateLimiter = nil
+	cfg.QPS = float32(qps*1.25) + 1
+	cfg.Burst = int(qps) + 5
+	return kube.BuildClientFromConfig(cfg)
 }
 
 // eventOwnerAccess is what the k8s-events source's owner resolution
@@ -1394,6 +1435,7 @@ type builtSources struct {
 	quota       *quota.Source
 	notes       *notifications.Source
 	tokenBurn   *tokenburn.Source
+	appLogs     *applogs.Source
 }
 
 // buildSources registers the sources named by --sources (§7.2:
@@ -1548,6 +1590,18 @@ func buildSources(f *flags, daemonToken string, client kubernetes.Interface, dyn
 			src = bs.tokenBurn
 			log.Printf("token-burn: cost stack endpoint %s (core-agent v2.7.0 GET /sessions + per-session /usage; budget=%s)",
 				endpoint, budgetDesc(f.tokenBudgetUSD))
+		case applogs.Name:
+			cfg := applogs.DefaultConfig()
+			cfg.Interval = f.appLogsInterval
+			cfg.Window = f.appLogsWindow
+			cfg.MinBaseline = f.appLogsMinBaseline
+			cfg.QPS = f.appLogsQPS
+			if ns := sentinelNamespace(); ns != "" {
+				cfg.ExcludeNamespaces = append(cfg.ExcludeNamespaces, ns)
+			}
+			bs.appLogs = applogs.New(client, cfg)
+			src = bs.appLogs
+			log.Printf("%s: experimental — reads pod logs continuously on a budget of %.0f requests/s (pods/log get, otherwise used on demand for enrichment); signals are warnings (applogs.error_surge) until promoted with --severity", applogs.Name, cfg.QPS)
 		default:
 			// validate() rejects unknown names before we get here.
 			return nil, fmt.Errorf("--sources: unknown source %q", name)
@@ -1624,6 +1678,10 @@ func setupRecovery(ctx context.Context, f *flags, client kubernetes.Interface, f
 	if bs.gateway != nil {
 		observers = append(observers, bs.gateway.ClearanceObserver())
 		log.Printf("recovery: gateway clearance observer registered (Programmed/Accepted/ResolvedRefs recovered / object deleted → cleared)")
+	}
+	if bs.appLogs != nil {
+		observers = append(observers, bs.appLogs.ClearanceObserver())
+		log.Printf("recovery: app-logs clearance observer registered (10 minutes without an elevated error minute / workload gone → cleared)")
 	}
 	if bs.tokenBurn != nil {
 		observers = append(observers, bs.tokenBurn.ClearanceObserver())

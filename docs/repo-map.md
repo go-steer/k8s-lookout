@@ -56,7 +56,8 @@ k8s-lookout/
 │   │                     #   (default, strict, onboarding, gke-autopilot) for `lookout audit`
 │   ├── sources/          # §7.2 signal sources, one package each: k8sevents, objectstate,
 │   │                     #   rollout, workload, autoscaling, saturation, degradation, expiry,
-│   │                     #   capacity, ingress, gateway, quota, notifications, tokenburn;
+│   │                     #   capacity, ingress, gateway, quota, notifications, tokenburn,
+│   │                     #   applogs;
 │   │                     #   rbac.go declares per-source RBAC rules
 │   └── store/            # sentinel-local SQLite: occurrences, graph history, records
 ├── skills/               # workflow skills + playbooks; references/ are GENERATED
@@ -90,7 +91,10 @@ ledgers in CI):
   and [MCP setup → Request & identity flow](https://go-steer.github.io/k8s-lookout/getting-started/mcp/#request--identity-flow).
   One deliberate §10.2 package crossing on the read path: `pkg/checks/top`
   imports `pkg/sources/saturation`'s metrics fetcher/sample seam so the
-  `metrics.k8s.io` client join exists in one place.
+  `metrics.k8s.io` client join exists in one place. Its mirror on the
+  watch path: `pkg/sources/applogs` imports `pkg/checks/logs` (the log
+  getter, line classifier and template masker) so app-logs levels,
+  probe-noise rules and masking match `triage logs` exactly.
 - **Watch-path (`pkg/sources` → `pkg/engine` → `internal/watch` → `pkg/inject` / `internal/axsink` + recovery loop):**
   [Architecture → The watch-path](https://go-steer.github.io/k8s-lookout/concepts/architecture/#the-watch-path).
   Recovery closes the loop: `engine.RecoveryTracker` watches bound
@@ -112,7 +116,7 @@ Violating any of these is a bug, not a test update
 | Contract | Lives in | Guardian test |
 | --- | --- | --- |
 | `lookout watch` flag surface (M0 image-swap compat) | `internal/watch/main.go` | `internal/watch/flags_contract_test.go` (`TestFlagSurfaceFrozen`; additive flags get their own pin tests) |
-| Inject wire payloads, incl. byte-frozen M0 `k8s-event`/`k8s-event-followup` pair (re-baselined once 2026-07-27: + `type` field — dated pre-consumer amendment, `signal-schema-v1.md` §Amendments) | `pkg/inject/injector.go` | `pkg/inject/schema_freeze_test.go` (field-set ledger, 59-kind inventory: 51 active + 8 retired in `pkg/inject/schema/schema.go`, byte-exact round-trip) |
+| Inject wire payloads, incl. byte-frozen M0 `k8s-event`/`k8s-event-followup` pair (re-baselined once 2026-07-27: + `type` field — dated pre-consumer amendment, `signal-schema-v1.md` §Amendments) | `pkg/inject/injector.go` | `pkg/inject/schema_freeze_test.go` (field-set ledger, 60-kind inventory: 52 active + 8 retired in `pkg/inject/schema/schema.go`, byte-exact round-trip) |
 | Webhook sink wire (`POST /incidents` + `/incidents/<id>/events`, schema-v1 payload as the body — never the daemon envelope; re-pinned 2026-07-27 with the `type` amendment) | `pkg/inject/webhook.go` | `internal/watch/webhook_dispatch_test.go` (byte-exact open/append pins: k8s-event, resolved, storm, watchboard.digest, watchboard.rotated) |
 | Signal-schema v1 ledger (the fleet-rollup contract) | [`signal-schema-v1.md`](./signal-schema-v1.md) | same freeze tests; removal/rename is a v2 negotiation with fleet consumers, additions extend ledger + doc together |
 | engine↔inject kind constants stay one value | `pkg/engine/signal.go`, `pkg/inject` | `internal/watch/signal_contract_test.go` |

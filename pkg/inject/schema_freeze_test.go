@@ -503,14 +503,14 @@ func TestSchemaV1_KindInventory(t *testing.T) {
 			}
 		}
 	}
-	// The v1 ledger holds 59 reserved names: 51 active kinds (13 cross-cutting
-	// + 38 active source kinds) and 8 retired/reserved leeway.* kinds (#842:
+	// The v1 ledger holds 60 reserved names: 52 active kinds (13 cross-cutting
+	// + 39 active source kinds) and 8 retired/reserved leeway.* kinds (#842:
 	// retired, name reserved, never reused).
-	if len(shippedKinds) != 59 {
-		t.Errorf("v1 kind ledger has %d kinds, want 59 — a kind shipped or a reserved name was deleted without updating the v1 ledger and docs/signal-schema-v1.md", len(shippedKinds))
+	if len(shippedKinds) != 60 {
+		t.Errorf("v1 kind ledger has %d kinds, want 60 — a kind shipped or a reserved name was deleted without updating the v1 ledger and docs/signal-schema-v1.md", len(shippedKinds))
 	}
-	if activeCount != 51 || retiredCount != 8 {
-		t.Errorf("v1 kind split = %d active + %d retired, want 51 active + 8 retired", activeCount, retiredCount)
+	if activeCount != 52 || retiredCount != 8 {
+		t.Errorf("v1 kind split = %d active + %d retired, want 52 active + 8 retired", activeCount, retiredCount)
 	}
 }
 

@@ -108,7 +108,7 @@ flowchart TB
   subgraph Srcs["Signal Sources (pkg/sources/*)"]
     direction LR
     Auto["Auto-Probed Portable Set (--sources=auto)<br/>k8s-events, object-state, rollout, workload,<br/>autoscaling, saturation, degradation, expiry,<br/>capacity, ingress, gateway"]
-    Explicit["Explicit-Only (--sources=...)<br/>quota (project tier),<br/>notifications (Pub/Sub),<br/>token-burn (daemon cost stack)"]
+    Explicit["Explicit-Only (--sources=...)<br/>quota (project tier),<br/>notifications (Pub/Sub),<br/>token-burn (daemon cost stack),<br/>app-logs (continuous pod log reads)"]
   end
 
   Classify["1. Classify (classifySignal)<br/>CanonicalKey + PullClassMemo + engine.Fingerprint<br/>RoutingPolicy (--severity) → triage_status override → --alert-excludes"]
@@ -170,7 +170,9 @@ thrash and ceiling pinning), `saturation` (slope → ETA forecasts),
 `capacity` and `quota` (cluster-autoscaler and project-quota seams),
 `ingress` and `gateway` (controller/GCLB and Gateway API path failures),
 `notifications` (the provider's own upgrade events and security
-bulletins), and `token-burn` (agent spend as a saturation dimension).
+bulletins), `token-burn` (agent spend as a saturation dimension), and
+the opt-in `app-logs` (a workload's error-log share jumping above its
+own baseline while nothing else fails).
 Placement-skew and GKE `ComputeClass` fallback sweeps live in standalone
 [`go-steer/leeway`](https://github.com/go-steer/leeway).
 The full flag surface is in

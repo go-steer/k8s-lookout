@@ -20,6 +20,8 @@ package logs
 
 import (
 	"context"
+	"regexp"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -91,3 +93,60 @@ func Distill(ctx context.Context, getter PodLogGetter, targets []Target, opts Di
 	}
 	return eng.lines, collectFindings(eng, failures, opts.MaxTemplates), nil
 }
+
+// LineInfo is one log line classified for a streaming consumer: the
+// app-logs watch source counts lines and error lines per minute
+// without clustering them.
+type LineInfo struct {
+	// Time is the kubelet timestamp; zero when the line had none.
+	Time time.Time
+	// Text is the line with the kubelet timestamp stripped.
+	Text string
+	// Probe marks a health-probe access line: noise, not traffic.
+	Probe bool
+	// Error marks a guessed ERROR or FATAL level, or an API
+	// authorization denial (the same test `triage logs` uses to call
+	// a template error-ish, minus stack traces, which span lines).
+	Error bool
+}
+
+// ClassifyLine classifies one raw line fetched with timestamps=true.
+// It applies the same timestamp split, probe-noise patterns, level
+// guess and authz-denial parse as `triage logs`, without Drain.
+func ClassifyLine(raw string) LineInfo {
+	ts, text := splitTimestamp(raw)
+	li := LineInfo{Time: ts, Text: text}
+	switch {
+	case isProbeNoise(text):
+		li.Probe = true
+	case guessLevel(text) >= levelError:
+		li.Error = true
+	default:
+		_, li.Error = parseAuthz(text, "")
+	}
+	return li
+}
+
+// MaskTemplate masks a line's variable tokens (numbers, ids, IPs,
+// timestamps, durations, sizes) the way a Drain template does and cuts
+// it to at most max bytes on a rune boundary. The result is a line
+// shape, never the raw line. Callers still pass it through
+// emit.MaskString before it leaves the process.
+func MaskTemplate(text string, max int) string {
+	t := strings.Join(tokenizeMask(text), " ")
+	// The tokenizer masks whole whitespace tokens. A JSON line packs
+	// values into one token ("…after 3012ms","request_id":"4f9c…"),
+	// so variable-shaped substrings are masked in place as well.
+	t = reInlineVar.ReplaceAllStringFunc(t, func(m string) string {
+		if strings.ContainsAny(m, "0123456789") {
+			return wildcard
+		}
+		return m
+	})
+	return truncate(t, max)
+}
+
+// reInlineVar matches variable-shaped substrings inside a token: UUIDs,
+// IPs (with a port), hex ids of 8+ characters, and numbers with an
+// optional duration or size unit. Matches without a digit are kept.
+var reInlineVar = regexp.MustCompile(`\b(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[0-9a-fA-F]{8,}|\d+(?:[.,]\d+)*(?:ns|us|µs|ms|s|m|h|[kmgtKMGT]i?[bB])?)\b`)

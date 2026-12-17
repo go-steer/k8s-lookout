@@ -31,6 +31,7 @@ import (
 	"github.com/go-steer/k8s-lookout/pkg/inject"
 	"github.com/go-steer/k8s-lookout/pkg/kube"
 	"github.com/go-steer/k8s-lookout/pkg/sources"
+	"github.com/go-steer/k8s-lookout/pkg/sources/applogs"
 	"github.com/go-steer/k8s-lookout/pkg/sources/autoscaling"
 	"github.com/go-steer/k8s-lookout/pkg/sources/capacity"
 	"github.com/go-steer/k8s-lookout/pkg/sources/degradation"
@@ -102,6 +103,10 @@ type flags struct {
 	quotaWarn                float64
 	notificationsSub         string
 	tokenPoll                time.Duration
+	appLogsInterval          time.Duration
+	appLogsWindow            time.Duration
+	appLogsMinBaseline       time.Duration
+	appLogsQPS               float64
 	burnMultiple             float64
 	burnETA                  time.Duration
 	tokenBudgetUSD           float64
@@ -231,7 +236,7 @@ func newFlagSet() (*flag.FlagSet, *flags) {
 	// explicit list keeps the original §11 semantics exactly: every
 	// named source's probe failure is fatal, and --sources=k8s-events
 	// reproduces the old default byte-for-byte.
-	fs.StringVar(&f.sources, "sources", autoValue, "Comma-separated signal sources to enable, or auto (the default): probe the portable sources' needs at startup — RBAC via SelfSubjectAccessReview, plus metrics.k8s.io presence for saturation — and enable what this deployment supports, skipping misses with one loud line each (k8s-events must pass; a sentinel that cannot watch events is misdeployed). Known sources: k8s-events, object-state, rollout, workload, autoscaling, saturation, degradation, expiry, capacity, ingress, gateway, quota, notifications, token-burn. quota (project tier), notifications (needs --notifications-subscription), and token-burn (core-agent cost stack) are never auto-enabled. An explicit list keeps §11 semantics: a named source's missing REQUIRED grant is fatal (optional dimensions — saturation's nodes/proxy PVC read — still degrade loudly instead, issue #145).")
+	fs.StringVar(&f.sources, "sources", autoValue, "Comma-separated signal sources to enable, or auto (the default): probe the portable sources' needs at startup — RBAC via SelfSubjectAccessReview, plus metrics.k8s.io presence for saturation — and enable what this deployment supports, skipping misses with one loud line each (k8s-events must pass; a sentinel that cannot watch events is misdeployed). Known sources: k8s-events, object-state, rollout, workload, autoscaling, saturation, degradation, expiry, capacity, ingress, gateway, quota, notifications, token-burn, app-logs. quota (project tier), notifications (needs --notifications-subscription), token-burn (core-agent cost stack) and app-logs (continuous pod log reads, experimental) are never auto-enabled. An explicit list keeps §11 semantics: a named source's missing REQUIRED grant is fatal (optional dimensions — saturation's nodes/proxy PVC read — still degrade loudly instead, issue #145).")
 
 	// §11 capability re-check (issue #385). The startup probe is a
 	// point-in-time answer; this is the same question asked again for
@@ -301,6 +306,13 @@ func newFlagSet() (*flag.FlagSet, *flags) {
 	fs.Float64Var(&f.burnMultiple, "burn-multiple", 4, "Session token rate at or above this multiple of the cross-session trailing-median baseline (sustained 2 polls) fires token.burn at warning. Must be > 1.")
 	fs.DurationVar(&f.burnETA, "burn-eta", 30*time.Minute, "Budget-exhaustion projection inside this window fires token.burn at critical (with the §8 linear forecast); clearance requires the ETA to recede beyond 2x this threshold. Must be > 0.")
 	fs.Float64Var(&f.tokenBudgetUSD, "token-budget-usd", 0, "Per-session spend budget in USD for the token-burn source's critical trigger; 0 (default) = unknown, budget trigger disarmed. Lookout-side config because core-agent v2.7.0 does not expose its CostCeiling over the attach API (TODO(core-agent) in pkg/sources/tokenburn). Must be >= 0.")
+	// App-logs source knobs (issue #950). ADDITIVE, experimental; only
+	// meaningful with --sources=…,app-logs. Detector thresholds stay
+	// Config fields (the saturation CritETA precedent).
+	fs.DurationVar(&f.appLogsInterval, "app-logs-interval", 60*time.Second, "Planning cycle of the app-logs source: every interval it reads up to --app-logs-qps x interval pod log streams, workloads with a pod created in the last 15m first, then the least recently read (experimental). Must be > 0.")
+	fs.DurationVar(&f.appLogsWindow, "app-logs-window", 8*time.Minute, "Evaluation window of the app-logs source: a workload fires applogs.error_surge when at least 3 minutes in this window, spanning at least 4, have an error share well above its own 30-minute baseline (experimental). Must be >= 5m: the current minute is still filling.")
+	fs.DurationVar(&f.appLogsMinBaseline, "app-logs-min-baseline", 3*time.Minute, "Minimum baseline minutes with log lines before an app-logs workload can fire: a workload erroring from its first line never arms (experimental). Must be > 0.")
+	fs.Float64Var(&f.appLogsQPS, "app-logs-qps", 20, "Request budget of the app-logs source in pod log reads per second, at any cluster size; on a large cluster the rotation period grows instead (lookout_applogs_rotation_seconds) (experimental). Must be > 0.")
 	fs.StringVar(&f.tokenEndpoint, "token-endpoint", "", "Override base URL for the core-agent cost stack (default: --daemon-url — the §3 boundary rides the same daemon the injector talks to). No trailing slash.")
 
 	// Dedup.
@@ -718,6 +730,18 @@ func (f *flags) validate() error {
 	// Token-burn knobs (§7.2 row 9, §12): config errors in every
 	// mode, like the other source thresholds, even when the source
 	// is disabled.
+	if f.appLogsInterval <= 0 {
+		return errors.New("--app-logs-interval must be > 0")
+	}
+	if f.appLogsWindow < 5*time.Minute {
+		return errors.New("--app-logs-window must be >= 5m (a surge needs 3 elevated minutes spanning 4, and the current minute is still filling)")
+	}
+	if f.appLogsMinBaseline <= 0 {
+		return errors.New("--app-logs-min-baseline must be > 0")
+	}
+	if f.appLogsQPS <= 0 {
+		return errors.New("--app-logs-qps must be > 0")
+	}
 	if f.tokenPoll <= 0 {
 		return errors.New("--token-poll must be > 0")
 	}
@@ -889,7 +913,7 @@ func (f *flags) stormEnabled() bool { return f.storm == stormOn && f.stormWindow
 func (f *flags) sourcesAuto() bool { return f.sources == autoValue }
 
 // knownSources are the --sources names, in the §7.2 table order.
-var knownSources = []string{k8sevents.Name, objectstate.Name, rollout.Name, workload.Name, autoscaling.Name, saturation.Name, degradation.Name, expiry.Name, capacity.Name, ingress.Name, gateway.Name, quota.Name, notifications.Name, tokenburn.Name}
+var knownSources = []string{k8sevents.Name, objectstate.Name, rollout.Name, workload.Name, autoscaling.Name, saturation.Name, degradation.Name, expiry.Name, capacity.Name, ingress.Name, gateway.Name, quota.Name, notifications.Name, tokenburn.Name, applogs.Name}
 
 // sourceEnabled reports whether --sources names the given source.
 func (f *flags) sourceEnabled(name string) bool {
