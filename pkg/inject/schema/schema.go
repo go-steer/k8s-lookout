@@ -159,7 +159,7 @@ var kinds = []KindSpec{
 	{saturation.KindForecast, inject.Payload{}, "saturation",
 		"A linear-regression forecast says a resource dimension exhausts within --saturation-warn (critical below 15m).", false},
 	{degradation.KindCapacity, inject.Payload{}, "degradation",
-		"A Service's ready-endpoint ratio declined stepwise across --degradation-window — capacity eroding before the outage.", false},
+		"A Service lost ready endpoints stepwise across --degradation-window — capacity eroding before the outage. A scale-up, rollout surge or scale-down is not a decline.", false},
 	{degradation.KindProbeFlap, inject.Payload{}, "degradation",
 		"A pod's readiness gate flipped repeatedly without ever sustaining failure long enough for the reactive Unhealthy path.", false},
 	{expiry.KindWarning, inject.Payload{}, "expiry",

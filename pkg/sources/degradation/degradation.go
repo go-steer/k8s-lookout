@@ -42,17 +42,24 @@
 // ONE step) and on a low-frequency tick (so a stalled stream still
 // ages the window). Over the retained window W (Config.Window):
 //
-//	r0 = ready ratio at window start, rn = ready ratio now
-//	downSteps = count of consecutive-sample pairs whose ratio DECREASED
+//	r0 = ready ratio at window start, peak = most ready endpoints in the window
+//	rn, readyN = ready ratio and ready count now
+//	lost = min(r0 - rn, (peak - readyN) / peak)
+//	downSteps = count of consecutive-sample pairs whose ready count
+//	            AND ratio both DECREASED
 //
-// Fire iff: rn > 0  AND  (r0 - rn) >= Config.Drop  AND
-// downSteps >= Config.MinDownSteps (default 2). A single blip — one
-// downward step, however deep — never fires; a decline that lands
-// exactly at 0 never fires here (see boundary above). Severity is
-// warning, escalated to critical when rn <= CriticalRatio (0.5). The
-// signal fires ONCE per decline episode: the latch clears only when
-// the ratio recovers to the window-start level r0 (or to 1.0), which
-// is also the §7.4 clearance predicate.
+// Fire iff: readyN > 0  AND  lost >= Config.Drop  AND
+// downSteps >= Config.MinDownSteps (default 2). Capacity is ready
+// endpoints: a scale-up or rollout surge (new endpoints not Ready
+// yet: ratio down, ready count flat) and a scale-down (ready count
+// down, ratio flat) lose none, and neither counts. With a constant
+// total, lost is the ratio drop. A single blip — one downward step,
+// however deep — never fires; a decline that lands exactly at 0 never
+// fires here (see boundary above). Severity is warning, escalated to
+// critical when 1 - lost <= CriticalRatio (0.5). The signal fires
+// ONCE per decline episode: the latch clears only when the ratio
+// recovers to the window-start level r0 (or to 1.0), or the ready
+// count to peak, which is also the §7.4 clearance predicate.
 //
 // Transition discipline: like object-state, informer handlers record
 // state from the initial LIST without emitting; the source arms only
@@ -90,9 +97,9 @@ const kindPrefix = "degradation."
 // rename or reuse
 // one. The dedup/fingerprint reason for each is the kind suffix.
 const (
-	// KindCapacity: a Service's ready-endpoint ratio declined across
-	// the window per the package-level predicate — capacity eroding
-	// before the outage. Warning; critical when the surviving ratio
+	// KindCapacity: a Service's ready endpoints declined across the
+	// window per the package-level predicate — capacity eroding
+	// before the outage. Warning; critical when the surviving share
 	// is <= CriticalRatio.
 	KindCapacity = kindPrefix + "capacity"
 	// KindProbeFlap: a pod's readiness gate flipped
@@ -114,8 +121,10 @@ type Config struct {
 	// Window is the trend window for both the capacity ratio series
 	// and probe-flap counting (--degradation-window). Default 15m.
 	Window time.Duration
-	// Drop is the minimum ready-ratio decline from window start that
-	// fires KindCapacity (--degradation-drop). Default 0.3.
+	// Drop is the minimum capacity loss from window start that fires
+	// KindCapacity (--degradation-drop): the smaller of the ready-ratio
+	// drop and the share of window-start ready endpoints gone.
+	// Default 0.3.
 	Drop float64
 	// MinDownSteps is the minimum count of distinct downward steps
 	// within the window — the no-single-blip gate. Default 2.
@@ -216,8 +225,11 @@ type svcState struct {
 	// ratio recovers to baseline (or 1.0) — one signal per decline
 	// episode, and the §7.4 clearance predicate.
 	fired bool
-	// baseline is the window-start ratio recorded when fired.
-	baseline float64
+	// baseline is the window-start ratio recorded when fired, and
+	// baselineReady the window's peak ready count: recovering to either
+	// (or to every endpoint Ready) clears the latch.
+	baseline      float64
+	baselineReady int
 	// recoveredSince is when a fired decline was last observed
 	// recovered — the clearance observer's StableSince.
 	recoveredSince time.Time
@@ -311,7 +323,8 @@ func (s *Source) RequiredAccess() []sources.Requirement {
 // ClearanceObserver returns the §7.4 clearance predicate for this
 // source's kinds: a capacity incident clears when the Service's ready
 // ratio is back at (or above) the window-start baseline recorded at
-// fire time, or at 1.0; a probe-flap incident clears when the pod is
+// fire time, or at 1.0, or its ready count is back at the window's
+// peak; a probe-flap incident clears when the pod is
 // Ready with no flips left in the window.
 func (s *Source) ClearanceObserver() engine.ClearanceObserver { return clearance{s} }
 
@@ -557,7 +570,7 @@ func (s *Source) evaluate(key serviceKey, st *svcState, now time.Time) []engine.
 	if st.fired {
 		// Clearance side of the latch: recovered to the baseline the
 		// decline was measured from, or to full capacity.
-		if cur.total > 0 && (rn >= st.baseline || rn >= 1.0) {
+		if cur.total > 0 && (rn >= st.baseline || rn >= 1.0 || cur.ready >= st.baselineReady) {
 			st.fired = false
 			st.recoveredSince = now
 		}
@@ -574,12 +587,26 @@ func (s *Source) evaluate(key serviceKey, st *svcState, now time.Time) []engine.
 	}
 	first := st.samples[0]
 	r0 := first.ratio()
-	if r0-rn < s.cfg.Drop {
+	peak := 0
+	for _, sm := range st.samples {
+		peak = max(peak, sm.ready)
+	}
+	// Capacity is ready endpoints. A step declines only when the ready
+	// count AND the ratio both fall: a scale-up or rollout surge adds
+	// endpoints that are not Ready yet (ratio down, ready count flat),
+	// and a scale-down removes ready ones (ready count down, ratio
+	// flat). Neither loses capacity. The loss is the smaller of the
+	// ratio drop and the share of the window's peak ready endpoints
+	// gone, so a total that grows cannot inflate it. With a constant
+	// total, both equal the ratio drop.
+	lost := min(r0-rn, float64(peak-cur.ready)/float64(peak))
+	if lost < s.cfg.Drop {
 		return nil
 	}
 	downSteps := 0
 	for i := 1; i < n; i++ {
-		if st.samples[i].ratio() < st.samples[i-1].ratio() {
+		prev, sm := st.samples[i-1], st.samples[i]
+		if sm.ready < prev.ready && sm.ratio() < prev.ratio() {
 			downSteps++
 		}
 	}
@@ -589,10 +616,11 @@ func (s *Source) evaluate(key serviceKey, st *svcState, now time.Time) []engine.
 
 	st.fired = true
 	st.baseline = r0
+	st.baselineReady = peak
 	st.recoveredSince = time.Time{}
 
 	severity := engine.SeverityWarning
-	if rn <= CriticalRatio {
+	if surviving := 1 - lost; surviving <= CriticalRatio {
 		severity = engine.SeverityCritical
 	}
 	uid := st.uid
@@ -600,10 +628,10 @@ func (s *Source) evaluate(key serviceKey, st *svcState, now time.Time) []engine.
 		uid = "service:" + key.namespace + "/" + key.name
 	}
 	msg := fmt.Sprintf(
-		"service ready capacity declined %d/%d → %d/%d over %s (ratio %.2f→%.2f, drop %.2f ≥ %.2f, downward steps %d ≥ %d, window %s); timeline: %s",
+		"service ready capacity declined %d/%d → %d/%d over %s (ratio %.2f→%.2f, lost %.2f ≥ %.2f, downward steps %d ≥ %d, window %s); timeline: %s",
 		first.ready, first.total, cur.ready, cur.total,
 		cur.at.Sub(first.at).Truncate(time.Second),
-		r0, rn, r0-rn, s.cfg.Drop, downSteps, s.cfg.MinDownSteps, s.cfg.Window,
+		r0, rn, lost, s.cfg.Drop, downSteps, s.cfg.MinDownSteps, s.cfg.Window,
 		timeline(st.samples))
 	sig := engine.Signal{
 		Kind:     KindCapacity,

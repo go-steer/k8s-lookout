@@ -146,6 +146,100 @@ func TestCapacity_GradualDeclineFires(t *testing.T) {
 	}
 }
 
+// TestCapacity_ScaleUpIsNotADecline: a scale-up adds endpoints that
+// are not Ready yet. The ratio falls (3/3 → 3/5 → 3/6) but no ready
+// endpoint was lost: no signal. The watch-path eval (#921) paged on
+// exactly this for a 4 → 8 scale-up and a decoy rollout's surge.
+func TestCapacity_ScaleUpIsNotADecline(t *testing.T) {
+	t.Parallel()
+	s, col, clock := newTestSource(t, Config{})
+
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 3, 0))
+	*clock = clock.Add(30 * time.Second)
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 3, 2))
+	*clock = clock.Add(30 * time.Second)
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 3, 3))
+
+	if got := col.kinds(); len(got) != 0 {
+		t.Fatalf("scale-up fired: %v", got)
+	}
+}
+
+// TestCapacity_RolloutSurgeIsNotADecline: a rolling update's surge
+// pods come and go unready while the ready count holds (4/4 → 4/5 →
+// 4/4 → 4/6).
+func TestCapacity_RolloutSurgeIsNotADecline(t *testing.T) {
+	t.Parallel()
+	s, col, clock := newTestSource(t, Config{})
+
+	for _, unready := range []int{0, 1, 0, 2} {
+		s.onSlice(slice("web-a", "prod", "web", "svc-1", 4, unready))
+		*clock = clock.Add(30 * time.Second)
+	}
+	if got := col.kinds(); len(got) != 0 {
+		t.Fatalf("rollout surge fired: %v", got)
+	}
+}
+
+// TestCapacity_ScaleDownIsNotADecline: removing ready endpoints at a
+// constant ratio (6/6 → 4/4 → 3/3) is a smaller Service, not a sick one.
+func TestCapacity_ScaleDownIsNotADecline(t *testing.T) {
+	t.Parallel()
+	s, col, clock := newTestSource(t, Config{})
+
+	for _, ready := range []int{6, 4, 3} {
+		s.onSlice(slice("web-a", "prod", "web", "svc-1", ready, 0))
+		*clock = clock.Add(time.Minute)
+	}
+	if got := col.kinds(); len(got) != 0 {
+		t.Fatalf("scale-down fired: %v", got)
+	}
+}
+
+// TestCapacity_LossDuringAScaleUpStillFires: pods failing while the
+// Service grows lose real capacity (4/4 → 3/6 → 2/8: half the ready
+// endpoints gone) and fire. The loss is measured on the ready count,
+// not the inflated ratio drop.
+func TestCapacity_LossDuringAScaleUpStillFires(t *testing.T) {
+	t.Parallel()
+	s, col, clock := newTestSource(t, Config{})
+
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 4, 0))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 3, 3))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 2, 6))
+
+	sigs := col.all()
+	if len(sigs) != 1 {
+		t.Fatalf("signals = %v, want one", col.kinds())
+	}
+	if sigs[0].Severity != engine.SeverityCritical {
+		t.Errorf("Severity = %q, want critical (half the ready endpoints gone)", sigs[0].Severity)
+	}
+	if !strings.Contains(sigs[0].Message, "lost 0.50") {
+		t.Errorf("Message %q should report the ready-count loss 0.50, not the 0.75 ratio drop", sigs[0].Message)
+	}
+}
+
+// TestCapacity_GrowthCannotInflateTheLoss: 10/10 → 9/10 → 8/20 drops
+// the ratio by 0.6 but loses only 2 of 10 ready endpoints: below the
+// 0.3 bar.
+func TestCapacity_GrowthCannotInflateTheLoss(t *testing.T) {
+	t.Parallel()
+	s, col, clock := newTestSource(t, Config{})
+
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 10, 0))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 9, 1))
+	*clock = clock.Add(time.Minute)
+	s.onSlice(slice("web-a", "prod", "web", "svc-1", 8, 12))
+
+	if got := col.kinds(); len(got) != 0 {
+		t.Fatalf("a 20%% loss fired because the total doubled: %v", got)
+	}
+}
+
 // TestCapacity_CriticalWhenRatioHalves: landing at or below
 // CriticalRatio escalates the same signal to critical.
 func TestCapacity_CriticalWhenRatioHalves(t *testing.T) {

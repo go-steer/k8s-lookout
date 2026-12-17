@@ -251,7 +251,7 @@ func newFlagSet() (*flag.FlagSet, *flags) {
 	// Degradation source thresholds (§7.2 row 5). ADDITIVE flags; only
 	// meaningful with --sources=…,degradation.
 	fs.DurationVar(&f.degradationWindow, "degradation-window", 15*time.Minute, "Trend window for the degradation source's ready-ratio series and probe-flap counting. Must be > 0.")
-	fs.Float64Var(&f.degradationDrop, "degradation-drop", 0.3, "Minimum ready-ratio decline from window start (with >= 2 distinct downward steps) that fires degradation.capacity. Must be in (0, 1].")
+	fs.Float64Var(&f.degradationDrop, "degradation-drop", 0.3, "Minimum capacity loss (with >= 2 distinct downward steps) that fires degradation.capacity: the smaller of the ready-ratio drop from window start and the share of the window's peak ready endpoints gone. A step counts only when the ready count and the ratio both fall, so a scale-up, rollout surge or scale-down never fires. Must be in (0, 1].")
 
 	// Expiry source thresholds (§7.2 row 6). ADDITIVE flags; only
 	// meaningful with --sources=…,expiry. The critical threshold (72h)
