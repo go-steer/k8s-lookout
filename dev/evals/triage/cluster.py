@@ -438,6 +438,7 @@ class Cluster:
         self.sentinel_image = ""  # set by setup_sentinel; scenario scripts inherit it as LOOKOUT_IMAGE
         self.sentinel_profile = ""  # "production": examples/sentinel/up runs deploy/'s args, not drill timings
         self.sentinel_sources = ""  # non-empty: replaces the profile's --sources (SENTINEL_SOURCES)
+        self.sentinel_args = ""  # extra watch flags appended to the profile's (SENTINEL_ARGS)
         self.inject_cap = 0  # >0: the stub's and the sentinel's inject ceiling (INJECT_MAX_BYTES)
 
     def kubectl(self, *args: str, input: str | None = None, timeout: int = 120, check: bool = True) -> str:
@@ -703,6 +704,8 @@ class Cluster:
             env["SENTINEL_PROFILE"] = self.sentinel_profile
         if self.sentinel_sources:
             env["SENTINEL_SOURCES"] = self.sentinel_sources
+        if self.sentinel_args:
+            env["SENTINEL_ARGS"] = self.sentinel_args
         if self.inject_cap:
             env["INJECT_MAX_BYTES"] = str(self.inject_cap)
         return env

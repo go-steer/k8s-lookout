@@ -47,6 +47,9 @@
 #                   profile's list (e.g. to add the explicit-only app-logs
 #                   source); `auto` cannot be combined with names, so give
 #                   the full list.
+#   SENTINEL_ARGS   optional extra watch flags, space-separated, appended
+#                   after either profile's args (e.g.
+#                   --severity=applogs.error_surge=critical).
 
 . "$(dirname "$0")/../lib.sh"
 require_examples_context
@@ -176,6 +179,11 @@ if [[ -n "${SENTINEL_SOURCES:-}" ]]; then
   for a in "${args[@]}"; do [[ "$a" == --sources=* ]] || kept+=("$a"); done
   args=("${kept[@]}" "--sources=$SENTINEL_SOURCES")
   sources="$SENTINEL_SOURCES"
+fi
+if [[ -n "${SENTINEL_ARGS:-}" ]]; then
+  read -r -a extra_args <<<"$SENTINEL_ARGS"
+  args+=("${extra_args[@]}")
+  echo "▸ extra watcher args: ${extra_args[*]}"
 fi
 echo "▸ patching watcher: image=$image profile=$profile sources=$sources"
 # cert-manager's issuance grace (default 15m): how long an ACME
