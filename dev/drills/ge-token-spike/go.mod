@@ -1,6 +1,6 @@
 module github.com/go-steer/k8s-lookout/dev/drills/ge-token-spike
 
-go 1.26.9
+go 1.26.12
 
 require (
 	github.com/go-steer/steward v0.1.0
