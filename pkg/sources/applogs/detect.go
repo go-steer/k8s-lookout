@@ -279,7 +279,8 @@ func (s *Source) signal(w *workload, v verdict, now time.Time) engine.Signal {
 	if v.elevLines > 0 {
 		elevShare = float64(v.elevErrors) / float64(v.elevLines)
 	}
-	// Headline first: the watchboard digest keeps 512 B of message.
+	// Headline first: demoted to warning, the watchboard digest keeps
+	// 512 B of message.
 	msg := fmt.Sprintf("error share %s→%s in %d of the last %d minutes (%d errors in %d lines; baseline from %d lines over %dm)",
 		pct(v.baseShare), pct(elevShare), len(v.elevated), int(s.cfg.Window/time.Minute),
 		v.winErrors, v.winLines, v.baseLines, v.baseMinutes)
@@ -293,7 +294,7 @@ func (s *Source) signal(w *workload, v verdict, now time.Time) engine.Signal {
 	return engine.Signal{
 		Kind:     KindErrorSurge,
 		Source:   engine.SourceSentinel,
-		Severity: engine.SeverityWarning,
+		Severity: engine.SeverityCritical,
 		TriageEvent: engine.TriageEvent{
 			Key:          engine.EventKey{UID: w.ref.uid, Reason: ReasonErrorRateJump},
 			Namespace:    w.ref.namespace,

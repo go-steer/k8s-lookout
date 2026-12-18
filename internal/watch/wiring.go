@@ -1601,7 +1601,7 @@ func buildSources(f *flags, daemonToken string, client kubernetes.Interface, dyn
 			}
 			bs.appLogs = applogs.New(client, cfg)
 			src = bs.appLogs
-			log.Printf("%s: experimental — reads pod logs continuously on a budget of %.0f requests/s (pods/log get, otherwise used on demand for enrichment); signals are warnings (applogs.error_surge) until promoted with --severity", applogs.Name, cfg.QPS)
+			log.Printf("%s: experimental — reads pod logs continuously on a budget of %.0f requests/s (pods/log get, otherwise used on demand for enrichment); a surge (applogs.error_surge) is critical and opens a session with the workload's bundle; --severity applogs.error_surge=warning sends it to the watchboard instead", applogs.Name, cfg.QPS)
 		default:
 			// validate() rejects unknown names before we get here.
 			return nil, fmt.Errorf("--sources: unknown source %q", name)
