@@ -26,9 +26,13 @@
 // rule does not cover this source, and its spirit is kept: system
 // namespaces are excluded, so the source never duplicates one.
 //
-// Opt-in (not in --sources=auto) and warning-only: the signal reaches
-// the watchboard digest. --severity applogs.error_surge=critical
-// promotes it.
+// Opt-in (not in --sources=auto) and critical: a surge opens its own
+// session with the workload's bundle. In the watch-path eval the
+// bundle, not the alert text, carried the cause: the quoted errors
+// name the dependency the workload called (a 429, a deadline), and
+// agents given only the text blamed it. --severity
+// applogs.error_surge=warning sends the signal to the watchboard digest
+// instead.
 //
 // # Detection (ErrorRateJump)
 //

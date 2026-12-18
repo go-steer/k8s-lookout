@@ -200,7 +200,7 @@ func TestSurgeFires(t *testing.T) {
 		t.Fatalf("signals = %d, want exactly one", len(h.signals))
 	}
 	sig := h.signals[0]
-	if sig.Kind != KindErrorSurge || sig.Key.Reason != ReasonErrorRateJump || sig.Severity != engine.SeverityWarning {
+	if sig.Kind != KindErrorSurge || sig.Key.Reason != ReasonErrorRateJump || sig.Severity != engine.SeverityCritical {
 		t.Errorf("signal = %s/%s/%s, want %s/%s/warning", sig.Kind, sig.Key.Reason, sig.Severity, KindErrorSurge, ReasonErrorRateJump)
 	}
 	if sig.KindOfObject != "Deployment" || sig.Name != "pricing-api" || sig.Namespace != "pricing" || sig.Key.UID != "deploy-pricing-api" {

@@ -85,7 +85,7 @@ All ride `inject.Payload` with the full identity stamped (`source`, `severity`, 
 | `notification.upgrade_available` | `notifications` | The provider offered a new version for auto-upgrade. |
 | `notification.security_bulletin` | `notifications` | A provider security bulletin affects this cluster — batched to the watchboard. |
 | `token.burn` | `token-burn` | An agent session's token rate ran at --burn-multiple times the cross-session baseline, or projects budget exhaustion within --burn-eta. |
-| `applogs.error_surge` | `app-logs` | A workload's share of error-level log lines rose above its own recent baseline (default: +10 points and 3x) in at least 3 of the last 8 minutes; the message carries masked error templates, never raw lines. Warning only; the source is explicit-only. |
+| `applogs.error_surge` | `app-logs` | A workload's share of error-level log lines rose above its own recent baseline (default: +10 points and 3x) in at least 3 of the last 8 minutes; the message carries masked error templates, never raw lines. Critical by default (a session with the workload's bundle); the source is explicit-only. |
 
 ## Retired kinds (name reserved, never reused)
 

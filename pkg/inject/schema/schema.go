@@ -208,7 +208,7 @@ var kinds = []KindSpec{
 	{tokenburn.KindBurn, inject.Payload{}, "token-burn",
 		"An agent session's token rate ran at --burn-multiple times the cross-session baseline, or projects budget exhaustion within --burn-eta.", false},
 	{applogs.KindErrorSurge, inject.Payload{}, "app-logs",
-		"A workload's share of error-level log lines rose above its own recent baseline (default: +10 points and 3x) in at least 3 of the last 8 minutes; the message carries masked error templates, never raw lines. Warning only; the source is explicit-only.", false},
+		"A workload's share of error-level log lines rose above its own recent baseline (default: +10 points and 3x) in at least 3 of the last 8 minutes; the message carries masked error templates, never raw lines. Critical by default (a session with the workload's bundle); the source is explicit-only.", false},
 
 	// Retired in #842 (superseded by github.com/go-steer/leeway):
 	// retired, name reserved, never reused. Kept in the v1 ledger with
