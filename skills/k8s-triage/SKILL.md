@@ -95,8 +95,12 @@ baseline while nothing else had failed: no restart, no failed probe, no
 event. Its `message` quotes the top masked error templates — start from
 those. The pods are probably all Running and Ready, so the bundle's
 delta can look clean; read `lookout triage logs --workload=<Kind>/<ns>/<name>
---since=30m` for the full template set, then follow the dependency the
-errors name (a Service, a host, a ConfigMap value) with `bundle` on it.
+--since=30m` for the full template set. The quoted errors are what this
+workload saw: a 4xx/5xx or a deadline names the dependency it called,
+not the cause. Check what changed in this workload first (rollout,
+resources: `lookout triage changes`, the pods' effective limits), and
+confirm the dependency's own limits and health (`bundle` on it) before
+blaming it.
 
 **Later messages in the same session are followups, not new incidents.**
 While the failure stays broken the sentinel sends reminders into this
