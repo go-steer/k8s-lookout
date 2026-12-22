@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-22
+
+**This release changes one instruction in the triage skill, so agents check the workload before blaming the dependency an error names.** An `applogs.error_surge` incident quotes the errors a workload saw, and a 429 or a deadline in them names the service it called. In the watch-path eval, agents took that as the cause and blamed the dependency instead of what changed in the workload. The skill told them to follow the dependency the errors name; it now says the quoted errors are what the workload saw, to check what changed in the workload first (its rollout and its pods' effective limits), and to confirm the dependency's own limits and health before blaming it. No code, flag, output or deploy change.
+
+### Changed
+
+- **The `k8s-triage` skill's app-logs guidance checks the workload before the dependency.** It no longer tells agents to follow the dependency the quoted errors name; it says to check what changed in the workload first (`lookout triage changes`, the pods' effective limits), then confirm the dependency's own limits and health with `bundle`. Not yet measured: the eval arms that load `skills/` didn't run the affected cases. (#960)
+
 ## [0.48.0] - 2026-12-18
 
 **This release makes the sentinel open the right session, with the evidence to explain it.** A new opt-in source, `app-logs` (experimental), catches faults that only show up in application error logs, where every pod stays Running and Ready and nothing restarts. It reads each workload's logs on a fixed request budget, judges each workload's error share against its own baseline, and opens a critical session with the workload's bundle and the masked error templates. In the watch-path eval on the blind ho5 set it raised detection from 7 to 10 of 12 faults and opened no sessions on the planted noise. The incident enrichment is now exactly the `lookout bundle` output, and the bundle names a Service's callers and the Services a workload calls, with the client pods that started while the service was down. A storm keyed on something that explains nothing carries the bundles of the workloads it grouped. Fewer false sessions: `degradation.capacity` no longer fires on a scale-up, a rollout surge or a scale-down, and a readiness probe failing while a container starts, while a pod shuts down, or during a run that crashed (`--unhealthy-startup-grace`) no longer opens one. Deploy: the watcher role gains `get` on ConfigMaps and `list` on LimitRanges for the enrichment; the app-logs source uses the `pods/log` `get` the role already holds.
